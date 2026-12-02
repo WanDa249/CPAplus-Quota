@@ -6,6 +6,14 @@ import QuotaCore
 @MainActor
 final class QuotaStore: ObservableObject {
     enum Activity { case reading, refreshing, selecting }
+    @Published private(set) var memberMode = UserDefaults.standard.bool(forKey: "memberMode")
+    @Published private(set) var memberBalance: MemberBalance?
+    @Published private(set) var memberLoaded = false
+    @Published private(set) var memberSigningIn = false
+    private var memberAPI: MemberAPI?
+    private var challengeAPI: MemberAPI?
+    private var challenge: String?
+    private let memberKeychain = Keychain(service: "io.github.WanDa249.CPAplusQuota.Sub2")
     @Published var result: QuotaResult?
     @Published var message = ""
     @Published private(set) var activity: Activity?
@@ -28,10 +36,10 @@ final class QuotaStore: ObservableObject {
     private var defaults = UserDefaults.standard
 
     var account: QuotaAccount? { result?.accounts.first { $0.alias == selected } ?? result?.accounts.first }
-    var configured: Bool { api != nil && key != nil }
+    var configured: Bool { memberMode ? memberAPI != nil : api != nil && key != nil }
     var busy: Bool { activity != nil }
     var acting: Bool { activity == .refreshing || activity == .selecting }
-    var shouldShow: Bool { !configured || alwaysShow || codexRunning }
+    var shouldShow: Bool { memberMode || !configured || alwaysShow || codexRunning }
     var canRefresh: Bool { configured && !acting && account?.supported == true && Date() >= gate.refreshAfter }
     var canChangeSelection: Bool { configured && !acting && !connectionFailed && result?.selectionSupported == true && Date() >= gate.readAfter }
     var canPreferAccount: Bool {
@@ -48,6 +56,10 @@ final class QuotaStore: ObservableObject {
     var serverNow: Date { serverAt.addingTimeInterval(Date().timeIntervalSince(receivedAt)) }
     var expired: Bool { account?.expired(at: serverNow, staleAfter: result?.staleAfterSeconds) ?? false }
     var title: String {
+        if memberMode {
+            let label = memberBalance?.remainingPercent.map { "Sub2 · \($0)%" } ?? "Sub2 · —"
+            return connectionFailed ? label + " !" : label
+        }
         let title = account?.menuTitle(expired: expired) ?? (configured ? "CPA · —" : "CPA · 设置")
         return connectionFailed && !title.hasSuffix(" !") ? title + " !" : title
     }
@@ -64,6 +76,10 @@ final class QuotaStore: ObservableObject {
         loadPreferences()
         guard !origin.isEmpty else { return }
         do {
+            if memberMode {
+                if try memberKeychain.read(origin: origin) != nil { memberAPI = try MemberAPI(origin: origin) }
+                return
+            }
             key = try keychain.read(origin: origin)
             if key != nil { api = try QuotaAPI(origin: origin) }
         } catch { message = error.localizedDescription }
@@ -100,7 +116,65 @@ final class QuotaStore: ObservableObject {
         defaults.set(notes, forKey: "notes:" + origin)
         return true
     }
+    func signInMember(server: String, email: String, secret: String, verification: Bool) async throws -> Bool {
+        guard !busy, !memberSigningIn else { throw APIError.invalidResponse }
+        memberSigningIn = true
+        defer { memberSigningIn = false }
+        let next: MemberAPI
+        let refresh: String?
+        if verification {
+            guard let pending = challengeAPI, let challenge else { throw APIError.invalidResponse }
+            next = pending
+            refresh = try await pending.verify(challenge: challenge, code: secret)
+        } else {
+            next = try MemberAPI(origin: server)
+            let login = try await next.signIn(email: email, password: secret)
+            if let value = login.challenge {
+                challengeAPI = next
+                challenge = value
+                return false
+            }
+            refresh = login.refresh
+        }
+        guard let refresh else { throw APIError.invalidResponse }
+        try memberKeychain.save(refresh, origin: next.origin)
+        challengeAPI = nil
+        challenge = nil
+        api = nil
+        key = nil
+        memberAPI = next
+        memberMode = true
+        memberBalance = nil
+        memberLoaded = false
+        result = nil
+        connectionFailed = false
+        gate = RequestGate()
+        origin = next.origin
+        defaults.set(origin, forKey: "server")
+        defaults.set(true, forKey: "memberMode")
+        loadPreferences()
+        memberSigningIn = false
+        read(force: true)
+        return true
+    }
+    func cancelMemberChallenge() {
+        challengeAPI = nil
+        challenge = nil
+    }
+    func signOutMember() async throws {
+        guard let memberAPI, !busy, !memberSigningIn else { return }
+        memberSigningIn = true
+        defer { memberSigningIn = false }
+        let refresh = try memberKeychain.read(origin: memberAPI.origin)
+        try memberKeychain.delete(origin: memberAPI.origin)
+        self.memberAPI = nil
+        memberBalance = nil
+        memberLoaded = false
+        connectionFailed = false
+        if let refresh { try await memberAPI.signOut(refresh: refresh) }
+    }
     func configure(server: String, replacementKey: String) throws {
+        guard !memberSigningIn, !(memberMode && busy) else { throw APIError.invalidResponse }
         let normalized = try Endpoint.normalize(server)
         // Changing servers never reuses the old server's secret.
         let nextKey: String
@@ -118,6 +192,11 @@ final class QuotaStore: ObservableObject {
         connectionFailed = false
         gate = RequestGate()
         origin = normalized
+        memberMode = false
+        memberAPI = nil
+        memberBalance = nil
+        memberLoaded = false
+        defaults.set(false, forKey: "memberMode")
         key = nextKey
         api = nextAPI
         message = ""
@@ -142,8 +221,37 @@ final class QuotaStore: ObservableObject {
         objectWillChange.send()
     }
     func read(force: Bool = false) {
-        guard !busy, Date() >= gate.readAfter, force || shouldShow else { return }
-        request(refresh: false)
+        guard !memberSigningIn, !busy, Date() >= gate.readAfter, force || shouldShow else { return }
+        if memberMode {
+            guard let client = memberAPI else { return }
+            activity = .reading
+            operation = Task {
+                defer { activity = nil }
+                do {
+                    memberBalance = try await client.read(
+                        load: { try self.memberKeychain.read(origin: client.origin) },
+                        save: { try self.memberKeychain.save($0, origin: client.origin) })
+                    memberLoaded = true
+                    message = ""
+                    connectionFailed = false
+                    gate.success()
+                } catch {
+                    let apiError = error as? APIError
+                    if apiError == .unauthorized || apiError == .forbidden {
+                        memberBalance = nil
+                        memberLoaded = false
+                        self.memberAPI = nil
+                        message = "成员登录已失效，请在设置中重新登录。"
+                    } else {
+                        message = "暂时无法读取 Sub2 个人额度。"
+                    }
+                    connectionFailed = true
+                    gate.failure(error, now: Date())
+                }
+            }
+        } else {
+            request(refresh: false)
+        }
     }
     func refresh() {
         guard canRefresh else { return }

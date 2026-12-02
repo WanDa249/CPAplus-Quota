@@ -13,7 +13,7 @@ struct QuotaDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("CPAplus 额度").font(.headline)
+                Text(store.memberMode ? "Sub2 个人额度" : "CPAplus 额度").font(.headline)
                 Spacer()
                 ProgressView().controlSize(.small).frame(width: 16, height: 16)
                     .opacity(store.acting ? 1 : 0).accessibilityHidden(!store.acting)
@@ -22,7 +22,17 @@ struct QuotaDetail: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let account = store.account {
+                    if store.memberMode {
+                        if let balance = store.memberBalance, let percent = balance.remainingPercent {
+                            Text("本周期剩余 \(percent)%").font(.title2.bold()).monospacedDigit()
+                            ProgressView(value: Double(percent), total: 100)
+                            Text("下次重置 " + localTime(balance.endsAt)).font(.caption)
+                            if balance.frozen > 0 { Text("部分额度待核对。").font(.caption) }
+                            if balance.reserved > 0 { Text("有请求正在结算。").font(.caption) }
+                        } else {
+                            Text(store.memberLoaded ? "本周期未分配额度。" : store.configured ? "等待额度更新。" : "请在设置中登录 Sub2 成员账号。")
+                        }
+                    } else if let account = store.account {
                         Text(store.label(account)).font(.headline).lineLimit(2).textSelection(.enabled)
                         if (store.result?.accounts.count ?? 0) > 1 {
                             Picker("查看账号", selection: Binding(get: { store.account?.alias ?? "" }, set: store.select)) {
@@ -59,7 +69,11 @@ struct QuotaDetail: View {
             }
             if !store.message.isEmpty { Text(store.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }.disabled(!store.canRefresh)
+                if store.memberMode {
+                    Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
+                } else {
+                    Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }.disabled(!store.canRefresh)
+                }
                 if Date() < store.gate.refreshAfter { Text("冷却中").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
@@ -89,6 +103,10 @@ struct SettingsView: View {
     let closeSettings: () -> Void
     @State private var server = ""
     @State private var key = ""
+    @State private var member = false
+    @State private var email = ""
+    @State private var secret = ""
+    @State private var verification = false
     @State private var note = ""
     @State private var noteAlias = ""
     @State private var noteOrigin = ""
@@ -97,22 +115,50 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("CPAplus 额度助手").font(.title2.bold())
-            Text("macOS 0.1.2-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+            Text("macOS 0.1.3-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Form {
-                    TextField("HTTPS 服务根地址", text: $server).textFieldStyle(.roundedBorder)
-                    SecureField("CPA API Key", text: $key).textFieldStyle(.roundedBorder)
-                    Text("密钥仅存于本机钥匙串。同一服务留空保留密钥；更换服务必须重新输入。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button("保存并连接") {
-                            do { try store.configure(server: server, replacementKey: key); key = ""; server = store.origin; feedback = "已保存。" }
-                            catch { feedback = error.localizedDescription }
-                        }.keyboardShortcut(.defaultAction)
-                        Button("删除当前服务密钥") {
-                            do { try store.forgetKey(); key = ""; feedback = "已删除。" }
-                            catch { feedback = error.localizedDescription }
-                        }.disabled(!store.configured)
+                    Picker("服务类型", selection: $member) {
+                        Text("CPA API Key").tag(false)
+                        Text("Sub2 成员").tag(true)
+                    }.disabled(store.memberSigningIn || verification)
+                    if member {
+                        TextField("HTTPS 服务根地址", text: $server).disabled(verification || store.memberSigningIn)
+                        if !verification { TextField("成员邮箱", text: $email).disabled(store.memberSigningIn) }
+                        SecureField(verification ? "验证器验证码" : "成员密码", text: $secret).disabled(store.memberSigningIn)
+                        HStack {
+                            Button(verification ? "验证" : "登录成员账号", action: connectMember)
+                                .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
+                            if verification {
+                                Button("返回登录") {
+                                    store.cancelMemberChallenge()
+                                    verification = false
+                                    secret = ""
+                                }.disabled(store.memberSigningIn)
+                            } else if store.memberMode && store.configured {
+                                Button("退出 Sub2") {
+                                    Task {
+                                        do { try await store.signOutMember(); feedback = "已退出 Sub2。" }
+                                        catch { feedback = "退出操作未能完成，请检查网络和本机钥匙串。" }
+                                    }
+                                }.disabled(store.memberSigningIn || store.busy)
+                            }
+                        }
+                    } else {
+                        TextField("HTTPS 服务根地址", text: $server).textFieldStyle(.roundedBorder)
+                        SecureField("CPA API Key", text: $key).textFieldStyle(.roundedBorder)
+                        Text("密钥仅存于本机钥匙串。同一服务留空保留密钥；更换服务必须重新输入。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Button("保存并连接") {
+                                do { try store.configure(server: server, replacementKey: key); key = ""; server = store.origin; feedback = "已保存。" }
+                                catch { feedback = error.localizedDescription }
+                            }.keyboardShortcut(.defaultAction)
+                            Button("删除当前服务密钥") {
+                                do { try store.forgetKey(); key = ""; feedback = "已删除。" }
+                                catch { feedback = error.localizedDescription }
+                            }.disabled(!store.configured)
+                        }
                     }
                     Divider()
                     Toggle("始终显示菜单栏额度", isOn: $store.alwaysShow)
@@ -156,11 +202,25 @@ struct SettingsView: View {
             }
         }
         .padding(24).frame(width: 500, height: 600)
-        .onAppear { server = store.origin; editNote(store.account?.alias ?? "") }
+        .onAppear { server = store.origin; member = store.memberMode; editNote(store.account?.alias ?? "") }
         .onChange(of: store.origin) { _ in editNote(store.account?.alias ?? "") }
         .onChange(of: store.account?.alias) { alias in
             // Initial connection can finish after settings open. Later server changes must not retarget a draft.
             if noteAlias.isEmpty, let alias { editNote(alias) }
+        }
+    }
+    private func connectMember() {
+        let value = secret
+        secret = ""
+        Task {
+            do {
+                let complete = try await store.signInMember(server: server, email: email, secret: value, verification: verification)
+                verification = !complete
+                if complete { server = store.origin }
+                feedback = complete ? "已登录 Sub2。" : "请输入验证器生成的 6 位验证码。"
+            } catch {
+                feedback = (error as? APIError)?.localizedDescription ?? "无法连接，请检查 HTTPS 地址、网络和钥匙串。"
+            }
         }
     }
     private func editNote(_ alias: String) {
