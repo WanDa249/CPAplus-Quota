@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
+internal sealed class CodexMemberMismatchException : Exception {}
+
 internal sealed class Sub2QuotaApi : IDisposable
 {
     internal string Origin { get { return origin; } }
@@ -185,6 +187,61 @@ internal sealed class Sub2QuotaApi : IDisposable
         } finally { session.Release(); }
     }
 
+    public sealed class CodexKey
+    {
+        public long id {get;set;}
+        public long user_id {get;set;}
+        public string key {get;set;}
+        public string status {get;set;}
+        public CodexGroup group {get;set;}
+    }
+
+    public sealed class CodexGroup { public string status {get;set;} public string platform {get;set;} }
+
+    internal async Task<string> ReadCodexKeyAsync(int id,CancellationToken cancellation,long expectedMember=0)
+    {
+        await session.WaitAsync(cancellation);
+        try {
+            if(access==null||DateTimeOffset.UtcNow>=refreshAt)await RenewAsync(cancellation);
+            var result=await Send<CodexKey>(HttpMethod.Get,"/keys/"+id.ToString(CultureInfo.InvariantCulture),
+                null,access,false,cancellation);
+            if(expectedMember>0 && result.user_id!=expectedMember)throw new CodexMemberMismatchException();
+            if(result.id!=id||result.status!="active"||result.group==null||
+               result.group.status!="active"||result.group.platform!="openai"||!QuotaApi.IsValidKey(result.key))
+                throw new InvalidOperationException("The selected key is not an active OpenAI member key.");
+            return result.key;
+        } finally {session.Release();}
+    }
+
+    public sealed class CodexKeyPage
+    {
+        public CodexKey[] items {get;set;}
+        public int pages {get;set;}
+    }
+
+    // Older assistant versions saved the key value. Locate that binding under
+    // the currently authenticated member before migrating it to an ID.
+    internal async Task<int> FindCodexKeyIdAsync(string oldKey,CancellationToken cancellation)
+    {
+        if(!QuotaApi.IsValidKey(oldKey))return 0;
+        await session.WaitAsync(cancellation);
+        try {
+            if(access==null||DateTimeOffset.UtcNow>=refreshAt)await RenewAsync(cancellation);
+            int page=1;
+            CodexKeyPage result;
+            do {
+                string route="/keys?page_size=100&page="+page.ToString(CultureInfo.InvariantCulture);
+                result=await Send<CodexKeyPage>(HttpMethod.Get,route,null,access,false,cancellation);
+                foreach(var candidate in result.items??new CodexKey[0]) {
+                    if(candidate.id>0 && candidate.id<=Int32.MaxValue && candidate.status=="active" &&
+                        candidate.group!=null && candidate.group.platform=="openai" &&
+                        String.Equals(candidate.key,oldKey,StringComparison.Ordinal))return (int)candidate.id;
+                }
+            } while(++page<=result.pages);
+            return 0;
+        } finally {session.Release();}
+    }
+
     private async Task RenewAsync(CancellationToken cancellation)
     {
         var refresh = loadRefresh();
@@ -205,7 +262,9 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     private async Task<QuotaResult> ReadBudgetAsync(CancellationToken cancellation)
     {
-        var reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget", null, access, true, cancellation);
+        var reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget/balance", null, access, true, cancellation);
+        // Older servers expose only the full snapshot.
+        if(reply==null)reply=await Send<BudgetReply>(HttpMethod.Get,"/team-budget",null,access,true,cancellation);
         return MakeQuota(reply == null ? null : reply.balance);
     }
 
@@ -220,7 +279,7 @@ internal sealed class Sub2QuotaApi : IDisposable
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
             using (var response = await client.SendAsync(request, cancellation))
             {
-                if (optional && path == "/team-budget" && response.StatusCode == HttpStatusCode.NotFound) return null;
+                if (optional && (path == "/team-budget" || path == "/team-budget/balance") && response.StatusCode == HttpStatusCode.NotFound) return null;
                 if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
                     throw new QuotaAuthException(response.StatusCode == HttpStatusCode.Forbidden);
                 response.EnsureSuccessStatusCode();

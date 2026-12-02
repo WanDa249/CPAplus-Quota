@@ -50,6 +50,12 @@ internal static class Sub2QuotaProbe
     private static int Main()
     {
         try {
+            int device;
+            long member;
+            string handoff = "sub2-codex://connect/42/17?site=" + Uri.EscapeDataString(ExampleSub2Origin);
+            Check(CodexConnection.ParseBoundRequest(handoff, ExampleSub2Origin, out device, out member) && device == 42 && member == 17, "browser handoff keeps device and member");
+            Check(!CodexConnection.ParseBoundRequest(handoff, "https://other.example.invalid", out device, out member), "browser handoff rejects a different configured service");
+            Check(!CodexConnection.ParseBoundRequest("sub2-codex://configure/42", ExampleSub2Origin, out device, out member), "browser handoff rejects the former unbound format");
             var discovery = new FakeHttp();
             discovery.Reply("/settings/public", HttpMethod.Get, HttpStatusCode.OK,
                 @"{""registration_enabled"":false,""totp_enabled"":true,""site_name"":""Example gateway""}");
@@ -67,9 +73,10 @@ internal static class Sub2QuotaProbe
             string saved = null;
             scenario.Reply("/auth/login", HttpMethod.Post, HttpStatusCode.OK, @"{""requires_2fa"":true,""temp_token"":""synthetic-challenge""}", field:"synthetic-password");
             scenario.Reply("/auth/login/2fa", HttpMethod.Post, HttpStatusCode.OK, Tokens, field:"synthetic-challenge");
-            scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.OK, Budget, "synthetic-access");
-            scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.Unauthorized, "null", "synthetic-access");
+            scenario.Reply("/team-budget/balance", HttpMethod.Get, HttpStatusCode.OK, Budget, "synthetic-access");
+            scenario.Reply("/team-budget/balance", HttpMethod.Get, HttpStatusCode.Unauthorized, "null", "synthetic-access");
             scenario.Reply("/auth/refresh", HttpMethod.Post, HttpStatusCode.OK, Tokens.Replace("synthetic-access", "rotated-access").Replace("synthetic-refresh", "rotated-refresh"), field:"synthetic-refresh");
+            scenario.Reply("/team-budget/balance", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/auth/logout", HttpMethod.Post, HttpStatusCode.OK, "{}", field:"rotated-refresh");
             using (var api = new Sub2QuotaApi(scenario, ExampleSub2Origin, () => saved, value => saved = value)) {

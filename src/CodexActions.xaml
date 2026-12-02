@@ -1,0 +1,101 @@
+<StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel x:Name="Choices">
+    <TextBlock Text="在 Codex 中使用 Sub2" FontSize="17" FontWeight="Medium" Margin="0,0,0,5"/>
+    <TextBlock Text="原有聊天和设置会保留。" Foreground="{DynamicResource Muted}" Margin="0,0,0,14"/>
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,0,0,8">
+      <DockPanel>
+        <Button x:Name="NewChat" DockPanel.Dock="Right" Content="开新聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel>
+          <TextBlock Text="用 Sub2 开新聊天" FontWeight="Medium"/>
+          <TextBlock Text="沿用本机 Codex 记录，开一条空白聊天。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,4,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13">
+      <DockPanel>
+        <Button x:Name="ChooseOld" DockPanel.Dock="Right" Content="选择聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel>
+          <TextBlock Text="用 Sub2 继续旧聊天" FontWeight="Medium"/>
+          <TextBlock Text="挑选要带到 Sub2 的本机聊天。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,8,0,0">
+      <DockPanel>
+        <Button x:Name="Separate" DockPanel.Dock="Right" Content="独立打开" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel>
+          <TextBlock Text="独立使用 Sub2" FontWeight="Medium"/>
+          <TextBlock Text="用单独的记录和配置，从空白环境开始。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <TextBlock x:Name="ChoiceStatus" Visibility="Collapsed" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+  </StackPanel>
+  <StackPanel x:Name="History" Visibility="Collapsed">
+    <TextBlock Text="选择要导入的聊天" FontSize="17" FontWeight="Medium" Margin="0,0,0,5"/>
+    <TextBlock Text="选中的聊天会生成本机副本，标题以「Sub2 续聊」开头。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,13"/>
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12">
+      <StackPanel>
+        <TextBlock Text="搜索本机聊天" FontWeight="Medium" Margin="0,0,0,6"/>
+        <TextBox x:Name="Search" AutomationProperties.Name="搜索本机聊天" Margin="0,0,0,7"/>
+        <DockPanel Margin="0,0,0,3">
+          <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="清空" Height="29" Padding="8,3" IsEnabled="False"/>
+          <Button x:Name="SelectAll" DockPanel.Dock="Right" Content="全选本机" Foreground="{DynamicResource Accent}" Height="29" Padding="8,3" IsEnabled="False"/>
+          <TextBlock x:Name="SelectionCount" Text="已选 0 条" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+        </DockPanel>
+        <ListBox x:Name="Chats" SelectionMode="Multiple" AutomationProperties.Name="本机聊天" BorderThickness="0" Background="Transparent" MaxHeight="160" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+              <Setter Property="Cursor" Value="Hand"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Tile" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="7" Padding="8,7">
+                      <DockPanel>
+                        <TextBlock x:Name="SelectedMark" DockPanel.Dock="Left" Text="&#xE73E;" FontFamily="Segoe Fluent Icons" FontSize="11" Foreground="{DynamicResource Accent}" Width="19" VerticalAlignment="Center" Opacity="0"/>
+                        <ContentPresenter/>
+                      </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/>
+                      </Trigger>
+                      <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/>
+                        <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                        <Setter TargetName="SelectedMark" Property="Opacity" Value="1"/>
+                      </Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel>
+                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" FontWeight="Medium"/>
+                <TextBlock Text="{Binding Updated}" FontSize="11" Foreground="{DynamicResource Muted}"/>
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock x:Name="ListStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,6,0,5" Visibility="Collapsed"/>
+      </StackPanel>
+    </Border>
+    <CheckBox x:Name="Consent" AutomationProperties.Name="同意将所选聊天的历史上下文发送给 Sub2" IsEnabled="False" Margin="2,13,0,0">
+      <TextBlock Text="同意在副本续聊时，将该条聊天的历史上下文发送给 Sub2。" MaxWidth="276" TextWrapping="Wrap"/>
+    </CheckBox>
+    <TextBlock x:Name="CopyStatus" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="2,8,0,0"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,11,0,0">
+      <Button x:Name="Cancel" Content="取消" MinWidth="62" Height="33"/>
+      <Button x:Name="OpenImported" Content="打开副本" Visibility="Collapsed" Foreground="{DynamicResource Accent}" MinWidth="80" Height="33" Margin="6,0,0,0"/>
+      <Button x:Name="Copy" Content="复制并打开" IsEnabled="False" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="92" Height="33" Margin="6,0,0,0"/>
+    </StackPanel>
+  </StackPanel>
+</StackPanel>

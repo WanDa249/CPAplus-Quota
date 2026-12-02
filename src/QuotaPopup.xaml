@@ -121,6 +121,7 @@
       <Button x:Name="BackButton" DockPanel.Dock="Left" Content="&#xE72B;" FontFamily="Segoe Fluent Icons" ToolTip="返回额度" AutomationProperties.Name="返回额度" Width="30" Height="30" Padding="0" Margin="-6,0,6,0" Visibility="Collapsed"/>
       <TextBlock x:Name="Heading" Text="Codex 额度" FontSize="14" FontWeight="Medium" VerticalAlignment="Center"/>
     </DockPanel>
+    <ContentControl x:Name="CodexPage" Visibility="Collapsed"/>
     <StackPanel x:Name="HomePage">
       <Border x:Name="MainCard" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="17,16,17,15">
         <StackPanel>
@@ -208,6 +209,16 @@
       </StackPanel>
     </StackPanel>
     <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
+      <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,0,0,10">
+        <StackPanel>
+          <TextBlock Text="Codex 连接" FontWeight="Medium" Margin="0,0,0,4"/>
+          <TextBlock Text="个人版用官方登录，Sub2 版用团队成员账户。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
+          <UniformGrid Columns="2" Margin="0,8,0,0">
+            <Button x:Name="PersonalCodexButton" Content="打开个人 Codex" Height="34" Background="{DynamicResource RowSurface}" Margin="0,0,4,0"/>
+            <Button x:Name="Sub2CodexButton" Content="打开 Sub2 Codex" Height="34" Background="{DynamicResource RowSurface}" Foreground="{DynamicResource Accent}" Margin="4,0,0,0"/>
+          </UniformGrid>
+        </StackPanel>
+      </Border>
       <WrapPanel x:Name="RoutingActions" Visibility="Collapsed" Margin="0,0,0,12">
         <Button x:Name="UsePrimaryButton" Content="优先使用此账号"/>
         <Button x:Name="AutoRouteButton" Content="恢复自动排序"/>
@@ -222,6 +233,7 @@
       </StackPanel>
       <TextBlock Text="显示方式" FontWeight="Medium" Margin="0,0,0,8"/>
       <ComboBox x:Name="DisplayMode" FontSize="12" Padding="8,5" AutomationProperties.Name="任务栏显示方式"/>
+      <CheckBox x:Name="HideTightSetting" Content="空间不足时自动隐藏额度" FontSize="12" Foreground="{DynamicResource Ink}" ToolTip="开启后，单行额度放不下时自动隐藏；关闭时尝试两行紧凑显示。" Margin="1,13,0,0"/>
       <CheckBox x:Name="PinSetting" Content="详情窗口保持置顶" FontSize="12" Foreground="{DynamicResource Ink}" Margin="1,13,0,19"/>
       <CheckBox x:Name="EdgeSetting" Content="贴边自动收纳" FontSize="12" Foreground="{DynamicResource Ink}" ToolTip="开启后，将标题拖到屏幕外侧的左边缘或右边缘。悬停展开，离开收起。" Margin="1,0,0,8"/>
       <TextBlock Text="拖到左右外侧边缘启用，拖回即可取消。" FontSize="11" Foreground="{DynamicResource Muted}" Margin="23,0,0,16"/>

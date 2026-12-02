@@ -22,6 +22,8 @@ internal sealed class QuotaForm : Form
     internal event Action<string> AccountSelected;
     internal event Action<string> PreferAccountRequested;
     internal event Action<string,bool> KeySaveRequested;
+    internal event Action<int,long> CodexSetupRequested;
+    internal event Action PersonalCodexRequested,Sub2CodexRequested;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
     internal event EventHandler PopupCreated;
@@ -34,6 +36,8 @@ internal sealed class QuotaForm : Form
     {
         if(popup!=null)return;
         popup=new QuotaPopup();
+        popup.PersonalCodexRequested+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
+        popup.Sub2CodexRequested+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
         popup.ReuseSub2Session=ReuseSub2Session;
         popup.AuthenticateSub2=AuthenticateSub2;
         popup.RefreshRequested+=delegate {if(RefreshRequested!=null)RefreshRequested(this,EventArgs.Empty);};
@@ -62,6 +66,7 @@ internal sealed class QuotaForm : Form
     internal void SetKeyLabel(string key){if(popup!=null)popup.SetKeyLabel(key);}
     internal void SetPaused(bool value){if(popup!=null)popup.SetPaused(value);}
     internal void SetStartup(bool value){if(popup!=null)popup.SetStartup(value);}
+    internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst){EnsurePopup();return popup.ShowCodexEditor(desktop,historyFirst);}
     internal void ShowKeyEditor(string current){EnsurePopup();popup.ShowKeyEditor(current);}
     internal void SetKeyError(string message){if(popup!=null)popup.SetKeyError(message);}
     internal void KeySaved(){if(popup!=null)popup.KeySaved();}
@@ -70,6 +75,12 @@ internal sealed class QuotaForm : Form
     {
         if((uint)message.Msg==Program.ExitMessage){if(ExitRequested!=null)ExitRequested(this,EventArgs.Empty);return;}
         if((uint)message.Msg==Program.ModeMessage){if(ModeRequested!=null)ModeRequested(message.WParam.ToInt32()-1);return;}
+        if((uint)message.Msg==Program.CodexSetupMessage){
+            long id=message.WParam.ToInt64();
+            long member=message.LParam.ToInt64();
+            if(id>0&&id<=Int32.MaxValue&&member>0&&CodexSetupRequested!=null)CodexSetupRequested((int)id,member);
+            return;
+        }
         if((uint)message.Msg==Program.ShowMessage){ShowPopup();return;}
         base.WndProc(ref message);
     }

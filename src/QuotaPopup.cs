@@ -43,6 +43,9 @@ internal sealed class QuotaPopup : Window
     internal event Action<string> AccountSelected;
     internal event Action<string> PreferAccountRequested;
     internal event Action<string,bool> KeySaveRequested;
+    private CodexActions codexActions;
+    private TaskCompletionSource<bool?> codexResult;
+    internal event Action PersonalCodexRequested,Sub2CodexRequested;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,CancellationToken,Task<bool>> DetectSub2;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
@@ -103,6 +106,8 @@ internal sealed class QuotaPopup : Window
         }
         B<CheckBox>("PinSetting").Click+=delegate {if(PinRequested!=null)PinRequested(this,EventArgs.Empty);};
         B<CheckBox>("StartupSetting").Click+=delegate {if(StartupRequested!=null)StartupRequested(B<CheckBox>("StartupSetting").IsChecked==true);};
+        B<Button>("PersonalCodexButton").Click+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
+        B<Button>("Sub2CodexButton").Click+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
         B<ComboBox>("DisplayMode").ItemsSource=new[]{"Codex 运行时显示","仅 Codex 在前台时显示","始终显示","Codex 未最小化时显示","隐藏任务栏额度"};
         B<ComboBox>("DisplayMode").SelectedIndex=0;
         B<ComboBox>("DisplayMode").SelectionChanged+=delegate {if(ModeRequested!=null)ModeRequested(B<ComboBox>("DisplayMode").SelectedIndex);};
@@ -113,7 +118,7 @@ internal sealed class QuotaPopup : Window
         SourceInitialized+=delegate {ApplyMaterial();};
         SizeChanged+=delegate {if(IsVisible&&!Topmost&&!resizing)PositionPopup();};
         PreviewKeyDown+=delegate(object sender,KeyEventArgs e){if(e.Key==Key.Escape){var mode=B<ComboBox>("DisplayMode");if(mode.IsDropDownOpen)mode.IsDropDownOpen=false;else NavigateBack();e.Handled=true;}};
-        IsVisibleChanged+=delegate {if(!IsVisible){resizing=false;if(!double.IsNaN(desiredHeight))Height=desiredHeight;BeginAnimation(HeightProperty,null);ClearKeyDraft();}};
+        IsVisibleChanged+=delegate {if(!IsVisible){EndCodex(null,false);resizing=false;if(!double.IsNaN(desiredHeight))Height=desiredHeight;BeginAnimation(HeightProperty,null);ClearKeyDraft();}};
         Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!closing){e.Cancel=true;Hide();}};
         System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(this);
         Render();
@@ -253,8 +258,48 @@ internal sealed class QuotaPopup : Window
         Render();
     }
     internal string ServerDraft {get{return B<TextBox>("ServerInput").Text;}}
+    internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst)
+    {
+        ShowPopup();
+        ClearKeyDraft();
+        editingKey=false;
+        B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
+        B<StackPanel>("SettingsPage").Visibility=Visibility.Collapsed;
+        B<StackPanel>("KeyPage").Visibility=Visibility.Collapsed;
+        B<Button>("SettingsButton").Visibility=Visibility.Collapsed;
+        B<Button>("BackButton").Visibility=Visibility.Visible;
+        B<TextBlock>("Heading").Text="连接 Codex";
+        var result=new TaskCompletionSource<bool?>();
+        var flow=new CodexActions(desktop,historyFirst);
+        codexActions=flow;
+        codexResult=result;
+        flow.Finished+=delegate(bool? action) {if(codexActions==flow)EndCodex(action,true);};
+        var page=B<ContentControl>("CodexPage");
+        page.Content=flow.View;
+        page.Visibility=Visibility.Visible;
+        Activate();
+        return result.Task;
+    }
+
+    private void EndCodex(bool? action,bool restorePage)
+    {
+        if(codexActions==null)return;
+        codexActions=null;
+        var result=codexResult;
+        codexResult=null;
+        var page=B<ContentControl>("CodexPage");
+        page.Content=null;
+        page.Visibility=Visibility.Collapsed;
+        if(restorePage) {
+            Settings(false);
+            if(action.HasValue)Hide();
+        }
+        result.TrySetResult(action);
+    }
+
     internal void ShowKeyEditor(string current)
     {
+        EndCodex(null,false);
         ShowPopup();ClearKeyDraft();editingKey=true;
         B<TextBox>("ServerInput").Text=sub2Mode?sub2Server:QuotaApi.BaseUrl;
         B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
@@ -544,5 +589,5 @@ internal sealed class QuotaPopup : Window
         var a=MainAccount;
         File.WriteAllText(Path.Combine(DesktopMonitor.EvidenceDirectory,"ui-state.json"),new JavaScriptSerializer().Serialize(new{title=Title,width=ActualWidth,height=ActualHeight,backdropHresult=hr,backdrop=backdrop,mainAccount=a==null?null:AccountNames.Label(a),otherAccountsExpanded=B<Expander>("OtherAccounts").IsExpanded,visible=IsVisible}));
     }
-    internal void Shutdown(){if(closing)return;closing=true;edgeDock.Dispose();Close();}
+    internal void Shutdown(){if(closing)return;closing=true;EndCodex(null,false);edgeDock.Dispose();Close();}
 }

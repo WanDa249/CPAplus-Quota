@@ -31,6 +31,18 @@ internal static class ServiceEndpoint
                 key.SetValue("QuotaSource", value ? "Sub2" : "CPA", RegistryValueKind.String);
         }
     }
+    internal static bool Sub2CodexIsolated
+    {
+        get {
+            using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath))
+                return key!=null && Equals(key.GetValue("Sub2CodexIsolated"),1);
+        }
+        set {
+            using(var key=Registry.CurrentUser.CreateSubKey(SettingsPath))
+                key.SetValue("Sub2CodexIsolated",value?1:0,RegistryValueKind.DWord);
+        }
+    }
+
     internal static string Normalize(string value)
     {
         Uri uri;
