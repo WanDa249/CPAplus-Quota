@@ -45,7 +45,10 @@ internal sealed class QuotaPopup : Window
     internal event Action<string,bool> KeySaveRequested;
     private CodexActions codexActions;
     private TaskCompletionSource<bool?> codexResult;
-    internal event Action PersonalCodexRequested,Sub2CodexRequested;
+    internal event Action PersonalCodexRequested,Sub2CodexRequested,EnableBrowserConnectionRequested;
+    internal event Action OpenDefaultCodexRequested;
+    internal event Action<bool> DefaultCodexChanged;
+    private string connectionSignInNotice;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,CancellationToken,Task<bool>> DetectSub2;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
@@ -108,6 +111,9 @@ internal sealed class QuotaPopup : Window
         B<CheckBox>("StartupSetting").Click+=delegate {if(StartupRequested!=null)StartupRequested(B<CheckBox>("StartupSetting").IsChecked==true);};
         B<Button>("PersonalCodexButton").Click+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
         B<Button>("Sub2CodexButton").Click+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
+        B<Button>("OpenDefaultCodex").Click+=delegate {if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();};
+        B<Button>("SaveDefaultCodex").Click+=delegate {if(DefaultCodexChanged!=null)DefaultCodexChanged(B<ComboBox>("DefaultCodex").SelectedIndex==1);};
+        B<Button>("EnableBrowserConnection").Click+=delegate {if(EnableBrowserConnectionRequested!=null)EnableBrowserConnectionRequested();};
         B<ComboBox>("DisplayMode").ItemsSource=new[]{"Codex 运行时显示","仅 Codex 在前台时显示","始终显示","Codex 未最小化时显示","隐藏任务栏额度"};
         B<ComboBox>("DisplayMode").SelectedIndex=0;
         B<ComboBox>("DisplayMode").SelectionChanged+=delegate {if(ModeRequested!=null)ModeRequested(B<ComboBox>("DisplayMode").SelectedIndex);};
@@ -203,7 +209,7 @@ internal sealed class QuotaPopup : Window
             ShowConnectionStep(ConnectionStep.Address);
         }
         else if(editingKey)Settings(true);
-        else if(B<StackPanel>("SettingsPage").Visibility==Visibility.Visible)Settings(false);
+        else if(B<StackPanel>("SettingsPage").Visibility==Visibility.Visible||B<StackPanel>("CodexProfilesPage").Visibility==Visibility.Visible)Settings(false);
         else Hide();
     }
     private void PositionPopup()
@@ -258,11 +264,13 @@ internal sealed class QuotaPopup : Window
         Render();
     }
     internal string ServerDraft {get{return B<TextBox>("ServerInput").Text;}}
-    internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst)
+    internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
+        Func<Task<CodexDesktop>> prepare=null,string origin=null,string binding=null)
     {
         ShowPopup();
         ClearKeyDraft();
         editingKey=false;
+        B<StackPanel>("CodexProfilesPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
         B<StackPanel>("SettingsPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("KeyPage").Visibility=Visibility.Collapsed;
@@ -270,10 +278,15 @@ internal sealed class QuotaPopup : Window
         B<Button>("BackButton").Visibility=Visibility.Visible;
         B<TextBlock>("Heading").Text="连接 Codex";
         var result=new TaskCompletionSource<bool?>();
-        var flow=new CodexActions(desktop,historyFirst);
+        var flow=new CodexActions(desktop,historyFirst,offerDefault,prepare,origin,binding);
         codexActions=flow;
         codexResult=result;
         flow.Finished+=delegate(bool? action) {if(codexActions==flow)EndCodex(action,true);};
+        flow.PreparationFailed+=delegate(Exception error) {
+            if(codexActions!=flow)return;
+            result.TrySetException(error);
+            EndCodex(null,true);
+        };
         var page=B<ContentControl>("CodexPage");
         page.Content=flow.View;
         page.Visibility=Visibility.Visible;
@@ -284,6 +297,8 @@ internal sealed class QuotaPopup : Window
     private void EndCodex(bool? action,bool restorePage)
     {
         if(codexActions==null)return;
+        bool setDefault=action.HasValue && codexActions.MakeTeamDefault;
+        codexActions.Close();
         codexActions=null;
         var result=codexResult;
         codexResult=null;
@@ -294,20 +309,23 @@ internal sealed class QuotaPopup : Window
             Settings(false);
             if(action.HasValue)Hide();
         }
+        if(setDefault&&DefaultCodexChanged!=null)DefaultCodexChanged(true);
         result.TrySetResult(action);
     }
 
-    internal void ShowKeyEditor(string current)
+    internal void ShowKeyEditor(string current,string signInNotice=null)
     {
         EndCodex(null,false);
-        ShowPopup();ClearKeyDraft();editingKey=true;
-        B<TextBox>("ServerInput").Text=sub2Mode?sub2Server:QuotaApi.BaseUrl;
+        ShowPopup();ClearKeyDraft();editingKey=true;connectionSignInNotice=signInNotice;
+        B<TextBox>("ServerInput").Text=sub2Mode?sub2Server:signInNotice==null?QuotaApi.BaseUrl:"";
+        B<StackPanel>("CodexProfilesPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
         B<StackPanel>("SettingsPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("KeyPage").Visibility=Visibility.Visible;
         B<Button>("BackButton").Visibility=Visibility.Visible;
         B<Button>("SettingsButton").Visibility=Visibility.Collapsed;
         ShowConnectionStep(ConnectionStep.Address);
+        if(connectionSignInNotice!=null)SetKeyError(connectionSignInNotice);
     }
 
     private void ShowConnectionStep(ConnectionStep step)
@@ -418,9 +436,12 @@ internal sealed class QuotaPopup : Window
             bool sub2=await (DetectSub2??Sub2QuotaApi.DetectAsync)(origin,cancellation.Token);
             if(connectionRequest!=cancellation)return;
             if(sub2) {
-                if(ReuseSub2Session!=null&&ReuseSub2Session(origin)&&KeySaveRequested!=null)
+                if(connectionSignInNotice==null&&ReuseSub2Session!=null&&ReuseSub2Session(origin)&&KeySaveRequested!=null)
                     KeySaveRequested("",true);
-                else ShowConnectionStep(ConnectionStep.Sub2);
+                else {
+                    ShowConnectionStep(ConnectionStep.Sub2);
+                    if(connectionSignInNotice!=null)SetKeyError(connectionSignInNotice);
+                }
             } else {
                 B<TextBlock>("CurrentKeySummary").Text="已在此地址保存过密钥时可留空。";
                 ShowConnectionStep(ConnectionStep.Cpa);
@@ -444,8 +465,15 @@ internal sealed class QuotaPopup : Window
         if(connectionRequest==cancellation)
             SetKeyError(challenge==null?"登录失败。请检查成员账号和密码。":"验证失败。请检查当前验证码，或返回后重新登录。");
     }
+    internal void SetDefaultCodex(bool team)
+    {
+        B<ComboBox>("DefaultCodex").SelectedIndex=team?1:0;
+        B<Button>("OpenDefaultCodex").Content=team?"按默认打开 · 团队 Sub2":"按默认打开 · 个人 Codex";
+    }
+
     internal void SetReadFeedback(string text)
     {
+        B<TextBlock>("CodexProfilesNotice").Text=text;
         B<TextBlock>("FailureText").Text=text;
         B<TextBlock>("FailureText").Foreground=Resource("Muted");
         B<TextBlock>("FailureText").Visibility=string.IsNullOrEmpty(text)?(sub2Mode?Visibility.Collapsed:Visibility.Hidden):Visibility.Visible;
@@ -509,7 +537,7 @@ internal sealed class QuotaPopup : Window
         if(!empty){
             B<StackPanel>("FiveMetric").Visibility=a.fiveHour==null?Visibility.Collapsed:Visibility.Visible;
             B<Grid>("Metrics").RowDefinitions[1].Height=new GridLength(a.fiveHour==null?0:19);
-            B<TextBlock>("WeekTitle").Text=personal?(a.quotaPeriod=="个人周额度"?"本周剩余":"本周期剩余"):"周额度";
+            B<TextBlock>("WeekTitle").Text=personal?"本周期剩余":"周额度";
             Metric("Five",a,a.fiveHour);Metric("Week",a,a.weekly);
         }
         RenderOthers();
@@ -519,7 +547,7 @@ internal sealed class QuotaPopup : Window
     {
         var color=QuotaBrush(a,w);B<TextBlock>(prefix+"Value").Text=AccountPresentation.Percent(w);B<TextBlock>(prefix+"Value").Foreground=color;
         B<ProgressBar>(prefix+"Bar").Foreground=color;B<ProgressBar>(prefix+"Bar").Value=w==null||!w.remainingPercent.HasValue?0:Math.Max(0,Math.Min(100,w.remainingPercent.Value));
-        B<TextBlock>(prefix+"Reset").Text=AccountPresentation.Reset(w==null?null:w.resetAt);
+        B<TextBlock>(prefix+"Reset").Text=AccountPresentation.Reset(w==null?null:w.resetAt,a.personalQuota);
     }
     private TextBlock Text(string value,double size,bool muted)
     {
@@ -569,8 +597,23 @@ internal sealed class QuotaPopup : Window
     {
         var line=details.Children.OfType<TextBlock>().Single(item=>item.Name==name);line.Text=value;line.Visibility=value==null?Visibility.Collapsed:Visibility.Visible;return line;
     }
+    internal void ShowCodexProfiles()
+    {
+        ShowPopup();
+        Settings(false);
+        B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
+        B<StackPanel>("CodexProfilesPage").Visibility=Visibility.Visible;
+        B<TextBlock>("Heading").Text="Codex";
+        B<Button>("SettingsButton").Visibility=Visibility.Collapsed;
+        B<Button>("BackButton").Visibility=Visibility.Visible;
+        B<TextBlock>("CodexProfilesNotice").Text="";
+        Activate();
+        B<Button>("Sub2CodexButton").Focus();
+    }
+
     private void Settings(bool show)
     {
+        B<StackPanel>("CodexProfilesPage").Visibility=Visibility.Collapsed;
         ClearKeyDraft();editingKey=false;B<StackPanel>("KeyPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("HomePage").Visibility=show?Visibility.Collapsed:Visibility.Visible;B<StackPanel>("SettingsPage").Visibility=show?Visibility.Visible:Visibility.Collapsed;
         B<Button>("BackButton").Visibility=show?Visibility.Visible:Visibility.Collapsed;B<Button>("SettingsButton").Visibility=show?Visibility.Collapsed:Visibility.Visible;B<TextBlock>("Heading").Text=show?"设置":sub2Mode?"Sub2 额度":"Codex 额度";

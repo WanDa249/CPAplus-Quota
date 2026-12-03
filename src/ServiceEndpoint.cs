@@ -43,6 +43,18 @@ internal static class ServiceEndpoint
         }
     }
 
+    internal static bool DefaultCodexIsTeam
+    {
+        get {
+            using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath))
+                return key!=null && Equals(key.GetValue("DefaultCodexIsTeam"),1);
+        }
+        set {
+            using(var key=Registry.CurrentUser.CreateSubKey(SettingsPath))
+                key.SetValue("DefaultCodexIsTeam",value?1:0,RegistryValueKind.DWord);
+        }
+    }
+
     internal static string Normalize(string value)
     {
         Uri uri;

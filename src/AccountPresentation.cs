@@ -68,7 +68,7 @@ internal static class AccountPresentation
     }
     internal static string State(QuotaAccount a)
     {
-        if(a.personalQuota)return a.weekly==null?"未分配":a.weekly.remainingPercent==0?"额度已用尽":"个人额度";
+        if(a.personalQuota)return a.weekly==null?"未分配":"个人额度";
         if(a.frozen)return "已冻结";
         if(a.disabled)return "已停用";
         if(!a.availabilityKnown)return "状态未知";
@@ -92,10 +92,10 @@ internal static class AccountPresentation
         if(a.weekly!=null)parts.Add("周"+gap+Percent(a.weekly));
         return parts.Count==0?new[]{"额度待更新"}:parts.ToArray();
     }
-    internal static string Reset(string value)
+    internal static string Reset(string value, bool teamQuota=false)
     {
         DateTimeOffset time;if(!DateTimeOffset.TryParse(value,out time))return "重置时间未知";
-        var local=time.LocalDateTime;return (local.Date==DateTime.Today?"今天 ":local.ToString("M月d日 "))+local.ToString("HH:mm")+" 重置";
+        var local=time.LocalDateTime;return (local.Date==DateTime.Today?"今天 ":local.ToString("M月d日 "))+local.ToString("HH:mm")+(teamQuota?time.ToLocalTime().ToString(" 'UTC'zzz"):"")+" 重置";
     }
     internal static string Updated(string value)
     {

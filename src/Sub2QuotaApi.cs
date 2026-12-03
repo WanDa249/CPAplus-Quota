@@ -242,6 +242,26 @@ internal sealed class Sub2QuotaApi : IDisposable
         } finally {session.Release();}
     }
 
+    internal async Task<int> FindSingleCodexDeviceAsync(CancellationToken cancellation)
+    {
+        await session.WaitAsync(cancellation);
+        try {
+            if(access==null||DateTimeOffset.UtcNow>=refreshAt)await RenewAsync(cancellation);
+            int device=0;
+            for(int page=1;;page++) {
+                var result=await Send<CodexKeyPage>(HttpMethod.Get,
+                    "/keys/codex-devices?page_size=100&page="+page.ToString(CultureInfo.InvariantCulture),
+                    null,access,false,cancellation);
+                foreach(var item in result.items??new CodexKey[0]) {
+                    if(item.id<=0||item.id>Int32.MaxValue)continue;
+                    if(device!=0)return -1;
+                    device=(int)item.id;
+                }
+                if(page>=result.pages)return device;
+            }
+        } finally {session.Release();}
+    }
+
     private async Task RenewAsync(CancellationToken cancellation)
     {
         var refresh = loadRefresh();
@@ -319,8 +339,9 @@ internal sealed class Sub2QuotaApi : IDisposable
             }
             var notes = new List<string>();
             if (balance.limit == 0) notes.Add("本周期未分配额度");
-            if (balance.frozen > 0) notes.Add("待核对暂扣 " + balance.frozen.Value.ToString("N0"));
-            if (balance.reserved > 0) notes.Add("在途预占 " + balance.reserved.Value.ToString("N0"));
+            if (balance.frozen > 0) notes.Add("部分额度待核对。");
+            if (balance.reserved > 0) notes.Add("有请求正在结算。");
+            if (balance.limit > 0 && balance.available <= 0 && notes.Count == 0) notes.Add("当前可用额度为零。");
             account.quotaNote = String.Join(" · ", notes.ToArray());
         }
         return new QuotaResult { accounts = new List<QuotaAccount> { account }, refreshStatus = "success" };

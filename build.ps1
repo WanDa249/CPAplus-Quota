@@ -1,7 +1,8 @@
+param([string]$OutputPath)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$output = Join-Path $root 'bin\CPAplusQuota.exe'
+$output = if ($OutputPath) { $OutputPath } else { Join-Path $root 'bin\CPAplusQuota.exe' }
 New-Item -ItemType Directory -Path "$root\bin" -Force | Out-Null
 $notice = Join-Path $root 'bin\THIRD_PARTY_NOTICES-v0.1.3-beta.txt'
 $documents = @('LICENSE.txt','THIRD_PARTY_NOTICES.md','licenses\echo-watcher-MIT.txt','licenses\lyricbar-MIT.txt','licenses\echo-native-MIT.txt') | ForEach-Object {Get-Content -LiteralPath (Join-Path $root $_) -Raw -Encoding UTF8}

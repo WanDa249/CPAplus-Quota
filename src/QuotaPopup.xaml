@@ -66,7 +66,8 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-        <Border CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <Border x:Name="TextBorder" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="TextBorder" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="PasswordBox">
@@ -208,17 +209,44 @@
         <Button x:Name="SaveKeyButton" Content="下一步" FontWeight="Medium" Foreground="{DynamicResource Accent}" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" Padding="14,8"/>
       </StackPanel>
     </StackPanel>
-    <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
-      <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,0,0,10">
-        <StackPanel>
-          <TextBlock Text="Codex 连接" FontWeight="Medium" Margin="0,0,0,4"/>
-          <TextBlock Text="个人版用官方登录，Sub2 版用团队成员账户。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
-          <UniformGrid Columns="2" Margin="0,8,0,0">
-            <Button x:Name="PersonalCodexButton" Content="打开个人 Codex" Height="34" Background="{DynamicResource RowSurface}" Margin="0,0,4,0"/>
-            <Button x:Name="Sub2CodexButton" Content="打开 Sub2 Codex" Height="34" Background="{DynamicResource RowSurface}" Foreground="{DynamicResource Accent}" Margin="4,0,0,0"/>
-          </UniformGrid>
-        </StackPanel>
+    <StackPanel x:Name="CodexProfilesPage" Visibility="Collapsed">
+      <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,8">
+        <DockPanel>
+          <Button x:Name="Sub2CodexButton" DockPanel.Dock="Right" Content="打开团队版" MinWidth="90" Height="34"
+                  Background="{DynamicResource RowSurface}" Foreground="{DynamicResource Accent}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          <StackPanel>
+            <TextBlock Text="团队 Sub2" FontWeight="Medium"/>
+            <TextBlock Text="使用团队额度，另开 Codex 窗口。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+        </DockPanel>
       </Border>
+      <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
+        <DockPanel>
+          <Button x:Name="PersonalCodexButton" DockPanel.Dock="Right" Content="打开个人版" MinWidth="90" Height="34"
+                  Background="{DynamicResource RowSurface}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          <StackPanel>
+            <TextBlock Text="个人 Codex" FontWeight="Medium"/>
+            <TextBlock Text="使用官方账户和原来的配置。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <Expander x:Name="CodexOptions" Header="启动偏好与网页连接" Foreground="{DynamicResource Ink}" Padding="8">
+        <StackPanel Margin="0,8,0,0">
+          <TextBlock Text="助手默认启动配置" Margin="0,0,0,4" FontWeight="Medium"/>
+          <DockPanel>
+            <Button x:Name="SaveDefaultCodex" DockPanel.Dock="Right" Content="保存" Margin="8,0,0,0"/>
+            <ComboBox x:Name="DefaultCodex" SelectedIndex="0" AutomationProperties.Name="助手默认启动配置">
+              <ComboBoxItem Content="个人 Codex"/>
+              <ComboBoxItem Content="团队 Sub2"/>
+            </ComboBox>
+          </DockPanel>
+          <Button x:Name="OpenDefaultCodex" Content="按默认打开 · 个人 Codex" Height="34" Margin="0,8,0,0" Background="{DynamicResource RowSurface}"/>
+          <Button x:Name="EnableBrowserConnection" Content="启用网页连接" Height="34" Margin="0,8,0,0" Background="{DynamicResource RowSurface}"/>
+        </StackPanel>
+      </Expander>
+      <TextBlock x:Name="CodexProfilesNotice" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+    </StackPanel>
+    <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
       <WrapPanel x:Name="RoutingActions" Visibility="Collapsed" Margin="0,0,0,12">
         <Button x:Name="UsePrimaryButton" Content="优先使用此账号"/>
         <Button x:Name="AutoRouteButton" Content="恢复自动排序"/>

@@ -36,10 +36,23 @@ internal sealed class CodexConnection
         return match.Success && Int32.TryParse(match.Groups[1].Value, out id) ? id : 0;
     }
 
+    private static readonly Regex BoundLink = new Regex(
+        @"\Asub2-codex://connect/([1-9][0-9]{0,9})/([1-9][0-9]{0,15})\?site=([^&#]{1,1024})\z",
+        RegexOptions.CultureInvariant);
+
+    internal static bool IsBoundLink(string value)
+    {
+        var match=BoundLink.Match(value??"");
+        if(!match.Success)return false;
+        string origin=Uri.UnescapeDataString(match.Groups[3].Value);
+        try {return String.Equals(ServiceEndpoint.Normalize(origin),origin,StringComparison.Ordinal);}
+        catch(ArgumentException){return false;}
+    }
+
     internal static bool ParseBoundRequest(string value,string expectedOrigin,out int id,out long member)
     {
         id=0; member=0;
-        var match=Regex.Match(value??"",@"\Asub2-codex://connect/([1-9][0-9]{0,9})/([1-9][0-9]{0,15})\?site=([^&#]{1,1024})\z",RegexOptions.CultureInvariant);
+        var match=BoundLink.Match(value??"");
         return match.Success && Int32.TryParse(match.Groups[1].Value,out id) && Int64.TryParse(match.Groups[2].Value,out member)
             && String.Equals(Uri.UnescapeDataString(match.Groups[3].Value),expectedOrigin,StringComparison.Ordinal);
     }

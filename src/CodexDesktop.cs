@@ -181,6 +181,12 @@ internal sealed class CodexDesktop
         public string Id;
         public string Title {get;set;}
         public string Updated {get;set;}
+        public string ProjectDirectory {get;set;}
+        internal bool Matches(string query)
+        {
+            return Title.IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0 ||
+                (ProjectDirectory!=null && ProjectDirectory.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0);
+        }
         public override string ToString() { return String.IsNullOrEmpty(Updated) ? Title : Title + "    ·    " + Updated; }
     }
 
@@ -207,7 +213,7 @@ internal sealed class CodexDesktop
                             Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) &&
                             seconds > 0 && seconds <= 253402300799L
                             ? DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm") : null;
-                        chats.Add(new Chat { Id=id, Title=title, Updated=timestamp });
+                        chats.Add(new Chat { Id=id, Title=title, Updated=timestamp, ProjectDirectory=Value(thread,"cwd") });
                     }
                     cursor = Value(page,"nextCursor");
                 } while (!String.IsNullOrEmpty(cursor));

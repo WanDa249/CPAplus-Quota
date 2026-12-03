@@ -18,6 +18,8 @@ internal static class Program
     internal static readonly uint ShowMessage = RegisterWindowMessage("CPAplusQuota.UI.Show");
     internal static readonly uint ExitMessage = RegisterWindowMessage("CPAplusQuota.UI.Exit");
     internal static readonly uint CodexSetupMessage = RegisterWindowMessage("CPAplusQuota.UI.Sub2CodexSetup.Bound");
+    internal static readonly uint ConfigureCodexAddressMessage = RegisterWindowMessage("CPAplusQuota.UI.ConfigureCodexAddress");
+    internal static readonly uint OpenDefaultCodexMessage = RegisterWindowMessage("CPAplusQuota.UI.OpenDefaultCodex");
     internal static readonly uint ModeMessage = RegisterWindowMessage("CPAplusQuota.UI.Mode");
 
     [STAThread]
@@ -29,8 +31,11 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         int codexKeyId=0; long member=0;
+        bool configureCodexAddress=false;
         if(args.Length>0&&args[0]=="--sub2-codex") {
-            if(args.Length!=2 || !CodexConnection.ParseBoundRequest(args[1],ServiceEndpoint.Sub2Server,out codexKeyId,out member)) {
+            string configuredOrigin=ServiceEndpoint.Sub2Server;
+            configureCodexAddress=args.Length==2 && configuredOrigin==null && CodexConnection.IsBoundLink(args[1]);
+            if(!configureCodexAddress && (args.Length!=2 || !CodexConnection.ParseBoundRequest(args[1],configuredOrigin,out codexKeyId,out member))) {
                 MessageBox.Show("网页与助手的服务地址不一致，或链接已过期。请从对应团队的新版成员页重新配置。","Sub2 Codex");
                 Environment.ExitCode=2;return;
             }
@@ -41,16 +46,19 @@ internal static class Program
         if(args.Contains("--show")){Environment.ExitCode=TellInstance(ShowMessage,IntPtr.Zero)?0:2;return;}
         if(args.Any(a=>a.StartsWith("--mode="))) { string mode=args.First(a=>a.StartsWith("--mode=")).Substring(7); int value=(int)(VisibilityMode)Enum.Parse(typeof(VisibilityMode),mode);Environment.ExitCode=TellInstance(ModeMessage,new IntPtr(value+1))?0:2;return; }
         if (args.Contains("--exit")) { Environment.ExitCode=TellInstance(ExitMessage,IntPtr.Zero)?0:2;return; }
+        bool openCodex=args.Length==1&&args[0]=="--open-codex";
         bool created;
         using (var singleton = new Mutex(true, "Local\\CPAplusQuota.UI.20261019", out created))
         {
             if (!created) {
                 if(codexKeyId>0) Environment.ExitCode=TellInstance(CodexSetupMessage,new IntPtr(codexKeyId),member)?0:2;
+                else if(configureCodexAddress) Environment.ExitCode=TellInstance(ConfigureCodexAddressMessage,IntPtr.Zero)?0:2;
+                else if(openCodex) Environment.ExitCode=TellInstance(OpenDefaultCodexMessage,IntPtr.Zero)?0:2;
                 else if(!args.Contains("--background"))TellInstance(ShowMessage,IntPtr.Zero);
                 return;
             }
             // Diagnostic evidence is opt-in in the separate test runner.
-            using (var context = new TrayContext(args.Contains("--preview"),codexKeyId,member)) Application.Run(context);
+            using (var context = new TrayContext(args.Contains("--preview"),codexKeyId,member,openCodex,configureCodexAddress)) Application.Run(context);
         }
     }
 
@@ -95,7 +103,7 @@ internal sealed class TrayContext : ApplicationContext
     internal long ReadAttempts {get{return readAttempts;}}
     internal bool PopupInitialized {get{return form.PopupInitialized;}}
 
-    internal TrayContext(bool show,int codexKeyId=0,long member=0)
+    internal TrayContext(bool show,int codexKeyId=0,long member=0,bool openCodex=false,bool configureCodexAddress=false)
     {
         icon = Program.CreateIcon();
         form = new QuotaForm { Icon = icon };
@@ -133,21 +141,22 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("刷新", null, async delegate { form.ShowPopup();await Refresh(true); });
         menu.Items.Add("服务地址…", null, delegate { Configure(); });
         var codexMenu=new ToolStripMenuItem("Sub2 Codex");
+        codexMenu.DropDownItems.Add("管理 Codex…",null,delegate {form.ShowCodexProfiles();});
+        codexMenu.DropDownItems.Add("打开默认 Codex",null,async delegate {await OpenDefaultCodex();});
         codexMenu.DropDownItems.Add("打开个人 Codex",null,delegate {OpenPersonalCodex();});
         codexMenu.DropDownItems.Add("打开 Sub2 Codex",null,async delegate {await ConnectCodex(0,CodexAction.ResumeWindow);});
         codexMenu.DropDownItems.Add(new ToolStripSeparator());
-        codexMenu.DropDownItems.Add("启用网页连接",null,delegate {
-            try {
-                CodexConnection.Register(Application.ExecutablePath);
-                MessageBox.Show("已启用。回到 Sub2 的 API Key 页面选择「用 Windows 助手连接 Codex」。","Sub2 Codex");
-            } catch(SystemException) { MessageBox.Show("无法注册当前用户的网页连接。","Sub2 Codex"); }
-        });
+        codexMenu.DropDownItems.Add("启用网页连接",null,delegate { EnableBrowserConnection(); });
         codexMenu.DropDownItems.Add("用 Sub2 开新聊天",null,async delegate {await ConnectCodex(0,CodexAction.NewChat);});
         codexMenu.DropDownItems.Add("复制旧聊天到 Sub2 继续",null,async delegate {await ConnectCodex(0,CodexAction.CopyHistory);});
         codexMenu.DropDownItems.Add("刷新模型并启动 CLI",null,async delegate {await ConnectCodex(0,CodexAction.Cli);});
         codexMenu.DropDownItems.Add("移除 Sub2 配置",null,delegate {RemoveCodex();});
         menu.Items.Add(codexMenu);
         form.CodexSetupRequested+=async delegate(int id,long owner){await ConnectCodex(id,expectedMember:owner); };
+        form.ConfigureCodexAddressRequested+=ConfigureCodexAddress;
+        form.OpenDefaultCodexRequested+=async delegate {await OpenDefaultCodex();};
+        form.DefaultCodexChanged+=SaveDefaultCodex;
+        form.EnableBrowserConnectionRequested+=delegate {EnableBrowserConnection();};
         form.PersonalCodexRequested+=delegate {OpenPersonalCodex();};
         form.Sub2CodexRequested+=async delegate {await ConnectCodex(0,CodexAction.ResumeWindow);};
         var signOut = new ToolStripMenuItem("退出 Sub2 登录");
@@ -185,11 +194,14 @@ internal sealed class TrayContext : ApplicationContext
             form.SetSource(useSub2?sub2.Origin:null,sub2Connected,key);form.SetDisplayMode((int)desktop.Mode);form.SetPinned(pinMenu.Checked);form.SetBusy(request!=null&&!readingCache);form.SetStartup(StartupRegistration.Enabled);
             if(strip.CurrentData!=null)form.ShowAccounts(strip.CurrentData,strip.SelectedAlias);
             form.SetPaused(!active);
+            form.SetDefaultCodex(ReadDefaultCodex());
         };
         desktop.CodexRunningChanged+=delegate {UpdateActivity();};
         UpdateActivity();
         if (show) form.ShowPopup();
         if(codexKeyId>0)form.BeginInvoke(new Action(async delegate {await ConnectCodex(codexKeyId,expectedMember:member);}));
+        else if(configureCodexAddress)form.BeginInvoke(new Action(ConfigureCodexAddress));
+        else if(openCodex)form.BeginInvoke(new Action(async delegate {await OpenDefaultCodex();}));
         if (!HasConnection) form.SetStatus(useSub2?"请连接 Sub2 成员账号。":"请在设置中配置服务地址并连接密钥。", false);
     }
 
@@ -238,9 +250,51 @@ internal sealed class TrayContext : ApplicationContext
         if (!HasConnection) form.SetStatus(useSub2?"请连接 Sub2 成员账号。":"请连接 CPA 密钥。", false);
     }
 
-    private void Configure()
+    private static bool ReadDefaultCodex()
     {
-        if (!sub2SigningOut && !exiting) form.ShowKeyEditor(useSub2 ? null : key);
+        try { return ServiceEndpoint.DefaultCodexIsTeam; }
+        catch(UnauthorizedAccessException) { return false; }
+        catch(System.Security.SecurityException) { return false; }
+    }
+
+    private void SaveDefaultCodex(bool team)
+    {
+        try {
+            ServiceEndpoint.DefaultCodexIsTeam=team;
+            form.SetDefaultCodex(team);
+            form.SetReadFeedback(team?"已将团队 Sub2 设为助手启动入口的默认配置。":"已将个人 Codex 设为助手启动入口的默认配置。");
+        } catch(UnauthorizedAccessException) {
+            form.SetStatus("Windows 未能保存默认配置。",true);
+        } catch(System.Security.SecurityException) {
+            form.SetStatus("Windows 未能保存默认配置。",true);
+        }
+    }
+
+    private async Task OpenDefaultCodex()
+    {
+        if(ReadDefaultCodex()) await ConnectCodex(0,CodexAction.ResumeWindow);
+        else OpenPersonalCodex();
+    }
+
+    private void EnableBrowserConnection()
+    {
+        form.ShowPopup();
+        try {
+            CodexConnection.Register(Application.ExecutablePath);
+            form.SetReadFeedback("已启用网页连接。回到 Sub2 网页首页配置 Codex，然后点「打开额度助手」。");
+        } catch(SystemException) {
+            form.SetStatus("无法启用网页连接。请从网页选择手动配置。",true);
+        }
+    }
+
+    private void ConfigureCodexAddress()
+    {
+        Configure("请先填写团队网页提供的 HTTPS 服务地址并登录，再回网页点「打开额度助手」。");
+    }
+
+    private void Configure(string signInNotice=null)
+    {
+        if (!sub2SigningOut && !exiting) form.ShowKeyEditor(useSub2 ? null : key,signInNotice);
     }
 
     private Sub2QuotaApi GetDraftSub2(string origin)
@@ -340,11 +394,18 @@ internal sealed class TrayContext : ApplicationContext
     private async Task ConnectCodex(int keyId,CodexAction action=CodexAction.Choose,long expectedMember=0)
     {
         if(exiting||codexBusy||sub2SigningOut)return;
-        if(!useSub2||sub2==null){MessageBox.Show("请先连接网页对应的 Sub2 服务。","Sub2 Codex");return;}
+        if(!useSub2||sub2==null) {
+            Configure("请在助手中登录与网页相同的 Sub2 成员账号，再回网页点「打开额度助手」。");
+            return;
+        }
         var service=sub2;
         string origin=service.Origin;
         codexBusy=true;
         try {
+            if(!service.HasSession()) {
+                Configure("请在助手中登录与网页相同的 Sub2 成员账号，再回网页点「打开额度助手」。");
+                return;
+            }
             string home=CodexConnection.Home();
             var connection=new CodexConnection(home,origin);
             string exe=CodexConnection.FindExecutable();
@@ -359,41 +420,50 @@ internal sealed class TrayContext : ApplicationContext
                     exe=dialog.FileName;
                 }
             }
-            if(!service.HasSession()) {
-                MessageBox.Show("请先在额度助手中登录你的 Sub2 成员账户。","Sub2 Codex");
-                return;
-            }
             if(keyId<=0) {
                 string binding=CredentialStore.Load(CodexConnection.Credential(origin));
                 if(!Int32.TryParse(binding,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out keyId))
                     keyId=await service.FindCodexKeyIdAsync(binding,CancellationToken.None);
                 if(keyId<=0) {
-                    MessageBox.Show("请先用你的成员账户，从 Sub2 网页的 API 密钥页面连接 Codex。","Sub2 Codex");
-                    return;
+                    keyId=await service.FindSingleCodexDeviceAsync(CancellationToken.None);
+                    if(keyId<=0) {
+                        form.ShowCodexProfiles();
+                        form.SetReadFeedback(keyId<0?"有多个可用设备密钥。首次连接时请在网页明确选择一把。":
+                            "当前成员没有可用的设备密钥。请在网页配置中创建，或联系团队管理员确认分组。");
+                        return;
+                    }
+                    if(action==CodexAction.ResumeWindow)action=CodexAction.Choose;
                 }
             }
-            if(expectedMember>0 && MessageBox.Show("即将连接团队服务："+origin+"\n成员 #"+expectedMember+" · 设备密钥 #"+keyId,"确认 Codex 配置",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-            string key=await service.ReadCodexKeyAsync(keyId,CancellationToken.None,expectedMember);
-            string version=await Task.Run(()=>CodexConnection.ReadVersion(exe));
-            string model=await connection.RefreshAsync(key,version,CancellationToken.None);
-            if(service!=sub2 || !useSub2)return;
-            CredentialStore.Save(CodexConnection.Credential(origin),keyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Sub2 Codex binding");
-            if(action==CodexAction.Cli) { connection.Launch(exe,key); return; }
-            string app=CodexDesktop.AdjacentDesktop(exe) ?? runningApp;
-            if(app==null)app=ChooseCodexDesktop();
-            if(app==null)return;
-            var desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1");
-            if(action==CodexAction.ResumeWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
-            else if(action==CodexAction.NewChat)desktop.Open();
-            else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory);
-            if(desktop.LastOpenedIsolated.HasValue && action!=CodexAction.ResumeWindow)
+            CodexDesktop desktop=null;
+            Func<Task<CodexDesktop>> prepare=async delegate {
+                string key=await service.ReadCodexKeyAsync(keyId,CancellationToken.None,expectedMember);
+                string version=await Task.Run(()=>CodexConnection.ReadVersion(exe));
+                string model=await connection.RefreshAsync(key,version,CancellationToken.None);
+                if(service!=sub2 || !useSub2)return null;
+                CredentialStore.Save(CodexConnection.Credential(origin),keyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Sub2 Codex binding");
+                if(action==CodexAction.Cli) { connection.Launch(exe,key); return null; }
+                string app=CodexDesktop.AdjacentDesktop(exe) ?? runningApp ?? ChooseCodexDesktop();
+                if(app==null)return null;
+                desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1");
+                return desktop;
+            };
+            if(expectedMember>0) {
+                await form.ShowCodexEditor(null,false,true,prepare,origin,"成员 #"+expectedMember+" · 设备密钥 #"+keyId);
+            } else {
+                if(await prepare()==null)return;
+                if(action==CodexAction.ResumeWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
+                else if(action==CodexAction.NewChat)desktop.Open();
+                else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory);
+            }
+            if(desktop!=null && desktop.LastOpenedIsolated.HasValue && action!=CodexAction.ResumeWindow)
                 ServiceEndpoint.Sub2CodexIsolated=desktop.LastOpenedIsolated.Value;
         } catch(CodexMemberMismatchException) {
-            MessageBox.Show("额度助手的成员与网页不一致，请切换到同一成员后重试。","Sub2 Codex");
+            Configure("助手与网页登录的成员不一致。请登录同一成员，再回网页重试。");
         } catch(System.Net.Http.HttpRequestException) {
             MessageBox.Show("无法拉取模型。请检查网络、Key 是否有效以及分组是否可用。","Sub2 Codex");
         } catch(QuotaAuthException) {
-            MessageBox.Show("Sub2 登录已失效，请重新登录后从网页连接。","Sub2 Codex");
+            Configure("Sub2 登录已失效。请重新登录，再回网页重试。");
         } catch(System.ComponentModel.Win32Exception) {
             MessageBox.Show("Windows 无法保存凭据或启动选定的 Codex。","Sub2 Codex");
         } catch(SystemException) {

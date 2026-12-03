@@ -46,6 +46,19 @@ internal static class Sub2QuotaProbe
         }
     }
 
+    private static void Capture(FrameworkElement element,string name)
+    {
+        element.UpdateLayout();
+        var image=new System.Windows.Media.Imaging.RenderTargetBitmap(
+            (int)Math.Ceiling(element.ActualWidth),(int)Math.Ceiling(element.ActualHeight),
+            96,96,System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(element);
+        var png=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        var directory=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","evidence");
+        using(var file=System.IO.File.Create(System.IO.Path.Combine(directory,name+".png")))png.Save(file);
+    }
+
     [STAThread]
     private static int Main()
     {
@@ -53,6 +66,10 @@ internal static class Sub2QuotaProbe
             int device;
             long member;
             string handoff = "sub2-codex://connect/42/17?site=" + Uri.EscapeDataString(ExampleSub2Origin);
+            Check(CodexConnection.IsBoundLink(handoff) &&
+                  !CodexConnection.IsBoundLink("sub2-codex://connect/42/17?site=http%3A%2F%2Fexample.invalid") &&
+                  !CodexConnection.IsBoundLink("sub2-codex://configure/42"),
+                  "first-run setup guidance only accepts a bound HTTPS-shaped link");
             Check(CodexConnection.ParseBoundRequest(handoff, ExampleSub2Origin, out device, out member) && device == 42 && member == 17, "browser handoff keeps device and member");
             Check(!CodexConnection.ParseBoundRequest(handoff, "https://other.example.invalid", out device, out member), "browser handoff rejects a different configured service");
             Check(!CodexConnection.ParseBoundRequest("sub2-codex://configure/42", ExampleSub2Origin, out device, out member), "browser handoff rejects the former unbound format");
@@ -78,6 +95,12 @@ internal static class Sub2QuotaProbe
             scenario.Reply("/auth/refresh", HttpMethod.Post, HttpStatusCode.OK, Tokens.Replace("synthetic-access", "rotated-access").Replace("synthetic-refresh", "rotated-refresh"), field:"synthetic-refresh");
             scenario.Reply("/team-budget/balance", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
+            scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
+                @"{""items"":[],""pages"":1}", "rotated-access");
+            scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
+                @"{""items"":[{""id"":42}],""pages"":1}", "rotated-access");
+            scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
+                @"{""items"":[{""id"":42},{""id"":43}],""pages"":1}", "rotated-access");
             scenario.Reply("/auth/logout", HttpMethod.Post, HttpStatusCode.OK, "{}", field:"rotated-refresh");
             using (var api = new Sub2QuotaApi(scenario, ExampleSub2Origin, () => saved, value => saved = value)) {
                 var challenge = api.SignInAsync("test@sub2.invalid","synthetic-password",CancellationToken.None).GetAwaiter().GetResult();
@@ -87,17 +110,18 @@ internal static class Sub2QuotaProbe
                 var result = api.ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
                 var account = result.accounts.Single();
                 Check(account.weekly.remainingPercent == 75 && account.fiveHour == null && result.selection == null, "weekly percentage floored and no fabricated five-hour window or routing");
-                Check(account.quotaNote.Contains("待核对暂扣 100") && account.quotaNote.Contains("在途预占 25"), "pending and frozen displayed separately");
+                Check(account.quotaNote.Contains("部分额度待核对。") && account.quotaNote.Contains("有请求正在结算。"), "pending and frozen displayed separately");
                 var popup = new QuotaPopup();
                 try {
                     popup.SetSource(ExampleSub2Origin,true,null);
                     popup.SetData(result);
                     var root = (FrameworkElement)typeof(QuotaPopup).GetField("root",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(popup);
-                    Check(((TextBlock)root.FindName("WeekTitle")).Text=="本周剩余" &&
-                          ((TextBlock)root.FindName("WeekValue")).Text=="75%", "WPF card shows personal weekly quota");
+                    Check(((TextBlock)root.FindName("WeekTitle")).Text=="本周期剩余" &&
+                          ((TextBlock)root.FindName("WeekValue")).Text=="75%", "WPF card shows cycle allowance");
+                    Check(((TextBlock)root.FindName("WeekReset")).Text.Contains("UTC"), "WPF card shows the reset time zone");
                     Check(((StackPanel)root.FindName("FiveMetric")).Visibility==Visibility.Collapsed &&
                           ((WrapPanel)root.FindName("RoutingActions")).Visibility==Visibility.Collapsed, "Sub2 card hides five-hour and routing controls");
-                    Check(((TextBlock)root.FindName("CacheNote")).Text.Contains("待核对暂扣"), "WPF card shows frozen detail");
+                    Check(((TextBlock)root.FindName("CacheNote")).Text.Contains("部分额度待核对"), "WPF card shows frozen detail");
                     Check(((DockPanel)root.FindName("AccountHeader")).Visibility==Visibility.Collapsed &&
                           ((Border)root.FindName("StateBadge")).Visibility==Visibility.Collapsed,
                           "Sub2 detail omits the repeated account heading and badge");
@@ -165,9 +189,108 @@ internal static class Sub2QuotaProbe
                     next();
                     Check(committed==2 && ((StackPanel)root.FindName("HomePage")).Visibility==Visibility.Visible,
                         "existing Sub2 session is reused without extra credential fields");
+                    const string recovery = "助手与网页登录的成员不一致。";
+                    popup.ShowKeyEditor(null,recovery);
+                    server.Text=ExampleSub2Origin;
+                    next();
+                    Check(committed==2 && sub2Panel.Visibility==Visibility.Visible &&
+                          ((TextBlock)root.FindName("KeyError")).Text==recovery,
+                          "handoff recovery shows the reason and never reuses the mismatched session");
+                    int browserRequests = 0;
+                    popup.EnableBrowserConnectionRequested += () => { browserRequests++; };
+                    ((Button)root.FindName("EnableBrowserConnection")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(browserRequests==1,"settings expose explicit browser connection activation");
+                    popup.ShowCodexProfiles();
+                    Check(((StackPanel)root.FindName("CodexProfilesPage")).Visibility==Visibility.Visible &&
+                          ((StackPanel)root.FindName("SettingsPage")).Visibility==Visibility.Collapsed,
+                          "Codex controls are separate from quota settings");
+                    var options=(Expander)root.FindName("CodexOptions");
+                    Check(!options.IsExpanded &&
+                          ((Button)root.FindName("Sub2CodexButton")).IsVisible &&
+                          ((Button)root.FindName("PersonalCodexButton")).IsVisible,
+                          "first view exposes the two launch choices and collapses advanced settings");
+                    Capture(root,"codex-profiles-audit");
+                    options.IsExpanded=true;
+                    root.UpdateLayout();
+                    Check(((ComboBox)root.FindName("DefaultCodex")).IsVisible, "expanding startup options exposes the saved profile selector");
+                    Capture(root,"codex-profiles-expanded");
+                    var profile = (ComboBox)root.FindName("DefaultCodex");
+                    var openDefault = (Button)root.FindName("OpenDefaultCodex");
+                    var saveDefault = (Button)root.FindName("SaveDefaultCodex");
+                    var savedProfiles = new List<bool>();
+                    int openDefaultRequests = 0;
+                    popup.DefaultCodexChanged += team => { savedProfiles.Add(team); popup.SetDefaultCodex(team); };
+                    popup.OpenDefaultCodexRequested += () => { openDefaultRequests++; };
+                    popup.SetDefaultCodex(false);
+                    profile.SelectedIndex=1;
+                    Check(savedProfiles.Count==0 && ((string)openDefault.Content).Contains("个人 Codex"),
+                          "changing the draft selection does not switch the default before save");
+                    saveDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    openDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(savedProfiles.SequenceEqual(new[]{true}) && ((string)openDefault.Content).Contains("团队 Sub2") && openDefaultRequests==1,
+                          "explicit save selects team and the default launcher emits a separate action");
+                    profile.SelectedIndex=0;
+                    saveDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(savedProfiles.SequenceEqual(new[]{true,false}) && ((string)openDefault.Content).Contains("个人 Codex"),
+                          "switching the default back restores personal routing in the settings UI");
+                    var testExe = Assembly.GetExecutingAssembly().Location;
+                    var testHome = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"profile-fixture");
+                    var teamDesktop = new CodexDesktop(testHome,testExe,testExe,"synthetic-key","gpt-5",ExampleSub2Origin+"/v1");
+                    var onboarding = new CodexActions(teamDesktop,false,true);
+                    var defaultChoice = (CheckBox)onboarding.View.FindName("MakeTeamDefault");
+                    Check(defaultChoice.Visibility==Visibility.Visible && defaultChoice.IsChecked==false,
+                          "onboarding offers team default without preselecting it");
+                    defaultChoice.IsChecked=true;
+                    Check(!onboarding.MakeTeamDefault,"checking the option does not save it before a successful launch");
+                    var projectChat=new CodexDesktop.Chat { Title="发布计划", ProjectDirectory=@"E:\fixtures\example-project" };
+                    var legacyChat=new CodexDesktop.Chat { Title="个人笔记" };
+                    Check(projectChat.Matches("EXAMPLE-PROJECT") && projectChat.Matches("发布") &&
+                          !legacyChat.Matches("EXAMPLE-PROJECT") && legacyChat.Matches("笔记"),
+                          "history search matches local project paths and still supports chats without projects");
+                    var prepared=0;
+                    var confirmation=popup.ShowCodexEditor(null,false,true,()=>{
+                        prepared++;
+                        return Task.FromResult(teamDesktop);
+                    },ExampleSub2Origin,"成员 #17 · 设备密钥 #42");
+                    var content=(ContentControl)root.FindName("CodexPage");
+                    var view=(StackPanel)content.Content;
+                    Check(prepared==0 && ((Border)view.FindName("SeparateChoice")).Visibility==Visibility.Collapsed &&
+                          ((TextBlock)view.FindName("TeamOrigin")).Text==ExampleSub2Origin,
+                          "opening a bound link shows two choices before reading a device key");
+                    Capture(root,"codex-team-connect-review");
+                    ((Button)view.FindName("CancelChoice")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(confirmation.IsCompleted && confirmation.Result==null && prepared==0,
+                          "cancelling a bound connection never prepares a desktop");
+                    popup.ShowCodexEditor(teamDesktop,false);
+                    var history=(StackPanel)content.Content;
+                    var flow=(CodexActions)typeof(QuotaPopup).GetField("codexActions",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(popup);
+                    var otherChat=new CodexDesktop.Chat { Title="桌面界面复核", ProjectDirectory=@"E:\fixtures\example-project", Updated="12-03 08:20" };
+                    typeof(CodexActions).GetMethod("SetHistory",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(flow,new object[]{new List<CodexDesktop.Chat>{projectChat,legacyChat,otherChat}});
+                    ((Button)history.FindName("ChooseOld")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    ((ComboBox)history.FindName("ProjectFilter")).SelectedIndex=1;
+                    var chats=(ListBox)history.FindName("Chats");
+                    ((Button)history.FindName("SelectAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(chats.Items.Count==2 && chats.SelectedItems.Count==2 &&
+                          ((TextBlock)history.FindName("SelectionCount")).Text.StartsWith("已选 2") &&
+                          !((Button)history.FindName("Copy")).IsEnabled,
+                          "select all applies only to visible project chats and still requires consent");
+                    Capture(root,"codex-history-review");
+                    ((ComboBox)history.FindName("ProjectFilter")).SelectedIndex=0;
+                    Check(chats.Items.Count==3 && chats.SelectedItems.Count==2,"clearing the project filter keeps previous checks");
+                    var personalLaunch=CodexDesktop.PersonalLaunch(testExe,testHome);
+                    var teamLaunch=teamDesktop.DesktopLaunch(null,false,true);
+                    Check(personalLaunch.EnvironmentVariables["CODEX_HOME"]==testHome &&
+                          personalLaunch.EnvironmentVariables["SUB2_CODEX_API_KEY"]==null &&
+                          !personalLaunch.Arguments.Contains("--user-data-dir") &&
+                          teamLaunch.Arguments.Contains("sub2-team.desktop") &&
+                          teamLaunch.EnvironmentVariables["SUB2_DESKTOP_CONFIG_OVERRIDES"].Contains("sub2-team"),
+                          "personal and team launch plans keep separate desktop state and credentials");
                 } finally { popup.Shutdown(); }
                 var unavailable = api.ReadAsync(CancellationToken.None).GetAwaiter().GetResult().accounts.Single();
                 Check(saved == "rotated-refresh" && unavailable.weekly == null && unavailable.quotaNote.Contains("尚未分配"), "refresh rotation and unconfigured budget handled");
+                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==0, "no available device is reported explicitly");
+                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==42, "sole device can be selected without returning to the website");
+                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==-1, "multiple devices require explicit selection");
                 api.ForgetAsync(CancellationToken.None).GetAwaiter().GetResult();
                 Check(saved == null && scenario.Route.Count == 0, "sign-out removes token and sends no extra requests");
             }
