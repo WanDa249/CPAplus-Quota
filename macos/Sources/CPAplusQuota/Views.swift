@@ -27,10 +27,12 @@ struct QuotaDetail: View {
                             Text("本周期剩余 \(percent)%").font(.title2.bold()).monospacedDigit()
                             ProgressView(value: Double(percent), total: 100)
                             Text("下次重置 " + localTime(balance.endsAt)).font(.caption)
-                            if balance.frozen > 0 { Text("部分额度待核对。").font(.caption) }
-                            if balance.reserved > 0 { Text("有请求正在结算。").font(.caption) }
                         } else {
                             Text(store.memberLoaded ? "本周期未分配额度。" : store.configured ? "等待额度更新。" : "请在设置中登录 Sub2 成员账号。")
+                        }
+                        if let balance = store.memberBalance {
+                            if balance.frozen > 0 { Text("部分额度待核对。").font(.caption) }
+                            if balance.reserved > 0 { Text("有请求正在结算。").font(.caption) }
                         }
                     } else if let account = store.account {
                         Text(store.label(account)).font(.headline).lineLimit(2).textSelection(.enabled)
@@ -65,9 +67,12 @@ struct QuotaDetail: View {
                         Text(store.configured ? "暂无授权账号或额度缓存" : "请先设置 HTTPS 服务地址与 CPA API Key。")
                             .foregroundStyle(.secondary)
                     }
+                    if !store.message.isEmpty {
+                        Text(store.message).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !store.message.isEmpty { Text(store.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 if store.memberMode {
                     Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
@@ -115,7 +120,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("CPAplus 额度助手").font(.title2.bold())
-            Text("macOS 0.1.3-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+            Text("macOS 0.1.4-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Form {
                     Picker("服务类型", selection: $member) {
