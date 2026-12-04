@@ -27,7 +27,7 @@ internal sealed class CodexDesktop
         overrides = new[] {
             "model_provider=" + json.Serialize(Provider), "model=" + json.Serialize(model),
             "model_catalog_json=" + json.Serialize(Path.Combine(this.home, Provider + ".models.json")),
-            "model_providers.sub2-team.name=\"Sub2 Team\"",
+            "model_providers.sub2-team.name=\"Switchbox Team\"",
             "model_providers.sub2-team.base_url=" + json.Serialize(baseUrl),
             "model_providers.sub2-team.env_key=\"SUB2_CODEX_API_KEY\"",
             "model_providers.sub2-team.wire_api=\"responses\"", "model_providers.sub2-team.supports_websockets=false",
@@ -275,7 +275,7 @@ internal sealed class CodexDesktop
                         ParseId(target);
                         if(String.Equals(target,chat.Id,StringComparison.OrdinalIgnoreCase) || Value(thread,"modelProvider")!=Provider)
                             throw new InvalidOperationException("Codex did not create a new Sub2 chat.");
-                        call("thread/name/set",new { threadId=target,name="Sub2 续聊 · "+chat.Title });
+                        call("thread/name/set",new { threadId=target,name="Switchbox 续聊 · "+chat.Title });
                         existing.Add(chat.Id,target);
                         result.Created++;
                     }

@@ -39,7 +39,7 @@ internal sealed class CodexActions
             B<TextBlock>("Binding").Text=binding;
             B<Border>("SeparateChoice").Visibility=Visibility.Collapsed;
             B<TextBlock>("NewDescription").Text="打开独立窗口，从空白聊天开始。";
-            B<TextBlock>("NewTitle").Text="独立使用 Sub2";
+            B<TextBlock>("NewTitle").Text="独立使用 Switchbox";
             B<Button>("NewChat").Content="开新窗口";
             B<Button>("CancelChoice").Visibility=Visibility.Visible;
         }

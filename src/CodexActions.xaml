@@ -1,7 +1,7 @@
 <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <StackPanel x:Name="Choices">
-    <TextBlock x:Name="ChoiceHeading" Text="在 Codex 中使用 Sub2" FontSize="17" FontWeight="Medium" Margin="0,0,0,5"/>
+    <TextBlock x:Name="ChoiceHeading" Text="在 Codex 中使用 Switchbox" FontSize="17" FontWeight="Medium" Margin="0,0,0,5"/>
     <Border x:Name="OriginCard" Visibility="Collapsed" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,3,0,9">
       <DockPanel>
         <TextBlock DockPanel.Dock="Left" Text="团队地址" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,1,10,0"/>
@@ -13,7 +13,7 @@
       <DockPanel>
         <Button x:Name="NewChat" BorderBrush="{DynamicResource Accent}" DockPanel.Dock="Right" Content="开新聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
         <StackPanel>
-          <TextBlock x:Name="NewTitle" Text="用 Sub2 开新聊天" FontWeight="Medium"/>
+          <TextBlock x:Name="NewTitle" Text="用 Switchbox 开新聊天" FontWeight="Medium"/>
           <TextBlock x:Name="NewDescription" Text="沿用本机 Codex 记录，开一条空白聊天。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,4,0,0"/>
         </StackPanel>
       </DockPanel>
@@ -22,7 +22,7 @@
       <DockPanel>
         <Button x:Name="ChooseOld" DockPanel.Dock="Right" Content="选择聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
         <StackPanel>
-          <TextBlock Text="用 Sub2 继续旧聊天" FontWeight="Medium"/>
+          <TextBlock Text="用 Switchbox 继续旧聊天" FontWeight="Medium"/>
           <TextBlock Text="复制选中的旧聊天，原件留在本机。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
       </DockPanel>
@@ -31,7 +31,7 @@
       <DockPanel>
         <Button x:Name="Separate" DockPanel.Dock="Right" Content="独立打开" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
         <StackPanel>
-          <TextBlock Text="独立使用 Sub2" FontWeight="Medium"/>
+          <TextBlock Text="独立使用 Switchbox" FontWeight="Medium"/>
           <TextBlock Text="用单独的记录和配置，从空白环境开始。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
       </DockPanel>
@@ -44,7 +44,7 @@
   </StackPanel>
   <StackPanel x:Name="History" Visibility="Collapsed">
     <TextBlock Text="选择要导入的聊天" FontSize="19" FontWeight="Medium" Margin="0,0,0,5"/>
-    <TextBlock Text="选中的聊天会生成本机副本，标题以「Sub2 续聊」开头。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,13"/>
+    <TextBlock Text="选中的聊天会生成本机副本，标题以「Switchbox 续聊」开头。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,13"/>
     <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12">
       <StackPanel>
         <TextBlock Text="搜索聊天" FontWeight="Medium" Margin="0,0,0,5"/>
@@ -117,8 +117,8 @@
       </StackPanel>
     </Border>
     <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,10,0,0">
-    <CheckBox x:Name="Consent" AutomationProperties.Name="同意将所选聊天的历史上下文发送给 Sub2" IsEnabled="False">
-      <TextBlock Text="同意仅在续聊选中的副本时，将对应历史上下文发送给 Sub2。" MaxWidth="276" TextWrapping="Wrap"/>
+    <CheckBox x:Name="Consent" AutomationProperties.Name="同意将所选聊天的历史上下文发送给 Switchbox" IsEnabled="False">
+      <TextBlock Text="同意仅在续聊选中的副本时，将对应历史上下文发送给 Switchbox。" MaxWidth="276" TextWrapping="Wrap"/>
     </CheckBox>
     </Border>
     <TextBlock x:Name="CopyStatus" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="2,8,0,0"/>
@@ -129,6 +129,6 @@
     </StackPanel>
   </StackPanel>
   <CheckBox x:Name="MakeTeamDefault" Visibility="Collapsed" Margin="2,12,0,0" Foreground="{DynamicResource Ink}">
-    <TextBlock Text="以后从额度助手默认打开团队 Sub2" TextWrapping="Wrap"/>
+    <TextBlock Text="以后从额度助手默认打开团队 Switchbox" TextWrapping="Wrap"/>
   </CheckBox>
 </StackPanel>

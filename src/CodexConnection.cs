@@ -60,7 +60,7 @@ internal sealed class CodexConnection
     internal static void Register(string exe)
     {
         using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Classes\sub2-codex")) {
-            registry.SetValue("", "URL: Sub2 Codex setup");
+            registry.SetValue("", "URL: Switchbox Codex setup");
             registry.SetValue("URL Protocol", "");
             using (var command = registry.CreateSubKey(@"shell\open\command"))
                 command.SetValue("", "\"" + exe + "\" --sub2-codex \"%1\"");
@@ -137,7 +137,7 @@ internal sealed class CodexConnection
         var serializer=new JavaScriptSerializer();
         string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model.slug)+
             "\nmodel_catalog_json = "+serializer.Serialize(catalog)+
-            "\n\n[model_providers.sub2-team]\nname = \"Sub2 Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
+            "\n\n[model_providers.sub2-team]\nname = \"Switchbox Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
             "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\n";
         bool newProfile=!File.Exists(config);
         string previousCatalog=File.Exists(catalog)?File.ReadAllText(catalog):null;
@@ -158,11 +158,11 @@ internal sealed class CodexConnection
     {
         foreach(string file in new[]{config,catalog})
             if(File.Exists(file)&&(File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)
-                throw new InvalidOperationException("Sub2 configuration paths must be ordinary files.");
+                throw new InvalidOperationException("Switchbox configuration paths must be ordinary files.");
         if(File.Exists(config)){
             using(var input=File.OpenText(config))
                 if(input.ReadLine()!=Owner)throw new InvalidOperationException("The profile name is already in use.");
-        } else if(File.Exists(catalog)) throw new InvalidOperationException("An unmanaged Sub2 catalog already exists.");
+        } else if(File.Exists(catalog)) throw new InvalidOperationException("An unmanaged Switchbox catalog already exists.");
     }
 
     internal void Remove()
