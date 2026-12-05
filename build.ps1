@@ -1,4 +1,4 @@
-param([string]$OutputPath,[ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,[string]$TimestampUrl="http://timestamp.digicert.com")
+param([string]$OutputPath,[ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,[string]$TimestampUrl="http://timestamp.digicert.com",[switch]$Hosted)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -19,7 +19,8 @@ $sources = @(Get-ChildItem -LiteralPath "$root\src" -Filter '*.cs' | ForEach-Obj
 $resources = @("/resource:$root\assets\fonts\SourceHanSansCN-Regular.otf,BundledFonts.SourceHanSansCN-Regular.otf", "/resource:$root\assets\fonts\SourceHanSansCN-Medium.otf,BundledFonts.SourceHanSansCN-Medium.otf", "/resource:$root\assets\fonts\LICENSE.txt,BundledFonts.LICENSE.txt", "/resource:$notice,BundledFonts.THIRD_PARTY_NOTICES-v0.1.3-beta.txt")
 try {
     if ($SigningThumbprint) { [IO.Directory]::CreateDirectory($staging) | Out-Null }
-    & "$framework\csc.exe" /nologo /target:winexe /main:Program /platform:x64 /optimize+ /codepage:65001 /out:"$buildOutput" /win32manifest:"$root\src\app.manifest" "/win32icon:$root\assets\quota.ico" "/resource:$root\assets\quota.ico,QuotaIcon.ico" "/resource:$root\src\QuotaPopup.xaml,QuotaPopup.xaml" $resources /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:"$framework\WPF\UIAutomationClient.dll" /reference:"$framework\WPF\UIAutomationTypes.dll" /reference:"$framework\WPF\WindowsBase.dll" /reference:"$framework\WPF\PresentationFramework.dll" /reference:"$framework\WPF\PresentationCore.dll" /reference:"$framework\WPF\WindowsFormsIntegration.dll" /reference:"$framework\System.Net.Http.dll" "/resource:$root\src\CodexActions.xaml,CodexActions.xaml" /reference:System.Xaml.dll $sources
+    $defines = if ($Hosted) { '/define:SWITCHBOX_HOSTED' }
+    & "$framework\csc.exe" /nologo /target:winexe /main:Program /platform:x64 /optimize+ /codepage:65001 /out:"$buildOutput" /win32manifest:"$root\src\app.manifest" "/win32icon:$root\assets\quota.ico" "/resource:$root\assets\quota.ico,QuotaIcon.ico" "/resource:$root\src\QuotaPopup.xaml,QuotaPopup.xaml" $resources $defines /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:"$framework\WPF\UIAutomationClient.dll" /reference:"$framework\WPF\UIAutomationTypes.dll" /reference:"$framework\WPF\WindowsBase.dll" /reference:"$framework\WPF\PresentationFramework.dll" /reference:"$framework\WPF\PresentationCore.dll" /reference:"$framework\WPF\WindowsFormsIntegration.dll" /reference:"$framework\System.Net.Http.dll" "/resource:$root\src\CodexActions.xaml,CodexActions.xaml" /reference:System.Xaml.dll $sources
     if ($LASTEXITCODE -ne 0) {throw 'Windows x64 build failed'}
     if ($SigningThumbprint) {
         & $signtool sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $buildOutput
