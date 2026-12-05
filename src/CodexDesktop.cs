@@ -289,6 +289,12 @@ internal sealed class CodexDesktop
                     var page=call("thread/list",new { modelProviders=new[]{Provider}, archived, cursor, limit=50 });
                     foreach(Dictionary<string,object> thread in (System.Collections.IEnumerable)page["data"]) {
                         string parent=Value(thread,"forkedFromId"), id=Value(thread,"id");
+                        if(String.IsNullOrEmpty(parent)) {
+                            try {
+                                var read=call("thread/read",new {threadId=id,includeTurns=false});
+                                parent=Value((Dictionary<string,object>)read["thread"],"forkedFromId");
+                            } catch(RequestRefused) { }
+                        }
                         if(!String.IsNullOrEmpty(parent) && !found.ContainsKey(parent))found.Add(parent,id);
                     }
                     cursor=Value(page,"nextCursor");
@@ -311,6 +317,10 @@ internal sealed class CodexDesktop
                             throw new FileNotFoundException("Codex history session was not found.");
                         target=ForkInStaging(chat,rollout);
                         existing.Add(chat.Id,target);
+                        WithServer(TeamHome,call => {
+                            call("thread/archive",new {threadId=chat.Id});
+                            return true;
+                        });
                     }
                     if(!String.IsNullOrWhiteSpace(chat.OriginalName))names[chat]=target;
                     if(reused)result.Existing++; else result.Created++;
@@ -370,6 +380,9 @@ internal sealed class CodexDesktop
             var folder=Path.Combine(TeamHome,"sessions",Path.GetDirectoryName(output.Substring(sessions.Length)));
             Directory.CreateDirectory(folder);
             File.Move(output,Path.Combine(folder,Path.GetFileName(output)));
+            string sourceTarget=Path.Combine(TeamHome,"sessions","import",Path.GetFileName(source));
+            Directory.CreateDirectory(Path.GetDirectoryName(sourceTarget));
+            if(!File.Exists(sourceTarget))File.Copy(source,sourceTarget);
             return id;
         } finally {
             Directory.Delete(staging,true);
