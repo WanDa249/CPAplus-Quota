@@ -9,12 +9,14 @@ using System.Windows.Markup;
 internal sealed class CodexActions
 {
     private CodexDesktop desktop;
-    private readonly Func<Task<CodexDesktop>> prepare;
+    private readonly Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare;
+    private readonly Func<List<CodexDesktop.Chat>> scanChats;
     private readonly bool historyFirst;
     private readonly HashSet<CodexDesktop.Chat> selected=new HashSet<CodexDesktop.Chat>();
     private List<CodexDesktop.Chat> source;
     private string firstImported;
     private bool busy,showingSelection,closed;
+    private List<CodexDesktop.Chat> matches;
     internal bool Busy {get{return busy;}}
     internal readonly StackPanel View;
     internal bool MakeTeamDefault {get{return desktop!=null && desktop.LastOpenedIsolated.HasValue && B<CheckBox>("MakeTeamDefault").IsChecked==true;}}
@@ -22,31 +24,49 @@ internal sealed class CodexActions
     internal event Action<Exception> PreparationFailed;
 
     internal CodexActions(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
-        Func<Task<CodexDesktop>> prepare=null,string origin=null,string binding=null)
+        Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=null,string origin=null,string binding=null,
+        Sub2QuotaApi.CodexOption[] options=null,Func<List<CodexDesktop.Chat>> scanChats=null)
     {
         this.desktop=desktop;
         this.prepare=prepare;
+        this.scanChats=scanChats??new Func<List<CodexDesktop.Chat>>(desktop.Chats);
         this.historyFirst=historyFirst;
         using(var stream=GetType().Assembly.GetManifestResourceStream("CodexActions.xaml"))
             View=(StackPanel)XamlReader.Load(stream);
+        if(historyFirst) {
+            B<TextBlock>("HistoryHeading").Text="最近聊天";
+            B<TextBlock>("HistorySummary").Text="点击聊天行可勾选或取消。选中的聊天会带入团队工作区，原聊天保留在个人 Codex。";
+            B<Button>("NewFromHistory").Visibility=Visibility.Visible;
+        }
         B<CheckBox>("MakeTeamDefault").Visibility=offerDefault?Visibility.Visible:Visibility.Collapsed;
         if(prepare!=null) {
             B<TextBlock>("ChoiceHeading").Text="连接团队 Codex";
             B<TextBlock>("ChoiceSummary").Text="使用团队额度。你的个人 Codex 与原有聊天会保留。";
             B<TextBlock>("TeamOrigin").Text=origin;
             B<Border>("OriginCard").Visibility=Visibility.Visible;
-            B<Expander>("BindingDetails").Visibility=Visibility.Visible;
+            B<Expander>("BindingDetails").Visibility=String.IsNullOrEmpty(binding)?Visibility.Collapsed:Visibility.Visible;
             B<TextBlock>("Binding").Text=binding;
             B<Border>("SeparateChoice").Visibility=Visibility.Collapsed;
             B<TextBlock>("NewDescription").Text="打开独立窗口，从空白聊天开始。";
-            B<TextBlock>("NewTitle").Text="独立使用 Switchbox";
-            B<Button>("NewChat").Content="开新窗口";
             B<Button>("CancelChoice").Visibility=Visibility.Visible;
+        }
+        if(options!=null&&options.Length>0) {
+            var picker=B<ComboBox>("TeamGroup");
+            picker.ItemsSource=options;
+            picker.SelectedIndex=0;
+            string label=options[0].CreatesDevice?"GPT 分组":"设备密钥";
+            B<TextBlock>("TeamGroupLabel").Text=label;
+            System.Windows.Automation.AutomationProperties.SetName(picker,label);
+            B<StackPanel>("TeamGroupRow").Visibility=options.Length>1?Visibility.Visible:Visibility.Collapsed;
         }
         B<Button>("CancelChoice").Click+=delegate { Finish(null); };
         B<Button>("NewChat").Click+=async delegate {
-            if(await PrepareDesktop())Open(null,false,"ChoiceStatus",isolated:prepare!=null);
+            if(await PrepareDesktop("ChoiceStatus"))Open(null,false,"ChoiceStatus",isolated:true);
         };
+        B<Button>("NewFromHistory").Click+=async delegate {
+            if(await PrepareDesktop("CopyStatus"))Open(null,false,"CopyStatus",isolated:true);
+        };
+        B<Button>("RetryHistory").Click+=async delegate { await ShowHistory(); };
         B<Button>("Separate").Click+=delegate { Open(null,false,"ChoiceStatus",isolated:true); };
         B<Button>("ChooseOld").Click+=async delegate { await ShowHistory(); };
         B<TextBox>("Search").TextChanged+=delegate { Filter(); };
@@ -105,33 +125,53 @@ internal sealed class CodexActions
         }
     }
 
-    private async Task<bool> PrepareDesktop()
+    private async Task<bool> PrepareDesktop(string status)
     {
         if(busy||closed)return false;
         if(desktop!=null)return true;
         SetBusy(true);
-        Notice("ChoiceStatus","正在连接团队服务…");
-        try { desktop=await prepare(); }
-        catch(Exception error) {
-            SetBusy(false);
-            if(PreparationFailed!=null)PreparationFailed(error);
+        Notice(status,"正在连接团队服务…");
+        try {
+            desktop=await prepare(B<ComboBox>("TeamGroup").SelectedItem as Sub2QuotaApi.CodexOption);
+        }
+        catch(CodexSetupException error) {
+            Notice(status,error.Message);
             return false;
         }
-        SetBusy(false);
-        Notice("ChoiceStatus",desktop==null?"请先选择 Codex 桌面应用。":null);
+        catch(System.Net.Http.HttpRequestException) {
+            Notice(status,"暂时无法连接团队服务。请检查网络后在当前页面重试。");
+            return false;
+        }
+        catch(TaskCanceledException) {
+            Notice(status,"连接团队服务超时。请在当前页面重试。");
+            return false;
+        }
+        catch(System.IO.IOException) {
+            Notice(status,"无法读取或写入本机 Codex 配置。请检查目录权限后重试。");
+            return false;
+        }
+        catch(Exception error) {
+            if(PreparationFailed!=null)PreparationFailed(error);
+            return false;
+        } finally { SetBusy(false); }
+        Notice(status,desktop==null?"无法连接团队 Codex。":null);
         return !closed && desktop!=null;
     }
 
     private async Task ShowHistory()
     {
-        if(busy || !await PrepareDesktop())return;
+        if(busy || closed)return;
         B<StackPanel>("Choices").Visibility=Visibility.Collapsed;
         B<StackPanel>("History").Visibility=Visibility.Visible;
         if(source==null) {
+            B<Button>("RetryHistory").Visibility=Visibility.Collapsed;
             Notice("ListStatus","正在读取本机聊天…");
             SetBusy(true);
-            try { SetHistory(await Task.Run(()=>desktop.Chats())); }
-            catch(SystemException) { Notice("ListStatus","无法读取本机聊天。返回后可重试。"); }
+            try { SetHistory(await Task.Run(scanChats)); }
+            catch(SystemException) {
+                Notice("ListStatus","暂时无法读取本机聊天。");
+                B<Button>("RetryHistory").Visibility=Visibility.Visible;
+            }
             finally { SetBusy(false); }
         }
         if(source!=null)Filter();
@@ -154,13 +194,18 @@ internal sealed class CodexActions
         string text=B<TextBox>("Search").Text.Trim();
         var project=B<ComboBox>("ProjectFilter");
         string folder=project.SelectedIndex>0?(string)project.SelectedItem:null;
-        var matches=source.Where(chat=>chat.Matches(text) &&
+        var filtered=source.Where(chat=>chat.Matches(text) &&
             (folder==null || String.Equals(chat.ProjectDirectory,folder,StringComparison.OrdinalIgnoreCase))).ToList();
-        showingSelection=true;
-        var list=B<ListBox>("Chats");
-        list.ItemsSource=matches;
-        RestoreVisibleSelection();
-        Notice("ListStatus",matches.Count==0 ? "没有找到符合条件的本机聊天。" : null);
+        if(matches==null||!matches.SequenceEqual(filtered)) {
+            matches=filtered;
+            showingSelection=true;
+            try {
+                B<ListBox>("Chats").ItemsSource=matches;
+                RestoreVisibleSelection();
+            } finally { showingSelection=false; }
+        }
+        Notice("ListStatus",source.Count==0?"这台电脑还没有可续聊的 Codex 聊天。":
+            matches.Count==0?"没有符合当前筛选条件的聊天。":null);
         SyncConsent();
     }
 
@@ -182,9 +227,13 @@ internal sealed class CodexActions
         consent.IsEnabled=!busy && selected.Count>0;
         var copy=B<Button>("Copy");
         copy.IsEnabled=consent.IsEnabled && consent.IsChecked==true;
-        copy.Content=selected.Count>1 ? "导入 "+selected.Count+" 条" : "复制并打开";
-        B<TextBlock>("SelectionCount").Text="已选 "+selected.Count+" / "+(source==null ? 0 : source.Count)+" 条";
-        B<Button>("SelectAll").IsEnabled=!busy && B<ListBox>("Chats").Items.Cast<CodexDesktop.Chat>().Any(chat=>!selected.Contains(chat));
+        copy.Content=selected.Count>1 ? "导入 "+selected.Count+" 条" : "导入并打开";
+        var list=B<ListBox>("Chats");
+        int visibleSelected=list.SelectedItems.Count;
+        int hiddenSelected=selected.Count-visibleSelected;
+        B<TextBlock>("SelectionCount").Text="当前 "+list.Items.Count+" 条 · 已选 "+selected.Count+" 条"+
+            (hiddenSelected>0?"（"+hiddenSelected+" 条不在当前结果）":"");
+        B<Button>("SelectAll").IsEnabled=!busy && visibleSelected<list.Items.Count;
         B<Button>("ClearSelection").IsEnabled=!busy && selected.Count>0;
     }
 
@@ -192,7 +241,9 @@ internal sealed class CodexActions
     {
         busy=value;
         B<TextBox>("Search").IsEnabled=B<ComboBox>("ProjectFilter").IsEnabled=B<ListBox>("Chats").IsEnabled=B<Button>("Cancel").IsEnabled=!value;
+        B<ComboBox>("TeamGroup").IsEnabled=!value&&desktop==null;
         B<Button>("NewChat").IsEnabled=B<Button>("ChooseOld").IsEnabled=B<Button>("Separate").IsEnabled=B<Button>("CancelChoice").IsEnabled=!value;
+        B<Button>("NewFromHistory").IsEnabled=B<Button>("RetryHistory").IsEnabled=!value;
         B<Button>("OpenImported").IsEnabled=!value;
         SyncConsent();
     }
@@ -201,7 +252,8 @@ internal sealed class CodexActions
     {
         if(busy || selected.Count==0 || B<CheckBox>("Consent").IsChecked!=true)return;
         var requested=source.Where(chat=>selected.Contains(chat)).ToList();
-        Notice("CopyStatus","正在创建本机副本…");
+        if(!await PrepareDesktop("CopyStatus"))return;
+            Notice("CopyStatus","正在带入团队工作区…");
         SetBusy(true);
         var progress=new Progress<int>(count=>{
             if(busy)Notice("CopyStatus","正在导入 "+count+" / "+requested.Count+" 条…");
@@ -214,12 +266,12 @@ internal sealed class CodexActions
             RestoreVisibleSelection();
             SetBusy(false);
             SyncConsent(reset:true);
-            if(requested.Count==1 && result.Failed.Count==0) {
+            if(result.First!=null && result.Failed.Count==0) {
                 Open(result.First,true,"CopyStatus");
                 if(firstImported!=null)B<Button>("OpenImported").Visibility=Visibility.Visible;
                 return;
             }
-            string summary="已导入 "+result.Created+" 条";
+            string summary="已带入 "+result.Created+" 条";
             if(result.Existing>0)summary+="，已有 "+result.Existing+" 条";
             if(result.Failed.Count>0)summary+="，"+result.Failed.Count+" 条未完成，可重试";
             if(firstImported!=null)B<Button>("Cancel").Content="完成";
