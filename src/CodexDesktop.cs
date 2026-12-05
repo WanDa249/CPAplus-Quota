@@ -27,7 +27,7 @@ internal sealed class CodexDesktop
         overrides = new[] {
             "model_provider=" + json.Serialize(Provider), "model=" + json.Serialize(model),
             "model_catalog_json=" + json.Serialize(Path.Combine(this.home, Provider + ".models.json")),
-            "model_providers.sub2-team.name=\"Sub2 Team\"",
+            "model_providers.sub2-team.name=\"Switchbox Team\"",
             "model_providers.sub2-team.base_url=" + json.Serialize(baseUrl),
             "model_providers.sub2-team.env_key=\"SUB2_CODEX_API_KEY\"",
             "model_providers.sub2-team.wire_api=\"responses\"", "model_providers.sub2-team.supports_websockets=false",
@@ -43,6 +43,36 @@ internal sealed class CodexDesktop
         return File.Exists(candidate) ? candidate : null;
     }
 
+    internal static string InstalledDesktop()
+    {
+        string powershell=Path.Combine(Environment.SystemDirectory,
+            "WindowsPowerShell","v1.0","powershell.exe");
+        var start=new ProcessStartInfo(powershell,
+            "-NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-AppxPackage -Name OpenAI.Codex).InstallLocation\"") {
+            UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, StandardOutputEncoding=Encoding.UTF8
+        };
+        try {
+            using(var process=Process.Start(start)) {
+                var output=process.StandardOutput.ReadToEndAsync();
+                if(!process.WaitForExit(6000)) {
+                    process.Kill();
+                    return null;
+                }
+                if(process.ExitCode!=0)return null;
+                return output.GetAwaiter().GetResult().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
+                    .Where(Path.IsPathRooted).Select(path=>Path.Combine(path,"app","ChatGPT.exe"))
+                    .FirstOrDefault(File.Exists);
+            }
+        } catch(System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    internal static string BundledCli(string desktop)
+    {
+        if(desktop==null)return null;
+        var cli=Path.Combine(Path.GetDirectoryName(desktop),"resources","codex.exe");
+        return File.Exists(cli)?cli:null;
+    }
+
     // Quote arguments for Windows CommandLineToArgvW, including a backslash before a closing quote.
     private static string Arguments(IEnumerable<string> values)
     {
@@ -51,10 +81,10 @@ internal sealed class CodexDesktop
                 match.Groups[1].Value + match.Groups[1].Value + (match.Groups[2].Length == 0 ? "" : "\\\"")) + "\""));
     }
 
-    private ProcessStartInfo Start(string exe, IEnumerable<string> args)
+    private ProcessStartInfo Start(string exe, IEnumerable<string> args,string runHome)
     {
-        var start = new ProcessStartInfo(exe, Arguments(args)) { UseShellExecute=false, WorkingDirectory=home };
-        start.EnvironmentVariables["CODEX_HOME"] = home;
+        var start = new ProcessStartInfo(exe, Arguments(args)) { UseShellExecute=false, WorkingDirectory=runHome };
+        start.EnvironmentVariables["CODEX_HOME"] = runHome;
         start.EnvironmentVariables["SUB2_CODEX_API_KEY"] = key;
         return start;
     }
@@ -145,19 +175,14 @@ internal sealed class CodexDesktop
     internal ProcessStartInfo DesktopLaunch(string threadId,bool isolated,bool resumeWindow)
     {
         if (threadId != null) ParseId(threadId);
-        if (isolated && threadId!=null)throw new InvalidOperationException("A local history copy cannot open in the separate workspace.");
-        string runHome=isolated?Path.Combine(home,"sub2-team.clean"):home;
-        if (isolated) EnsureLocalDirectory(runHome);
+        string runHome=isolated?Path.Combine(home,"sub2-team.clean"):TeamHome;
+        EnsureLocalDirectory(runHome);
         string desktopData=Path.Combine(runHome,"sub2-team.desktop");
         EnsureLocalDirectory(desktopData);
         var args=new List<string> {"--user-data-dir="+desktopData};
         if(!resumeWindow)args.Add("codex://threads/"+(threadId??"new"));
-        var start=Start(app,args);
-        if(isolated) {
-            start.WorkingDirectory=runHome;
-            start.EnvironmentVariables["CODEX_HOME"]=runHome;
-            start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
-        }
+        var start=Start(app,args,runHome);
+        start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
         start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
         start.EnvironmentVariables.Remove("OPENAI_API_KEY");
         start.EnvironmentVariables["CODEX_ELECTRON_USER_DATA_PATH"]=desktopData;
@@ -179,6 +204,8 @@ internal sealed class CodexDesktop
     internal sealed class Chat
     {
         public string Id;
+        internal string RolloutPath, OriginalName;
+        internal long LastUpdated;
         public string Title {get;set;}
         public string Updated {get;set;}
         public string ProjectDirectory {get;set;}
@@ -192,8 +219,21 @@ internal sealed class CodexDesktop
 
     internal List<Chat> Chats()
     {
-        return WithServer(call => {
+        return ScanChats(home,cli);
+    }
+
+    internal static List<Chat> ScanChats(string home,string cli)
+    {
+        if(!Directory.Exists(home))return new List<Chat>();
+        var start=new ProcessStartInfo(cli,Arguments(new[]{"-c","features.plugins=false","app-server"})) {
+            UseShellExecute=false,WorkingDirectory=home
+        };
+        start.EnvironmentVariables["CODEX_HOME"]=home;
+        start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
+        var serializer=new JavaScriptSerializer { MaxJsonLength=16*1024*1024 };
+        return WithServer(start,serializer,call => {
             var chats = new List<Chat>();
+            var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (bool archived in new[] { false, true }) {
                 string cursor = null;
                 do {
@@ -203,23 +243,25 @@ internal sealed class CodexDesktop
                         string provider = Value(thread, "modelProvider");
                         string id = Value(thread, "id");
                         Guid parsed;
-                        if (provider == Provider || !Guid.TryParseExact(id,"D",out parsed)) continue;
+                        if (provider == Provider || !Guid.TryParseExact(id,"D",out parsed) || !ids.Add(id)) continue;
                         string title = Value(thread,"name") ?? Value(thread,"preview") ?? "未命名聊天";
                         title = title.Replace("\r"," ").Replace("\n"," ");
                         if (title.Length > 100) title = title.Substring(0,100) + "…";
                         object updated;
                         long seconds;
-                        string timestamp=thread.TryGetValue("updatedAt",out updated) &&
-                            Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) &&
-                            seconds > 0 && seconds <= 253402300799L
-                            ? DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm") : null;
-                        chats.Add(new Chat { Id=id, Title=title, Updated=timestamp, ProjectDirectory=Value(thread,"cwd") });
+                        if(!thread.TryGetValue("updatedAt",out updated) ||
+                           !Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) ||
+                           seconds<0 || seconds>253402300799L)seconds=0;
+                        chats.Add(new Chat { Id=id, Title=title, LastUpdated=seconds,
+                            RolloutPath=Value(thread,"path"), OriginalName=Value(thread,"name"),
+                            Updated=seconds==0?null:DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm"),
+                            ProjectDirectory=Value(thread,"cwd") });
                     }
                     cursor = Value(page,"nextCursor");
                 } while (!String.IsNullOrEmpty(cursor));
             }
-            return chats;
-        }, false);
+            return chats.OrderByDescending(chat=>chat.LastUpdated).ToList();
+        });
     }
 
     private sealed class RequestRefused : InvalidOperationException
@@ -236,57 +278,102 @@ internal sealed class CodexDesktop
 
     internal ImportResult Import(IList<Chat> chats,IProgress<int> progress)
     {
-        return WithServer(call => {
-            var result=new ImportResult();
-            var existing=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-            var requested=new HashSet<string>(chats.Select(chat=>chat.Id),StringComparer.OrdinalIgnoreCase);
+        EnsureLocalDirectory(TeamHome);
+        CopyTeamProfile();
+        var result=new ImportResult();
+        var existing=WithServer(TeamHome,call => {
+            var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             foreach(bool archived in new[]{false,true}) {
-                if(existing.Count==requested.Count)break;
                 string cursor=null;
                 do {
                     var page=call("thread/list",new { modelProviders=new[]{Provider}, archived, cursor, limit=50 });
                     foreach(Dictionary<string,object> thread in (System.Collections.IEnumerable)page["data"]) {
-                        string target=Value(thread,"id"), parent=Value(thread,"forkedFromId");
-                        Guid parsed;
-                        if(!Guid.TryParseExact(target,"D",out parsed))continue;
-                        if(String.IsNullOrEmpty(parent)) {
-                            try {
-                                var read=call("thread/read",new {threadId=target,includeTurns=false});
-                                parent=Value((Dictionary<string,object>)read["thread"],"forkedFromId");
-                            } catch(RequestRefused) { continue; }
-                        }
-                        if(!String.IsNullOrEmpty(parent) && requested.Contains(parent) && !existing.ContainsKey(parent))
-                            existing.Add(parent,target);
-                        if(existing.Count==requested.Count)break;
+                        string parent=Value(thread,"forkedFromId"), id=Value(thread,"id");
+                        if(!String.IsNullOrEmpty(parent) && !found.ContainsKey(parent))found.Add(parent,id);
                     }
                     cursor=Value(page,"nextCursor");
-                } while(existing.Count<requested.Count && !String.IsNullOrEmpty(cursor));
+                } while(!String.IsNullOrEmpty(cursor));
             }
-            int done=0;
+            return found;
+        });
+        var names=new Dictionary<Chat,string>();
+        int done=0;
             foreach(var chat in chats) {
                 try {
                     ParseId(chat.Id);
                     string target;
-                    if(existing.TryGetValue(chat.Id,out target))result.Existing++;
-                    else {
-                        var reply=call("thread/fork",new { threadId=chat.Id,modelProvider=Provider,excludeTurns=true });
-                        var thread=(Dictionary<string,object>)reply["thread"];
-                        target=Value(thread,"id");
-                        ParseId(target);
-                        if(String.Equals(target,chat.Id,StringComparison.OrdinalIgnoreCase) || Value(thread,"modelProvider")!=Provider)
-                            throw new InvalidOperationException("Codex did not create a new Sub2 chat.");
-                        call("thread/name/set",new { threadId=target,name="Sub2 续聊 · "+chat.Title });
+                    bool reused=existing.TryGetValue(chat.Id,out target);
+                    if(!reused) {
+                        string rollout=chat.RolloutPath;
+                        if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
+                            rollout=FindRolloutPath(home,chat.Id);
+                        if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
+                            throw new FileNotFoundException("Codex history session was not found.");
+                        target=ForkInStaging(chat,rollout);
                         existing.Add(chat.Id,target);
-                        result.Created++;
                     }
+                    if(!String.IsNullOrWhiteSpace(chat.OriginalName))names[chat]=target;
+                    if(reused)result.Existing++; else result.Created++;
                     if(result.First==null)result.First=target;
                 } catch(RequestRefused) {
+                    result.Failed.Add(chat);
+                } catch(FileNotFoundException) {
                     result.Failed.Add(chat);
                 }
                 if(progress!=null)progress.Report(++done);
             }
-            return result;
-        },true);
+        if(names.Count>0)WithServer(TeamHome,call => {
+            foreach(var name in names)
+                call("thread/name/set",new {threadId=name.Value,name=name.Key.OriginalName});
+            return true;
+        });
+        return result;
+    }
+
+    private string TeamHome { get { return Path.Combine(home,"sub2-team.v2"); } }
+
+    private void CopyTeamProfile()
+    {
+        foreach(string file in new[]{Path.Combine(home,Provider+".config.toml"),Path.Combine(home,Provider+".models.json")})
+            if(File.Exists(file))File.Copy(file,Path.Combine(TeamHome,Path.GetFileName(file)),true);
+    }
+
+    private static string FindRolloutPath(string directory,string id)
+    {
+        foreach(string name in new[]{"sessions","archived_sessions"}) {
+            string root=Path.Combine(directory,name);
+            if(!Directory.Exists(root))continue;
+            var file=Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl",SearchOption.AllDirectories).FirstOrDefault();
+            if(file!=null)return file;
+        }
+        return null;
+    }
+
+    private string ForkInStaging(Chat chat,string source)
+    {
+        string staging=Path.Combine(TeamHome,"import-"+Guid.NewGuid().ToString("N"));
+        string archive=Path.Combine(staging,"sessions","import");
+        Directory.CreateDirectory(archive);
+        try {
+            string input=Path.Combine(archive,Path.GetFileName(source));
+            File.Copy(source,input);
+            var thread=WithServer(staging,call => (Dictionary<string,object>)call("thread/fork",
+                new { threadId=chat.Id,path=input,modelProvider=Provider,excludeTurns=true })["thread"]);
+            string id=Value(thread,"id");
+            ParseId(id);
+            if(String.Equals(id,chat.Id,StringComparison.OrdinalIgnoreCase) || Value(thread,"modelProvider")!=Provider)
+                throw new InvalidOperationException("Codex did not create an isolated team chat.");
+            string sessions=Path.Combine(staging,"sessions")+Path.DirectorySeparatorChar;
+            string output=FindRolloutPath(staging,id);
+            if(output==null || !output.StartsWith(sessions,StringComparison.OrdinalIgnoreCase))
+                throw new FileNotFoundException("Codex did not persist the imported team chat.");
+            var folder=Path.Combine(TeamHome,"sessions",Path.GetDirectoryName(output.Substring(sessions.Length)));
+            Directory.CreateDirectory(folder);
+            File.Move(output,Path.Combine(folder,Path.GetFileName(output)));
+            return id;
+        } finally {
+            Directory.Delete(staging,true);
+        }
     }
 
     private static string Value(Dictionary<string, object> record, string name)
@@ -301,10 +388,19 @@ internal sealed class CodexDesktop
         if (!Guid.TryParseExact(value,"D",out id)) throw new InvalidOperationException("Invalid Codex chat ID.");
     }
 
-    private T WithServer<T>(Func<Func<string,object,Dictionary<string,object>>,T> run, bool configure)
+    private T WithServer<T>(string runHome,Func<Func<string,object,Dictionary<string,object>>,T> run)
     {
-        var args = (configure ? overrides : new string[0]).Concat(new[] {"-c","features.plugins=false","app-server"});
-        var start = Start(cli,args);
+        var args = overrides.Concat(new[] {"-c","features.plugins=false","-c","cli_auth_credentials_store=\"ephemeral\"","app-server"});
+        var start=Start(cli,args,runHome);
+        start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
+        start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
+        start.EnvironmentVariables.Remove("OPENAI_API_KEY");
+        return WithServer(start,json,run);
+    }
+
+    private static T WithServer<T>(ProcessStartInfo start,JavaScriptSerializer json,
+        Func<Func<string,object,Dictionary<string,object>>,T> run)
+    {
         start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
         start.StandardOutputEncoding = Encoding.UTF8;
         start.CreateNoWindow = true;
@@ -334,7 +430,8 @@ internal sealed class CodexDesktop
                 throw new InvalidOperationException("Codex did not answer " + method + ".");
             };
             try {
-                call("initialize", new { clientInfo=new { name="sub2_windows_assistant", version="1.0" } });
+                call("initialize", new { clientInfo=new { name="sub2_windows_assistant", version="1.0" },
+                    capabilities=new { experimentalApi=true } });
                 send("{\"method\":\"initialized\"}");
                 return run(call);
             } finally {

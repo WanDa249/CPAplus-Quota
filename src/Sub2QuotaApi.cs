@@ -133,7 +133,7 @@ internal sealed class Sub2QuotaApi : IDisposable
             var reply = await Send<SessionReply>(HttpMethod.Post, "/auth/login",
                 new { email = email, password = password }, null, false, cancellation);
             if (reply.requires_2fa) {
-                if (String.IsNullOrWhiteSpace(reply.temp_token)) throw new InvalidOperationException("Missing Sub2 MFA challenge.");
+                if (String.IsNullOrWhiteSpace(reply.temp_token)) throw new InvalidOperationException("Missing Switchbox MFA challenge.");
                 return reply.temp_token;
             }
             cancellation.ThrowIfCancellationRequested();
@@ -274,7 +274,7 @@ internal sealed class Sub2QuotaApi : IDisposable
     private void Accept(SessionReply reply)
     {
         if (String.IsNullOrWhiteSpace(reply.access_token) || String.IsNullOrWhiteSpace(reply.refresh_token) || reply.expires_in <= 0)
-            throw new InvalidOperationException("Invalid Sub2 session.");
+            throw new InvalidOperationException("Invalid Switchbox session.");
         saveRefresh(reply.refresh_token);
         access = reply.access_token;
         refreshAt = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, reply.expires_in - 30));
@@ -307,7 +307,7 @@ internal sealed class Sub2QuotaApi : IDisposable
                 var json = await response.Content.ReadAsStringAsync();
                 var value = serializer.Deserialize<Envelope<T>>(json);
                 if (value == null || value.code != 0 || value.data == null)
-                    throw new InvalidOperationException("Invalid Sub2 response.");
+                    throw new InvalidOperationException("Invalid Switchbox response.");
                 return value.data;
             }
         }
@@ -317,7 +317,7 @@ internal sealed class Sub2QuotaApi : IDisposable
     {
         string timestamp = DateTimeOffset.Now.ToString("o");
         var account = new QuotaAccount {
-            alias = "sub2-personal-budget", displayName = "Sub2 个人额度", supported = true,
+            alias = "sub2-personal-budget", displayName = "Switchbox 个人额度", supported = true,
             availabilityKnown = true, available = true, lastSuccessAt = timestamp, personalQuota = true
         };
         if (balance == null) {
@@ -328,7 +328,7 @@ internal sealed class Sub2QuotaApi : IDisposable
                 balance.limit < 0 || balance.frozen < 0 || balance.reserved < 0 ||
                 !DateTimeOffset.TryParse(balance.starts_at, CultureInfo.InvariantCulture, DateTimeStyles.None, out start) ||
                 !DateTimeOffset.TryParse(balance.ends_at, CultureInfo.InvariantCulture, DateTimeStyles.None, out end) || start >= end)
-                throw new InvalidOperationException("Invalid Sub2 quota.");
+                throw new InvalidOperationException("Invalid Switchbox quota.");
             account.quotaPeriod = (end - start) == TimeSpan.FromDays(7) ? "个人周额度" : "个人周期额度";
             if (balance.limit > 0) {
                 account.weekly = new QuotaWindow {

@@ -138,7 +138,7 @@ internal sealed class PopupEdgeDock : IDisposable
         if(tab==null){
             var pill=new System.Windows.Controls.Border {Background=accent,Opacity=0.7,CornerRadius=new CornerRadius(4),Margin=new Thickness(2,8,2,8)};
             var hit=new Grid {Background=Brushes.Transparent,ToolTip="额度 · 悬停展开"};hit.Children.Add(pill);
-            tab=new Window {Title="CPAplus 额度 · 贴边",Width=10,Height=64,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Content=hit};
+            tab=new Window {Title="Switchbox 额度 · 贴边",Width=10,Height=64,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Content=hit};
             tab.MouseLeftButtonDown+=delegate {Expand(true);};
         }
         // A new handle starts with the primary monitor's DPI. Place it in physical pixels

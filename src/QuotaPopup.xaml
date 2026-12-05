@@ -146,13 +146,13 @@
           <TextBlock x:Name="UnavailableHint" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
-      <DockPanel Margin="2,10,0,10">
-        <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="刷新" Width="76" Padding="8,5" ToolTip="刷新当前主账号额度，查询期间可继续浏览或收起窗口" AutomationProperties.Name="刷新"/>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock x:Name="UpdatedText" FontSize="12" Foreground="{DynamicResource Muted}"/>
-          <TextBlock x:Name="CacheNote" FontSize="12" MinHeight="18" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,0"/>
-        </StackPanel>
-      </DockPanel>
+      <Grid Margin="2,10,0,10">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Button x:Name="RefreshButton" Grid.Column="1" Content="刷新" Width="76" Padding="8,5" ToolTip="刷新当前主账号额度，查询期间可继续浏览或收起窗口" AutomationProperties.Name="刷新"/>
+        <TextBlock x:Name="UpdatedText" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="CacheNote" Grid.Row="1" FontSize="12" MinHeight="18" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,0"/>
+      </Grid>
       <Expander x:Name="OtherAccounts" Foreground="{DynamicResource Muted}" FontSize="12" IsExpanded="False" BorderThickness="0">
         <ScrollViewer x:Name="OtherScroll" MaxHeight="235" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False" PanningMode="VerticalOnly" Margin="0,8,0,0" Padding="0,0,6,0">
           <ScrollViewer.Template><ControlTemplate TargetType="ScrollViewer">
@@ -199,7 +199,7 @@
               <TextBox x:Name="Sub2Email" MaxLength="254" AutomationProperties.Name="成员邮箱" Margin="0,0,0,14"/>
             </StackPanel>
             <TextBlock x:Name="Sub2SecretLabel" Text="密码" FontWeight="Medium" Margin="0,0,0,9"/>
-            <PasswordBox x:Name="Sub2Secret" MaxLength="512" AutomationProperties.Name="Sub2 密码"/>
+            <PasswordBox x:Name="Sub2Secret" MaxLength="512" AutomationProperties.Name="Switchbox 密码"/>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -215,7 +215,7 @@
           <Button x:Name="Sub2CodexButton" DockPanel.Dock="Right" Content="打开团队版" MinWidth="90" Height="34"
                   Background="{DynamicResource RowSurface}" Foreground="{DynamicResource Accent}" Margin="8,0,0,0" VerticalAlignment="Center"/>
           <StackPanel>
-            <TextBlock Text="团队 Sub2" FontWeight="Medium"/>
+            <TextBlock Text="团队 Switchbox" FontWeight="Medium"/>
             <TextBlock Text="使用团队额度，另开 Codex 窗口。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
           </StackPanel>
         </DockPanel>
@@ -237,7 +237,7 @@
             <Button x:Name="SaveDefaultCodex" DockPanel.Dock="Right" Content="保存" Margin="8,0,0,0"/>
             <ComboBox x:Name="DefaultCodex" SelectedIndex="0" AutomationProperties.Name="助手默认启动配置">
               <ComboBoxItem Content="个人 Codex"/>
-              <ComboBoxItem Content="团队 Sub2"/>
+              <ComboBoxItem Content="团队 Switchbox"/>
             </ComboBox>
           </DockPanel>
           <Button x:Name="OpenDefaultCodex" Content="按默认打开 · 个人 Codex" Height="34" Margin="0,8,0,0" Background="{DynamicResource RowSurface}"/>

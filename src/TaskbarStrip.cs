@@ -42,7 +42,7 @@ internal sealed class TaskbarStrip : Form
 
     internal TaskbarStrip()
     {
-        Text="CPAplus 任务栏额度实验";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
+        Text="Switchbox 任务栏额度";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
         AutoScaleMode=AutoScaleMode.None;
         MouseUp+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left&&DetailsRequested!=null)DetailsRequested(this,EventArgs.Empty);};
         transition.Tick+=delegate {
