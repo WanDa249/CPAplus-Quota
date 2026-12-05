@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -10,6 +11,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
+
+internal sealed class CodexSetupException : Exception
+{
+    internal CodexSetupException(string message) : base(message) {}
+}
 
 internal sealed class CodexConnection
 {
@@ -60,12 +66,21 @@ internal sealed class CodexConnection
     internal static void Register(string exe)
     {
         using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Classes\sub2-codex")) {
-            registry.SetValue("", "URL: Switchbox Codex setup");
-            registry.SetValue("URL Protocol", "");
+            string launch="\"" + exe + "\" --sub2-codex \"%1\"";
             using (var command = registry.CreateSubKey(@"shell\open\command"))
-                command.SetValue("", "\"" + exe + "\" --sub2-codex \"%1\"");
+            {
+                if (object.Equals(command.GetValue(""), launch) && object.Equals(registry.GetValue("URL Protocol"), ""))
+                    return;
+                command.SetValue("", launch);
+                registry.SetValue("", "URL: Switchbox Codex setup");
+                registry.SetValue("URL Protocol", "");
+            }
         }
+        SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero); // SHCNE_ASSOCCHANGED
     }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint eventId,uint flags,IntPtr item1,IntPtr item2);
 
     internal static string Home()
     {
@@ -106,6 +121,7 @@ internal sealed class CodexConnection
 
     public sealed class Manifest { public Model[] models {get;set;} }
     public sealed class Model { public string slug {get;set;} public string visibility {get;set;} }
+    public sealed class CatalogError { public string code {get;set;} }
 
     internal Task<string> RefreshAsync(string key, string version, CancellationToken cancellation)
     {
@@ -122,8 +138,8 @@ internal sealed class CodexConnection
         using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+version)){
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
             using(var reply=await client.SendAsync(request,cancellation)){
-                reply.EnsureSuccessStatusCode();
                 json=await reply.Content.ReadAsStringAsync();
+                if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
             }
         }
         cancellation.ThrowIfCancellationRequested();
@@ -131,7 +147,7 @@ internal sealed class CodexConnection
         var models=manifest==null?null:manifest.models;
         var model=models==null?null:models.FirstOrDefault(m=>m!=null&&m.slug!=null&&
             Regex.IsMatch(m.slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&(m.visibility==null||m.visibility=="list"));
-        if(model==null)throw new InvalidOperationException("No selectable models were returned.");
+        if(model==null)throw new CodexSetupException("团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
         CheckOwnership();
         Directory.CreateDirectory(home);
         var serializer=new JavaScriptSerializer();
@@ -152,6 +168,38 @@ internal sealed class CodexConnection
             throw;
         }
         return model.slug;
+    }
+
+    private static CodexSetupException CatalogFailure(HttpStatusCode status,string body)
+    {
+        string code=null;
+        if(body.Length<=8192) {
+            try {
+                var error=new JavaScriptSerializer().Deserialize<CatalogError>(body);
+                if(error!=null)code=error.code;
+            }
+            catch(ArgumentException) { }
+            catch(InvalidOperationException) { }
+        }
+        switch(code) {
+        case "API_KEY_EXPIRED":
+        case "API_KEY_DISABLED":
+        case "INVALID_API_KEY":
+            return new CodexSetupException("团队 Codex 设备密钥已失效。请联系管理员检查设备密钥。");
+        case "INSUFFICIENT_BALANCE":
+        case "API_KEY_QUOTA_EXHAUSTED":
+        case "INTERNAL_BUDGET_EXHAUSTED":
+        case "INTERNAL_KEY_BUDGET_EXHAUSTED":
+            return new CodexSetupException("团队 Codex 当前可用额度不足。请查看额度明细。");
+        case "SUBSCRIPTION_NOT_FOUND":
+        case "SUBSCRIPTION_INVALID":
+        case "GROUP_NOT_ALLOWED":
+        case "INTERNAL_BUDGET_PERMISSION_REVOKED":
+            return new CodexSetupException("当前账号没有可用的 GPT 分组权限或订阅。请联系管理员核对。");
+        }
+        if(status==HttpStatusCode.Unauthorized||status==HttpStatusCode.Forbidden)
+            return new CodexSetupException("团队服务拒绝了模型访问。请联系管理员核对设备密钥及 GPT 分组。");
+        return new CodexSetupException("暂时无法读取团队模型列表。请稍后在当前页面重试（HTTP "+(int)status+"）。");
     }
 
     private void CheckOwnership()

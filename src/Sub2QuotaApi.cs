@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed class CodexMemberMismatchException : Exception {}
+internal sealed class CodexDeviceAllowanceException : Exception {}
 
 internal sealed class Sub2QuotaApi : IDisposable
 {
@@ -19,6 +20,7 @@ internal sealed class Sub2QuotaApi : IDisposable
     private readonly Func<string> loadRefresh;
     private readonly Action<string> saveRefresh;
     private readonly SemaphoreSlim session = new SemaphoreSlim(1, 1);
+    private readonly Dictionary<long,string> pendingDevices = new Dictionary<long,string>();
     private string access;
     private DateTimeOffset refreshAt;
 
@@ -110,6 +112,14 @@ internal sealed class Sub2QuotaApi : IDisposable
         public Balance balance { get; set; }
     }
 
+    public sealed class DeviceBudget
+    {
+        public Dictionary<string,long> key_available {get;set;}
+        public DevicePolicy policy {get;set;}
+    }
+
+    public sealed class DevicePolicy { public long reservation {get;set;} }
+
     public sealed class Balance
     {
         public long? limit { get; set; }
@@ -190,13 +200,49 @@ internal sealed class Sub2QuotaApi : IDisposable
     public sealed class CodexKey
     {
         public long id {get;set;}
+        public string name {get;set;}
         public long user_id {get;set;}
         public string key {get;set;}
         public string status {get;set;}
         public CodexGroup group {get;set;}
     }
 
-    public sealed class CodexGroup { public string status {get;set;} public string platform {get;set;} }
+    public sealed class CodexGroup {
+        public long id {get;set;}
+        public string name {get;set;}
+        public string status {get;set;}
+        public string platform {get;set;}
+    }
+
+    internal sealed class CodexOption
+    {
+        internal readonly long Id;
+        internal readonly bool CreatesDevice;
+        internal int CreatedDeviceId;
+        public string Name {get;private set;}
+        internal CodexOption(long id,string name,bool createsDevice){Id=id;Name=name;CreatesDevice=createsDevice;}
+    }
+
+    internal async Task<int> ResolveCodexDeviceAsync(CodexOption option,CancellationToken cancellation)
+    {
+        if(!option.CreatesDevice)return (int)option.Id;
+        if(option.CreatedDeviceId==0)option.CreatedDeviceId=await CreateCodexDeviceAsync(option.Id,cancellation);
+        return option.CreatedDeviceId;
+    }
+
+    internal async Task<int> CreateCodexDeviceAsync(long group,CancellationToken cancellation)
+    {
+        await session.WaitAsync(cancellation);
+        try {
+            if(access==null||DateTimeOffset.UtcNow>=refreshAt)await RenewAsync(cancellation);
+            string operation;
+            if(!pendingDevices.TryGetValue(group,out operation))pendingDevices[group]=operation=Guid.NewGuid().ToString("N");
+            var device=await Send<CodexKey>(HttpMethod.Post,"/keys/codex-devices",new {group_id=group},access,false,cancellation,operation);
+            if(device.id<=0||device.id>Int32.MaxValue)throw new InvalidOperationException("Invalid Codex device.");
+            pendingDevices.Remove(group);
+            return (int)device.id;
+        } finally {session.Release();}
+    }
 
     internal async Task<string> ReadCodexKeyAsync(int id,CancellationToken cancellation,long expectedMember=0)
     {
@@ -208,7 +254,7 @@ internal sealed class Sub2QuotaApi : IDisposable
             if(expectedMember>0 && result.user_id!=expectedMember)throw new CodexMemberMismatchException();
             if(result.id!=id||result.status!="active"||result.group==null||
                result.group.status!="active"||result.group.platform!="openai"||!QuotaApi.IsValidKey(result.key))
-                throw new InvalidOperationException("The selected key is not an active OpenAI member key.");
+                throw new CodexSetupException("当前设备密钥已失效或 GPT 分组已停用。请联系管理员核对。");
             return result.key;
         } finally {session.Release();}
     }
@@ -242,23 +288,40 @@ internal sealed class Sub2QuotaApi : IDisposable
         } finally {session.Release();}
     }
 
-    internal async Task<int> FindSingleCodexDeviceAsync(CancellationToken cancellation)
+    internal async Task<CodexOption[]> CodexOptionsAsync(CancellationToken cancellation)
     {
         await session.WaitAsync(cancellation);
         try {
             if(access==null||DateTimeOffset.UtcNow>=refreshAt)await RenewAsync(cancellation);
-            int device=0;
+            var devices=new List<CodexOption>();
             for(int page=1;;page++) {
                 var result=await Send<CodexKeyPage>(HttpMethod.Get,
                     "/keys/codex-devices?page_size=100&page="+page.ToString(CultureInfo.InvariantCulture),
                     null,access,false,cancellation);
                 foreach(var item in result.items??new CodexKey[0]) {
                     if(item.id<=0||item.id>Int32.MaxValue)continue;
-                    if(device!=0)return -1;
-                    device=(int)item.id;
+                    devices.Add(new CodexOption(item.id,(item.name??"Codex")+" #"+item.id,false));
                 }
-                if(page>=result.pages)return device;
+                if(page>=result.pages)break;
             }
+            if(devices.Count>0) {
+                var budget=await Send<DeviceBudget>(HttpMethod.Get,"/team-budget",null,access,true,cancellation);
+                if(budget!=null&&budget.policy!=null&&budget.key_available!=null) {
+                    devices.RemoveAll(device=>{
+                        long available;
+                        return budget.key_available.TryGetValue(device.Id.ToString(CultureInfo.InvariantCulture),out available)
+                            && available<budget.policy.reservation;
+                    });
+                    if(devices.Count==0)throw new CodexDeviceAllowanceException();
+                }
+                return devices.ToArray();
+            }
+            var groups=await Send<CodexGroup[]>(HttpMethod.Get,"/groups/available",null,access,false,cancellation);
+            var options=new List<CodexOption>();
+            foreach(var group in groups)
+                if(group.id>0&&group.status=="active"&&group.platform=="openai")
+                    options.Add(new CodexOption(group.id,group.name,true));
+            return options.ToArray();
         } finally {session.Release();}
     }
 
@@ -289,17 +352,22 @@ internal sealed class Sub2QuotaApi : IDisposable
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, object body, string bearer,
-                                  bool optional, CancellationToken cancellation) where T : class
+                                  bool optional, CancellationToken cancellation,string operation=null) where T : class
     {
         using (var request = new HttpRequestMessage(method, origin + "/api/v1" + path))
         {
             var serializer = new JavaScriptSerializer();
             if (body != null) request.Content = new StringContent(serializer.Serialize(body), Encoding.UTF8, "application/json");
             if (bearer != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            if (operation != null) request.Headers.Add("Idempotency-Key",operation);
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
             using (var response = await client.SendAsync(request, cancellation))
             {
                 if (optional && (path == "/team-budget" || path == "/team-budget/balance") && response.StatusCode == HttpStatusCode.NotFound) return null;
+                if (path.StartsWith("/keys/",StringComparison.Ordinal) &&
+                    (response.StatusCode == HttpStatusCode.Forbidden ||
+                     (response.StatusCode == HttpStatusCode.NotFound && path != "/keys/codex-devices")))
+                    throw new CodexSetupException("当前成员无法使用这个设备密钥或 GPT 分组。请联系管理员核对。");
                 if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
                     throw new QuotaAuthException(response.StatusCode == HttpStatusCode.Forbidden);
                 response.EnsureSuccessStatusCode();

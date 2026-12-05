@@ -25,6 +25,7 @@ internal sealed class QuotaForm : Form
     internal event Action<int,long> CodexSetupRequested;
     internal event Action PersonalCodexRequested,Sub2CodexRequested,EnableBrowserConnectionRequested;
     internal event Action OpenDefaultCodexRequested,ConfigureCodexAddressRequested;
+    internal event Action StartTeamSetupRequested;
     internal event Action<bool> DefaultCodexChanged;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
@@ -74,9 +75,10 @@ internal sealed class QuotaForm : Form
     internal void SetPaused(bool value){if(popup!=null)popup.SetPaused(value);}
     internal void SetStartup(bool value){if(popup!=null)popup.SetStartup(value);}
     internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
-        Func<Task<CodexDesktop>> prepare=null,string origin=null,string binding=null)
-    {EnsurePopup();return popup.ShowCodexEditor(desktop,historyFirst,offerDefault,prepare,origin,binding);}
-    internal void ShowKeyEditor(string current,string signInNotice=null){EnsurePopup();popup.ShowKeyEditor(current,signInNotice);}
+        Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=null,string origin=null,string binding=null,Sub2QuotaApi.CodexOption[] options=null,
+        Func<System.Collections.Generic.List<CodexDesktop.Chat>> scanChats=null)
+    {EnsurePopup();return popup.ShowCodexEditor(desktop,historyFirst,offerDefault,prepare,origin,binding,options,scanChats);}
+    internal void ShowKeyEditor(string current,string signInNotice=null,string teamOrigin=null){EnsurePopup();popup.ShowKeyEditor(current,signInNotice,teamOrigin);}
     internal void SetKeyError(string message){if(popup!=null)popup.SetKeyError(message);}
     internal void KeySaved(){if(popup!=null)popup.KeySaved();}
     internal void SuspendPopup(){if(popup!=null){popup.Shutdown();popup=null;}}
@@ -86,6 +88,11 @@ internal sealed class QuotaForm : Form
         if((uint)message.Msg==Program.ModeMessage){if(ModeRequested!=null)ModeRequested(message.WParam.ToInt32()-1);return;}
         if((uint)message.Msg==Program.ConfigureCodexAddressMessage){if(ConfigureCodexAddressRequested!=null)ConfigureCodexAddressRequested();return;}
         if((uint)message.Msg==Program.OpenDefaultCodexMessage){if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();return;}
+        if((uint)message.Msg==Program.StartTeamSetupMessage&&StartTeamSetupRequested!=null){
+            BeginInvoke(StartTeamSetupRequested);
+            message.Result=new IntPtr(1);
+            return;
+        }
         if((uint)message.Msg==Program.CodexSetupMessage){
             long id=message.WParam.ToInt64();
             long member=message.LParam.ToInt64();

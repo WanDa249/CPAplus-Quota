@@ -4,6 +4,11 @@ using Microsoft.Win32;
 internal static class ServiceEndpoint
 {
     private const string SettingsPath=@"Software\CPAplusQuota";
+#if SWITCHBOX_HOSTED
+    internal static readonly string HostedOrigin="https://sub2.ecanda.top";
+#else
+    internal static readonly string HostedOrigin=null;
+#endif
     internal static string Current=Load();
     internal static string Sub2Server
     {

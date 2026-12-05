@@ -126,6 +126,7 @@
     <StackPanel x:Name="HomePage">
       <Border x:Name="MainCard" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="17,16,17,15">
         <StackPanel>
+          <Button x:Name="TeamSetupButton" Content="打开团队 Codex" Visibility="Collapsed" MinHeight="36" FontWeight="SemiBold" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource Accent}" Margin="0,0,0,12"/>
           <DockPanel x:Name="AccountHeader">
             <Border x:Name="StateBadge" DockPanel.Dock="Right" CornerRadius="5" Padding="7,3" VerticalAlignment="Center"><TextBlock x:Name="AccountState" FontSize="12"/></Border>
             <TextBlock x:Name="AccountName" FontSize="17" FontWeight="Medium" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -194,6 +195,7 @@
             <TextBlock x:Name="CurrentKeySummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,9,0,0"/>
           </StackPanel>
           <StackPanel x:Name="Sub2Step" Visibility="Collapsed">
+            <TextBlock x:Name="TeamSignInHelp" Text="使用你在 Switchbox 注册的成员账号。登录后可在这里打开团队 Codex。" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,0,0,12" Visibility="Collapsed"/>
             <StackPanel x:Name="Sub2EmailRow">
               <TextBlock Text="成员邮箱" FontWeight="Medium" Margin="0,0,0,9"/>
               <TextBox x:Name="Sub2Email" MaxLength="254" AutomationProperties.Name="成员邮箱" Margin="0,0,0,14"/>

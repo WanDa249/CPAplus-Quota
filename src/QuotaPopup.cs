@@ -90,6 +90,7 @@ internal sealed class QuotaPopup : Window
         B<Button>("ConnectButton").Click+=delegate {
             if (ConfigureRequested!=null) ConfigureRequested(this,EventArgs.Empty);
         };
+        B<Button>("TeamSetupButton").Click+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
         B<Button>("BackButton").Click+=delegate {NavigateBack();};
         B<Button>("RefreshButton").Click+=delegate {if(RefreshRequested!=null)RefreshRequested(this,EventArgs.Empty);};
         B<Button>("ChangeKeyButton").Click+=delegate {if(ConfigureRequested!=null)ConfigureRequested(this,EventArgs.Empty);};
@@ -133,7 +134,7 @@ internal sealed class QuotaPopup : Window
     private bool CanDragFrom(DependencyObject source)
     {
         for(var item=source;item!=null&&item!=this;item=item is Visual?VisualTreeHelper.GetParent(item):LogicalTreeHelper.GetParent(item)){
-            if(item is System.Windows.Controls.Primitives.ButtonBase||item is System.Windows.Controls.Primitives.TextBoxBase||item is PasswordBox||item is ComboBox||item is ComboBoxItem||item is Expander||item is System.Windows.Controls.Primitives.ScrollBar||item is System.Windows.Controls.Primitives.Thumb)return false;
+            if(item is System.Windows.Controls.Primitives.ButtonBase||item is System.Windows.Controls.Primitives.TextBoxBase||item is PasswordBox||item is ComboBox||item is ComboBoxItem||item is ListBox||item is ListBoxItem||item is Expander||item is System.Windows.Controls.Primitives.ScrollBar||item is System.Windows.Controls.Primitives.Thumb)return false;
         }
         return source!=null;
     }
@@ -256,6 +257,7 @@ internal sealed class QuotaPopup : Window
             B<TextBlock>("ServerAddress").Text = sub2Server;
         } else SetKeyLabel(key);
         B<StackPanel>("AccountNoteSettings").Visibility = sub2Mode?Visibility.Collapsed:Visibility.Visible;
+        B<Button>("TeamSetupButton").Visibility = sub2Mode&&signedIn?Visibility.Visible:Visibility.Collapsed;
         B<Button>("ChangeKeyButton").Content = "服务地址";
         B<Button>("ConnectButton").Content = sub2Mode?"登录 Switchbox":"连接服务";
         B<TextBlock>("ConnectionDetails").Text = sub2Mode
@@ -265,7 +267,8 @@ internal sealed class QuotaPopup : Window
     }
     internal string ServerDraft {get{return B<TextBox>("ServerInput").Text;}}
     internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
-        Func<Task<CodexDesktop>> prepare=null,string origin=null,string binding=null)
+        Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=null,string origin=null,string binding=null,Sub2QuotaApi.CodexOption[] options=null,
+        Func<List<CodexDesktop.Chat>> scanChats=null)
     {
         ShowPopup();
         ClearKeyDraft();
@@ -278,7 +281,7 @@ internal sealed class QuotaPopup : Window
         B<Button>("BackButton").Visibility=Visibility.Visible;
         B<TextBlock>("Heading").Text="连接 Codex";
         var result=new TaskCompletionSource<bool?>();
-        var flow=new CodexActions(desktop,historyFirst,offerDefault,prepare,origin,binding);
+        var flow=new CodexActions(desktop,historyFirst,offerDefault,prepare,origin,binding,options,scanChats);
         codexActions=flow;
         codexResult=result;
         flow.Finished+=delegate(bool? action) {if(codexActions==flow)EndCodex(action,true);};
@@ -313,18 +316,19 @@ internal sealed class QuotaPopup : Window
         result.TrySetResult(action);
     }
 
-    internal void ShowKeyEditor(string current,string signInNotice=null)
+    internal void ShowKeyEditor(string current,string signInNotice=null,string teamOrigin=null)
     {
         EndCodex(null,false);
         ShowPopup();ClearKeyDraft();editingKey=true;connectionSignInNotice=signInNotice;
-        B<TextBox>("ServerInput").Text=sub2Mode?sub2Server:signInNotice==null?QuotaApi.BaseUrl:"";
+        B<TextBox>("ServerInput").Text=teamOrigin??(sub2Mode?sub2Server:signInNotice==null?QuotaApi.BaseUrl:"");
+        B<TextBlock>("TeamSignInHelp").Visibility=teamOrigin==null?Visibility.Collapsed:Visibility.Visible;
         B<StackPanel>("CodexProfilesPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("HomePage").Visibility=Visibility.Collapsed;
         B<StackPanel>("SettingsPage").Visibility=Visibility.Collapsed;
         B<StackPanel>("KeyPage").Visibility=Visibility.Visible;
         B<Button>("BackButton").Visibility=Visibility.Visible;
         B<Button>("SettingsButton").Visibility=Visibility.Collapsed;
-        ShowConnectionStep(ConnectionStep.Address);
+        ShowConnectionStep(teamOrigin==null?ConnectionStep.Address:ConnectionStep.Sub2);
         if(connectionSignInNotice!=null)SetKeyError(connectionSignInNotice);
     }
 
