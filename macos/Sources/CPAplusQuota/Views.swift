@@ -10,6 +10,7 @@ func localTime(_ value: String?) -> String {
 struct QuotaDetail: View {
     @ObservedObject var store: QuotaStore
     let openSettings: () -> Void
+    var openCodex: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -76,6 +77,7 @@ struct QuotaDetail: View {
             HStack {
                 if store.memberMode {
                     Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
+                    Button("打开团队 Codex", action: openCodex).disabled(!store.configured)
                 } else {
                     Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }.disabled(!store.canRefresh)
                 }
@@ -120,7 +122,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("CPAplus 额度助手").font(.title2.bold())
-            Text("macOS 0.1.4-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+            Text("macOS 0.1.5-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Form {
                     Picker("服务类型", selection: $member) {

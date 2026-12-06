@@ -1,0 +1,123 @@
+import AppKit
+import SwiftUI
+import QuotaCore
+
+struct CodexView: View {
+    let origin: String
+    let close: () -> Void
+    @State private var chats: [CodexHistory.Chat] = []
+    @State private var selected = Set<UUID>()
+    @State private var search = ""
+    @State private var key = ""
+    @State private var consent = false
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var status = ""
+
+    private var visible: [CodexHistory.Chat] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? chats : chats.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.project.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("打开团队 Codex").font(.title2.bold())
+            Text("勾选要接着聊的记录。留空将打开独立的新窗口。").foregroundStyle(.secondary)
+            SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder)
+            if let address = URL(string: origin + "/keys") {
+                Link("在团队网页查看 API 密钥", destination: address).font(.caption)
+            }
+            TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder)
+            HStack {
+                Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").foregroundStyle(.secondary)
+                Spacer()
+                Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty)
+                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty)
+            }.controlSize(.small)
+            List(visible) { chat in
+                Toggle(isOn: Binding(
+                    get: { selected.contains(chat.id) },
+                    set: { checked in
+                        if checked { selected.insert(chat.id) } else { selected.remove(chat.id) }
+                    }
+                )) {
+                    VStack(alignment: .leading) {
+                        Text(chat.title).lineLimit(1)
+                        if !chat.project.isEmpty {
+                            Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }.toggleStyle(.checkbox)
+            }.frame(height: 210)
+            if !selected.isEmpty {
+                Toggle("我同意续聊时将所选聊天的历史内容发送给团队服务。", isOn: $consent)
+                    .toggleStyle(.checkbox)
+            }
+            if !status.isEmpty { Text(status).foregroundStyle(.secondary).font(.callout) }
+            HStack {
+                if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
+                Spacer()
+                Button("关闭", action: close).disabled(busy)
+                Button(selected.isEmpty ? "打开新窗口" : "导入并续聊（\(selected.count) 条）") {
+                    Task { await open() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!selected.isEmpty && !consent))
+            }
+        }
+        .padding(20).frame(width: 490)
+        .onChange(of: selected) { _ in consent = false }
+        .task { await scan() }
+    }
+
+    private func desktop() throws -> (URL, CodexHistory) {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
+              CodexIdentity.verifiedBundle(at: app) else { throw CodexHistory.Failure.history }
+        let cli = app.appendingPathComponent("Contents/Resources/codex")
+        guard FileManager.default.isExecutableFile(atPath: cli.path) else { throw CodexHistory.Failure.history }
+        let path = ProcessInfo.processInfo.environment["CODEX_HOME"]
+        let personal = path.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+        return (app, CodexHistory(personal: personal, cli: cli, origin: try Endpoint.normalize(origin)))
+    }
+
+    @MainActor private func scan() async {
+        if busy { return }
+        busy = true
+        status = "正在读取本机聊天…"
+        defer { busy = false }
+        do {
+            let (_, history) = try desktop()
+            chats = try await Task.detached { try history.chats() }.value
+            loaded = true
+            status = chats.isEmpty ? "这台 Mac 暂无可导入的本机聊天。" : ""
+        } catch { status = error.localizedDescription }
+    }
+
+    @MainActor private func open() async {
+        if busy { return }
+        let choices = chats.filter { selected.contains($0.id) }
+        guard choices.isEmpty || consent else { return }
+        let key = self.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        status = choices.isEmpty ? "正在打开新窗口…" : "正在导入所选聊天…"
+        defer { busy = false }
+        do {
+            let (app, history) = try desktop()
+            let home = choices.isEmpty ? history.clean : history.team
+            let models = try await history.configure(home: home, origin: origin, key: key)
+            let ids = try await Task.detached { try history.importChats(choices, available: models, key: key) }.value
+            let target = ids.first?.uuidString.lowercased() ?? "new"
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.environment = history.launchEnvironment(home: home, key: key)
+            configuration.arguments = ["--user-data-dir=" + home.appendingPathComponent("desktop").path,
+                                       "codex://threads/" + target]
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+            self.key = ""
+            close()
+        } catch { status = error.localizedDescription }
+    }
+}

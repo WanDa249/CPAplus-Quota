@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
     private let popover = NSPopover()
     private var settings: NSWindow?
+    private var codex: NSWindow?
     private var timer: Timer?
     private var changes: AnyCancellable?
     private var workspaceObservation: NSKeyValueObservation?
@@ -33,7 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         popover.behavior = .transient
         popover.animates = false
-        popover.contentViewController = NSHostingController(rootView: QuotaDetail(store: store, openSettings: { [weak self] in self?.showSettings() }))
+        popover.contentViewController = NSHostingController(rootView: QuotaDetail(
+            store: store, openSettings: { [weak self] in self?.showSettings() },
+            openCodex: { [weak self] in self?.showCodex() }))
         changes = store.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateItem() }
         }
@@ -108,6 +111,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         settings?.makeKeyAndOrderFront(nil)
         store.read(force: true)
+    }
+    private func showCodex() {
+        popover.performClose(nil)
+        if let codex, codex.isVisible {
+            codex.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 445),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "打开团队 Codex"
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: CodexView(origin: store.origin, close: { [weak window] in
+            window?.performClose(nil)
+        }))
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.center()
+        codex = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showSettings()
