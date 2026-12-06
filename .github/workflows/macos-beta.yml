@@ -39,6 +39,20 @@ jobs:
             git rev-parse HEAD
           } | tee macos/evidence/environment.txt
           test "$(uname -m)" = '${{ matrix.expected }}'
+      - name: Install pinned Codex CLI for local history tests
+        run: |
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=x64 ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/codex"
+          curl -fsSL "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-alpha.4.1-darwin-$arch.tgz" |
+            tar -xz -C "$RUNNER_TEMP/codex"
+          bin=$(find "$RUNNER_TEMP/codex" -type f -name codex -perm -111 | head -1)
+          test -n "$bin"
+          "$bin" --version
+          echo "SWITCHBOX_TEST_CODEX=$bin" >> "$GITHUB_ENV"
       - name: Unit, real Keychain and loopback HTTPS tests
         run: bash macos/scripts/test.sh 2>&1 | tee macos/evidence/tests.log
       - name: Build Universal unsigned Beta
