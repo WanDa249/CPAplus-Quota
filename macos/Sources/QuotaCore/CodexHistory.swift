@@ -29,10 +29,10 @@ public struct CodexHistory {
     typealias Object = [String: Any]
 
     public init(personal: URL, cli: URL, origin: String) {
-        self.personal = personal
+        self.personal = personal.resolvingSymlinksInPath()
         self.cli = cli
         let digest = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.scope = personal.appendingPathComponent("switchbox", isDirectory: true)
+        self.scope = self.personal.appendingPathComponent("switchbox", isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
     }
 
@@ -243,10 +243,12 @@ public struct CodexHistory {
         ], key: key)
         guard let thread = result["thread"] as? Object, let rawID = thread["id"] as? String,
               let id = UUID(uuidString: rawID), id != chat.id,
-              let path = thread["path"] as? String, path.hasPrefix(sessions.path + "/"),
+              let path = thread["path"] as? String,
               thread["modelProvider"] as? String == "switchbox-team" else { throw Failure.history }
-        let fork = URL(fileURLWithPath: path)
-        let destination = team.appendingPathComponent(String(path.dropFirst(staging.path.count + 1)))
+        let fork = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let stagingRoot = staging.resolvingSymlinksInPath().path + "/"
+        guard fork.path.hasPrefix(stagingRoot + "sessions/") else { throw Failure.history }
+        let destination = team.appendingPathComponent(String(fork.path.dropFirst(stagingRoot.count)))
         let lines = try Data(contentsOf: fork).split(separator: 10)
         guard let first = lines.first, var metadata = try JSONSerialization.jsonObject(with: first) as? Object,
               var payload = metadata["payload"] as? Object else { throw Failure.history }
