@@ -4,13 +4,13 @@
 
 Windows 11 任务栏上的轻量 Codex 额度显示工具。查看独立账号的五小时／周额度、重置时间和最近成功更新时间；支持托盘详情、多个绑定账号、本地备注及 Codex 启停联动。
 
-**[下载 Windows v0.1.8-beta](https://github.com/WanDa249/CPAplus-Quota/releases/tag/v0.1.8-beta)** · Windows x64 · 单 EXE · 免安装
+**[下载 Windows v0.1.15-beta](https://github.com/WanDa249/CPAplus-Quota/releases/tag/v0.1.15-beta)** · Windows x64 · 单 EXE · 免安装
 
 这是独立的非官方客户端，不隶属于 OpenAI 或 Microsoft。支持具备额度接口的 CPA 服务和 Sub2 团队版。账号及访问权限由服务管理员提供。
 
 ## 三步开始
 
-1. 从 Releases 下载 **`SwitchboxQuota-0.1.8-beta.exe`**，保存到固定目录。双击即可运行，不用安装、解压、安装字体或准备 Fonts 文件夹；无需管理员权限。支持 Windows 11 x64，依赖系统 .NET Framework 4.8 或兼容更新，不需要 .NET SDK、Python、Node.js。
+1. 从 Releases 下载 **`SwitchboxQuota-0.1.15-beta.exe`**，保存到固定目录。双击即可运行，不用安装、解压、安装字体或准备 Fonts 文件夹；无需管理员权限。支持 Windows 11 x64，依赖系统 .NET Framework 4.8 或兼容更新，不需要 .NET SDK、Python、Node.js。
 2. 右键托盘图标，打开「服务地址」，填写管理员提供的 **HTTPS 服务地址**，点击「下一步」。CPA 服务使用自己的 CPA API Key。Sub2 团队版使用成员账号登录。示例地址 `https://quota.example.invalid` 仅用于说明格式。
 3. 打开 Windows Codex 桌面应用后，可从任务栏查看额度。CPA 显示账号的五小时及周额度，Sub2 显示成员的个人周期额度。点击任务栏额度可查看详情。
 

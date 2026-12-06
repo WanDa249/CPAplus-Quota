@@ -168,6 +168,14 @@ internal sealed class CodexDesktop
 
     internal void Open(string threadId = null,bool isolated=false,bool resumeWindow=false)
     {
+        if(threadId!=null && !isolated) {
+            WithServer(TeamHome,call => {
+                var thread=(Dictionary<string,object>)call("thread/read",
+                    new {threadId,includeTurns=false})["thread"];
+                PublishImportedChat(call,threadId,Value(thread,"name")??Value(thread,"preview"));
+                return true;
+            });
+        }
         Process.Start(DesktopLaunch(threadId,isolated,resumeWindow)).Dispose();
         LastOpenedIsolated=isolated;
     }
@@ -272,6 +280,7 @@ internal sealed class CodexDesktop
     internal sealed class ImportResult
     {
         internal readonly List<Chat> Failed=new List<Chat>();
+        internal readonly HashSet<string> UnavailableModels=new HashSet<string>(StringComparer.Ordinal);
         internal string First;
         internal int Created,Existing;
     }
@@ -281,6 +290,10 @@ internal sealed class CodexDesktop
         EnsureLocalDirectory(TeamHome);
         CopyTeamProfile();
         var result=new ImportResult();
+        var catalog=json.Deserialize<CodexConnection.Manifest>(
+            File.ReadAllText(Path.Combine(home,Provider+".models.json")));
+        var available=new HashSet<string>(catalog.models.Where(model=>model!=null &&
+            (model.visibility==null||model.visibility=="list")).Select(model=>model.slug),StringComparer.Ordinal);
         var existing=WithServer(TeamHome,call => {
             var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             foreach(bool archived in new[]{false,true}) {
@@ -302,45 +315,75 @@ internal sealed class CodexDesktop
             }
             return found;
         });
-        var names=new Dictionary<Chat,string>();
+        var imported=new Dictionary<Chat,string>();
         int done=0;
             foreach(var chat in chats) {
                 try {
                     ParseId(chat.Id);
+                    string rollout=chat.RolloutPath;
+                    if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
+                        rollout=FindRolloutPath(home,chat.Id);
+                    if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
+                        throw new FileNotFoundException("Codex history session was not found.");
+                    string originalModel=LastUsedModel(rollout);
+                    if(originalModel!=null && !available.Contains(originalModel)) {
+                        result.UnavailableModels.Add(originalModel);
+                        result.Failed.Add(chat);
+                        continue;
+                    }
                     string target;
                     bool reused=existing.TryGetValue(chat.Id,out target);
                     if(!reused) {
-                        string rollout=chat.RolloutPath;
-                        if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
-                            rollout=FindRolloutPath(home,chat.Id);
-                        if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
-                            throw new FileNotFoundException("Codex history session was not found.");
-                        target=ForkInStaging(chat,rollout);
+                        target=ForkInStaging(chat,rollout,originalModel);
                         existing.Add(chat.Id,target);
-                        WithServer(TeamHome,call => {
-                            call("thread/archive",new {threadId=chat.Id});
-                            return true;
-                        });
+                    } else {
+                        RestoreImportedHistory(target,rollout,chat.OriginalName??chat.Title,originalModel);
                     }
-                    if(!String.IsNullOrWhiteSpace(chat.OriginalName))names[chat]=target;
+                    imported[chat]=target;
                     if(reused)result.Existing++; else result.Created++;
                     if(result.First==null)result.First=target;
                 } catch(RequestRefused) {
                     result.Failed.Add(chat);
                 } catch(FileNotFoundException) {
                     result.Failed.Add(chat);
+                } finally {
+                    if(progress!=null)progress.Report(++done);
                 }
-                if(progress!=null)progress.Report(++done);
             }
-        if(names.Count>0)WithServer(TeamHome,call => {
-            foreach(var name in names)
-                call("thread/name/set",new {threadId=name.Value,name=name.Key.OriginalName});
+        if(imported.Count>0)WithServer(TeamHome,call => {
+            foreach(var item in imported)
+                PublishImportedChat(call,item.Value,item.Key.OriginalName??item.Key.Title);
             return true;
         });
         return result;
     }
 
     private string TeamHome { get { return Path.Combine(home,"sub2-team.v2"); } }
+
+    private void RestoreImportedHistory(string id,string source,string title,string model)
+    {
+        var path=FindRolloutPath(TeamHome,id);
+        if(path==null)throw new FileNotFoundException("The imported chat was not found.");
+        var staged=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            if(MaterializeImportedHistory(path,source,staged,copyLegacy:false)) {
+                File.Replace(staged,path,null);
+                WithServer(TeamHome,call => {
+                    PublishImportedChat(call,id,title,LastUsedModel(path)??model);
+                    return true;
+                });
+            }
+            // Also retries an interrupted migration after the rollout has already been replaced.
+            MigrateImportedHistory(id);
+        } finally { File.Delete(staged); }
+    }
+
+    private static void PublishImportedChat(Func<string,object,Dictionary<string,object>> call,string threadId,string name,string model=null)
+    {
+        // Desktop's recent chats use the state database, which does not discover copied rollouts by itself.
+        call("thread/resume",new {threadId,model,excludeTurns=true});
+        call("thread/name/set",new {threadId,name=String.IsNullOrWhiteSpace(name)?"未命名聊天":name});
+    }
 
     private void CopyTeamProfile()
     {
@@ -359,7 +402,28 @@ internal sealed class CodexDesktop
         return null;
     }
 
-    private string ForkInStaging(Chat chat,string source)
+    private string LastUsedModel(string rollout)
+    {
+        string model=null;
+        using(var stream=new FileStream(rollout,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+        using(var reader=new StreamReader(stream,Encoding.UTF8)) {
+            string line;
+            while((line=reader.ReadLine())!=null) {
+                if(line.IndexOf("\"turn_context\"",StringComparison.Ordinal)<0)continue;
+                Dictionary<string,object> entry;
+                try { entry=json.Deserialize<Dictionary<string,object>>(line); }
+                catch(ArgumentException) { continue; }
+                catch(InvalidOperationException) { continue; }
+                object payload;
+                if(entry!=null && Value(entry,"type")=="turn_context" && entry.TryGetValue("payload",out payload)
+                   && payload is Dictionary<string,object>)
+                    model=Value((Dictionary<string,object>)payload,"model")??model;
+            }
+        }
+        return model;
+    }
+
+    private string ForkInStaging(Chat chat,string source,string model)
     {
         string staging=Path.Combine(TeamHome,"import-"+Guid.NewGuid().ToString("N"));
         string archive=Path.Combine(staging,"sessions","import");
@@ -368,7 +432,7 @@ internal sealed class CodexDesktop
             string input=Path.Combine(archive,Path.GetFileName(source));
             File.Copy(source,input);
             var thread=WithServer(staging,call => (Dictionary<string,object>)call("thread/fork",
-                new { threadId=chat.Id,path=input,modelProvider=Provider,excludeTurns=true })["thread"]);
+                new { threadId=chat.Id,path=input,model,modelProvider=Provider,excludeTurns=true })["thread"]);
             string id=Value(thread,"id");
             ParseId(id);
             if(String.Equals(id,chat.Id,StringComparison.OrdinalIgnoreCase) || Value(thread,"modelProvider")!=Provider)
@@ -379,13 +443,67 @@ internal sealed class CodexDesktop
                 throw new FileNotFoundException("Codex did not persist the imported team chat.");
             var folder=Path.Combine(TeamHome,"sessions",Path.GetDirectoryName(output.Substring(sessions.Length)));
             Directory.CreateDirectory(folder);
-            File.Move(output,Path.Combine(folder,Path.GetFileName(output)));
-            string sourceTarget=Path.Combine(TeamHome,"sessions","import",Path.GetFileName(source));
-            Directory.CreateDirectory(Path.GetDirectoryName(sourceTarget));
-            if(!File.Exists(sourceTarget))File.Copy(source,sourceTarget);
+            string target=Path.Combine(folder,Path.GetFileName(output));
+            // Publish the complete rollout before Codex indexes its metadata.
+            string prepared=Path.Combine(staging,"imported.jsonl");
+            bool migrate=MaterializeImportedHistory(output,input,prepared);
+            File.Move(prepared,target);
+            if(migrate) {
+                WithServer(TeamHome,call => {
+                    PublishImportedChat(call,id,chat.OriginalName??chat.Title);
+                    return true;
+                });
+                MigrateImportedHistory(id);
+            }
             return id;
         } finally {
             Directory.Delete(staging,true);
+        }
+    }
+
+    private bool MaterializeImportedHistory(string fork,string parent,string destination,bool copyLegacy=true)
+    {
+        using(var reader=new StreamReader(fork,Encoding.UTF8)) {
+            var metadata=json.Deserialize<Dictionary<string,object>>(reader.ReadLine());
+            var payload=(Dictionary<string,object>)metadata["payload"];
+            if(!payload.Remove("history_base")) {
+                if(copyLegacy)File.Copy(fork,destination);
+                return false;
+            }
+            payload.Remove("history_mode");
+            long inherited=Convert.ToInt64(payload["forked_from_ordinal_exclusive"]);
+            using(var writer=new StreamWriter(destination,false,new UTF8Encoding(false)))
+            using(var source=new StreamReader(parent,Encoding.UTF8)) {
+                writer.WriteLine(json.Serialize(metadata));
+                source.ReadLine();
+                for(long ordinal=1;ordinal<inherited;ordinal++) {
+                    string entry=source.ReadLine();
+                    if(entry==null)throw new RequestRefused("import history");
+                    writer.WriteLine(entry);
+                }
+                string line;
+                while((line=reader.ReadLine())!=null)writer.WriteLine(line);
+            }
+            return true;
+        }
+    }
+
+    private void MigrateImportedHistory(string id)
+    {
+        var start=Start(cli,overrides.Concat(new[]{"migrate-rollouts","--apply","--thread",id}),TeamHome);
+        start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
+        start.CreateNoWindow=true;
+        start.RedirectStandardOutput=true;
+        start.RedirectStandardError=true;
+        using(var process=Process.Start(start)) {
+            var stdout=process.StandardOutput.ReadToEndAsync();
+            var stderr=process.StandardError.ReadToEndAsync();
+            if(!process.WaitForExit(30000)) {
+                process.Kill();
+                throw new RequestRefused("migrate-rollouts");
+            }
+            Task.WaitAll(stdout,stderr);
+            if(process.ExitCode!=0)throw new RequestRefused("migrate-rollouts");
         }
     }
 
