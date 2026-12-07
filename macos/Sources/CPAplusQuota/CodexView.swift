@@ -115,8 +115,8 @@ struct CodexView: View {
         do {
             let (app, history) = try desktop()
             let home = choices.isEmpty ? history.clean : history.team
-            let models = try await history.configure(home: home, origin: origin, key: key)
-            let result = try await Task.detached { try history.importChats(choices, available: models, key: key) }.value
+            try await history.configure(home: home, origin: origin, key: key)
+            let result = try await Task.detached { try history.importChats(choices, key: key) }.value
             if !result.failed.isEmpty {
                 selected = Set(result.failed.keys)
                 status = "已导入 \(result.imported.count) 条，\(result.failed.count) 条未完成。" +

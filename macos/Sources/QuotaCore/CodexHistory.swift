@@ -10,12 +10,11 @@ public struct CodexHistory {
     }
 
     public enum Failure: LocalizedError {
-        case history, catalog, model(String)
+        case history, catalog
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
-            case .model(let name): return "团队暂不支持原模型 \(name)。"
             }
         }
     }
@@ -148,7 +147,7 @@ public struct CodexHistory {
             }
     }
 
-    public func configure(home: URL, origin: String, key: String) async throws -> Set<String> {
+    public func configure(home: URL, origin: String, key: String) async throws {
         guard Endpoint.validKey(key) else { throw APIError.invalidKey }
         let origin = try Endpoint.normalize(origin)
         let process = Process()
@@ -195,7 +194,6 @@ public struct CodexHistory {
         """
         try catalog.write(to: catalogURL, options: .atomic)
         try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        return Set(available)
     }
 
     public struct ImportResult: Sendable {
@@ -203,7 +201,7 @@ public struct CodexHistory {
         public var failed: [UUID: String] = [:]
     }
 
-    public func importChats(_ chats: [Chat], available: Set<String>, key: String) throws -> ImportResult {
+    public func importChats(_ chats: [Chat], key: String) throws -> ImportResult {
         var result = ImportResult()
         guard !chats.isEmpty else { return result }
         let saved = try list(team, archived: false, key: key) + list(team, archived: true, key: key)
@@ -217,14 +215,6 @@ public struct CodexHistory {
         for chat in chats {
             do {
                 let source = try rollout(chat.path)
-                let model = source.lines.reversed().lazy.compactMap { line -> String? in
-                    guard line.range(of: Data("\"turn_context\"".utf8)) != nil,
-                          let row = try? JSONSerialization.jsonObject(with: line) as? Object,
-                          row["type"] as? String == "turn_context",
-                          let payload = row["payload"] as? Object else { return nil }
-                    return payload["model"] as? String
-                }.first
-                if let model, !available.contains(model) { throw Failure.model(model) }
                 let prior = saved.first { row in
                     if (row["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.id { return true }
                     if let parent = row["forkedFromId"] as? String { return UUID(uuidString: parent) == chat.id }

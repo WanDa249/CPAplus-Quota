@@ -122,7 +122,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("CPAplus 额度助手").font(.title2.bold())
-            Text("macOS 0.1.7-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+            Text("macOS 0.1.8-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Form {
                     Picker("服务类型", selection: $member) {
