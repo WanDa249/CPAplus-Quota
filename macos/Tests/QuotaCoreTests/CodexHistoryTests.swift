@@ -32,10 +32,10 @@ final class CodexHistoryTests: XCTestCase {
         """
         try config.write(to: history.team.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         let key = "sk-synthetic-fixture"
-        XCTAssertThrowsError(try history.importChats([chosen], available: ["other-model"], key: key))
-        let imported = try history.importChats([chosen], available: ["original-model"], key: key)
+        XCTAssertNotNil(try history.importChats([chosen], available: ["other-model"], key: key).failed[chosen.id])
+        let imported = try history.importChats([chosen], available: ["original-model"], key: key).imported
         XCTAssertEqual(imported.count, 1)
-        XCTAssertNotEqual(imported.first, chosen.id)
+        XCTAssertEqual(imported.first, chosen.id)
         let lookup = CodexHistory(personal: history.team, cli: URL(fileURLWithPath: executable),
                                   origin: "https://fixture.invalid")
         let listed = try lookup.chats()
@@ -44,9 +44,9 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(rollout.contains("old-chat-0"))
         XCTAssertTrue(rollout.contains("original-model"))
         XCTAssertFalse(rollout.contains("old-chat-1"))
-        XCTAssertEqual(try history.importChats([chosen], available: ["original-model"], key: key), imported)
+        XCTAssertEqual(try history.importChats([chosen], available: ["original-model"], key: key).imported, imported)
         XCTAssertEqual(try paths.map { try Data(contentsOf: $0) }, before)
-        XCTAssertTrue(try history.importChats([], available: [], key: key).isEmpty)
+        XCTAssertTrue(try history.importChats([], available: [], key: key).imported.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.clean.appendingPathComponent("sessions").path))
     }
 

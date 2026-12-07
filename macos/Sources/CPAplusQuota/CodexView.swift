@@ -13,6 +13,7 @@ struct CodexView: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var status = ""
+    @State private var imported: UUID?
 
     private var visible: [CodexHistory.Chat] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,6 +60,18 @@ struct CodexView: View {
             HStack {
                 if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
                 Spacer()
+                if let imported {
+                    Button("打开已导入聊天") {
+                        Task {
+                            do {
+                                let (app, history) = try desktop()
+                                try await launch(app, history: history, home: history.team, key: key.trimmingCharacters(in: .whitespacesAndNewlines), target: imported)
+                                key = ""
+                                close()
+                            } catch { status = error.localizedDescription }
+                        }
+                    }.disabled(busy)
+                }
                 Button("关闭", action: close).disabled(busy)
                 Button(selected.isEmpty ? "打开新窗口" : "导入并续聊（\(selected.count) 条）") {
                     Task { await open() }
@@ -108,16 +121,27 @@ struct CodexView: View {
             let (app, history) = try desktop()
             let home = choices.isEmpty ? history.clean : history.team
             let models = try await history.configure(home: home, origin: origin, key: key)
-            let ids = try await Task.detached { try history.importChats(choices, available: models, key: key) }.value
-            let target = ids.first?.uuidString.lowercased() ?? "new"
+            let result = try await Task.detached { try history.importChats(choices, available: models, key: key) }.value
+            if !result.failed.isEmpty {
+                selected = Set(result.failed.keys)
+                status = "已导入 \(result.imported.count) 条，\(result.failed.count) 条未完成。" +
+                    (result.failed.values.sorted().first.map { " " + $0 } ?? "")
+                if let first = result.imported.first { imported = first }
+                return
+            }
+            try await launch(app, history: history, home: home, key: key, target: result.imported.first)
+            self.key = ""
+            close()
+        } catch { status = error.localizedDescription }
+    }
+
+    @MainActor private func launch(_ app: URL, history: CodexHistory, home: URL, key: String, target: UUID?) async throws {
+            let target = target?.uuidString.lowercased() ?? "new"
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             configuration.environment = history.launchEnvironment(home: home, key: key)
             configuration.arguments = ["--user-data-dir=" + home.appendingPathComponent("desktop").path,
                                        "codex://threads/" + target]
             _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-            self.key = ""
-            close()
-        } catch { status = error.localizedDescription }
     }
 }

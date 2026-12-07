@@ -54,7 +54,7 @@ public struct CodexHistory {
     }
 
     private func run(_ home: URL, _ arguments: [String], key: String? = nil,
-                     requests: [(String, Object)] = []) throws -> [Object] {
+                     requests: [(String, Object)] = [], allowRejected: Bool = false) throws -> [Object] {
         let process = Process()
         let input = Pipe(), output = Pipe()
         process.executableURL = cli
@@ -82,6 +82,7 @@ public struct CodexHistory {
                         buffered.removeSubrange(...newline)
                         if let frame = try? JSONSerialization.jsonObject(with: line) as? Object,
                            frame["id"] as? Int == expected {
+                            if allowRejected && expected != 0 && frame["error"] != nil { return ["switchboxRejected": true] }
                             guard let result = frame["result"] as? Object else { throw Failure.history }
                             return result
                         }
@@ -197,83 +198,134 @@ public struct CodexHistory {
         return Set(available)
     }
 
-    public func importChats(_ chats: [Chat], available: Set<String>, key: String) throws -> [UUID] {
-        guard !chats.isEmpty else { return [] }
-        let saved = try list(team, archived: false, key: key) + list(team, archived: true, key: key)
-        return try chats.map { chat in
-            let source = try Data(contentsOf: chat.path)
-            let records = source.split(separator: 10).map { Data($0) }
-            let model = records.reversed().lazy.compactMap { line -> String? in
-                guard line.range(of: Data("\"turn_context\"".utf8)) != nil,
-                      let row = try? JSONSerialization.jsonObject(with: Data(line)) as? Object,
-                      row["type"] as? String == "turn_context",
-                      let payload = row["payload"] as? Object else { return nil }
-                return payload["model"] as? String
-            }.first
-            if let model, !available.contains(model) { throw Failure.model(model) }
-            let prior = saved.first { row in
-                if let parent = row["forkedFromId"] as? String { return UUID(uuidString: parent) == chat.id }
-                guard let id = row["id"] as? String,
-                      let reply = try? request(team, "thread/read", ["threadId": id, "includeTurns": false], key: key),
-                      let thread = reply["thread"] as? Object,
-                      let parent = thread["forkedFromId"] as? String else { return false }
-                return UUID(uuidString: parent) == chat.id
-            }
-            let id: UUID
-            if let prior, let priorID = (prior["id"] as? String).flatMap(UUID.init(uuidString:)) {
-                id = priorID
-            } else {
-                id = try fork(chat, source: source, records: records, model: model, key: key)
-            }
-            return id
-        }
+    public struct ImportResult: Sendable {
+        public var imported: [UUID] = []
+        public var failed: [UUID: String] = [:]
     }
 
-    private func fork(_ chat: Chat, source: Data, records: [Data], model: String?, key: String) throws -> UUID {
-        let staging = team.appendingPathComponent("import-" + UUID().uuidString, isDirectory: true)
-        let sessions = staging.appendingPathComponent("sessions", isDirectory: true)
-        try files.createDirectory(at: sessions, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: staging) }
-        try files.copyItem(at: team.appendingPathComponent("config.toml"), to: staging.appendingPathComponent("config.toml"))
-        let parent = sessions.appendingPathComponent(chat.path.lastPathComponent)
-        try source.write(to: parent)
-        let result = try request(staging, "thread/fork", [
-            "threadId": chat.id.uuidString.lowercased(), "path": parent.path,
-            "modelProvider": "switchbox-team", "model": model as Any? ?? NSNull(), "excludeTurns": true
-        ], key: key)
-        guard let thread = result["thread"] as? Object, let rawID = thread["id"] as? String,
-              let id = UUID(uuidString: rawID), id != chat.id,
-              let path = thread["path"] as? String,
-              thread["modelProvider"] as? String == "switchbox-team" else { throw Failure.history }
-        let fork = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        let stagingRoot = staging.resolvingSymlinksInPath().path + "/"
-        guard fork.path.hasPrefix(stagingRoot + "sessions/") else { throw Failure.history }
-        let destination = team.appendingPathComponent(String(fork.path.dropFirst(stagingRoot.count)))
-        let lines = try Data(contentsOf: fork).split(separator: 10)
-        guard let first = lines.first, var metadata = try JSONSerialization.jsonObject(with: first) as? Object,
-              var payload = metadata["payload"] as? Object else { throw Failure.history }
-        try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let paginated = payload.removeValue(forKey: "history_base") != nil
-        if paginated {
-            guard let end = payload["forked_from_ordinal_exclusive"] as? Int,
-                  end > 0, end <= records.count else { throw Failure.history }
-            payload.removeValue(forKey: "history_mode")
-            metadata["payload"] = payload
-            var full = try JSONSerialization.data(withJSONObject: metadata)
-            full.append(10)
-            for line in Array(records[1..<end]) + lines.dropFirst().map({ Data($0) }) {
-                full.append(line)
-                full.append(10)
-            }
-            try full.write(to: destination, options: .atomic)
-        } else {
-            try files.moveItem(at: fork, to: destination)
+    public func importChats(_ chats: [Chat], available: Set<String>, key: String) throws -> ImportResult {
+        var result = ImportResult()
+        guard !chats.isEmpty else { return result }
+        let saved = try list(team, archived: false, key: key) + list(team, archived: true, key: key)
+        let personalRows = try list(personal, archived: false) + list(personal, archived: true)
+        let paths = Dictionary(personalRows.compactMap { row -> (UUID, URL)? in
+            guard let raw = row["id"] as? String, let id = UUID(uuidString: raw),
+                  let path = row["path"] as? String else { return nil }
+            return (id, URL(fileURLWithPath: path))
+        }, uniquingKeysWith: { first, _ in first })
+        var prepared: [(Chat, UUID, Bool)] = []
+        for chat in chats {
+            do {
+                let source = try rollout(chat.path)
+                let model = source.lines.reversed().lazy.compactMap { line -> String? in
+                    guard line.range(of: Data("\"turn_context\"".utf8)) != nil,
+                          let row = try? JSONSerialization.jsonObject(with: line) as? Object,
+                          row["type"] as? String == "turn_context",
+                          let payload = row["payload"] as? Object else { return nil }
+                    return payload["model"] as? String
+                }.first
+                if let model, !available.contains(model) { throw Failure.model(model) }
+                let prior = saved.first { row in
+                    if (row["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.id { return true }
+                    if let parent = row["forkedFromId"] as? String { return UUID(uuidString: parent) == chat.id }
+                    guard let path = row["path"] as? String,
+                          let metadata = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return false }
+                    defer { try? metadata.close() }
+                    guard let data = try? metadata.read(upToCount: 1024 * 1024), let first = data.split(separator: 10).first,
+                          let entry = try? JSONSerialization.jsonObject(with: first) as? Object,
+                          let payload = entry["payload"] as? Object,
+                          let parent = payload["forked_from_id"] as? String else { return false }
+                    return UUID(uuidString: parent) == chat.id
+                }
+                let id = (prior?["id"] as? String).flatMap(UUID.init(uuidString:)) ?? chat.id
+                let migrate: Bool
+                if let path = prior?["path"] as? String {
+                    migrate = try rollout(URL(fileURLWithPath: path)).payload["switchbox_migration_pending"] as? Bool == true
+                } else {
+                    migrate = try transfer(chat, source: source, paths: paths)
+                }
+                prepared.append((chat, id, migrate))
+            } catch { result.failed[chat.id] = error.localizedDescription }
         }
-        let args: Object = ["threadId": rawID, "excludeTurns": true]
-        _ = try run(team, ["-c", "features.plugins=false", "app-server"], key: key, requests: [
-            ("thread/resume", args), ("thread/name/set", ["threadId": rawID, "name": chat.title])
-        ])
-        if paginated { _ = try run(team, ["migrate-rollouts", "--apply", "--thread", rawID], key: key) }
-        return id
+        let requests: [(String, Object)] = prepared.map { item in
+            ("thread/name/set", ["threadId": item.1.uuidString.lowercased(),
+                                  "name": item.0.title.isEmpty ? "未命名聊天" : item.0.title])
+        }
+        guard !requests.isEmpty else { return result }
+        let replies = try run(team, ["-c", "features.plugins=false", "app-server"], key: key,
+                              requests: requests, allowRejected: true)
+        let indexed = zip(prepared, replies).compactMap { item, reply -> (Chat, UUID, Bool)? in
+            if reply["switchboxRejected"] as? Bool == true {
+                result.failed[item.0.id] = Failure.history.localizedDescription
+                return nil
+            }
+            return item
+        }
+        let pending = indexed.filter { $0.2 }
+        if !pending.isEmpty {
+            do { try migrate(pending.map { $0.1 }, key: key) }
+            catch {
+                for (chat, id, _) in pending {
+                    do { try migrate([id], key: key) }
+                    catch { result.failed[chat.id] = error.localizedDescription }
+                }
+            }
+        }
+        result.imported = indexed.filter { result.failed[$0.0.id] == nil }.map { $0.1 }
+        return result
+    }
+
+    private typealias Rollout = (metadata: Object, payload: Object, lines: [Data])
+
+    private func rollout(_ url: URL) throws -> Rollout {
+        let lines = try Data(contentsOf: url).split(separator: 10).map { Data($0) }
+        guard let first = lines.first, let metadata = try JSONSerialization.jsonObject(with: first) as? Object,
+              metadata["type"] as? String == "session_meta", let payload = metadata["payload"] as? Object else { throw Failure.history }
+        return (metadata, payload, Array(lines.dropFirst()))
+    }
+
+    private func inherited(_ source: Rollout, paths: [UUID: URL], seen: Set<UUID>, end: Int) throws -> [Data] {
+        guard let base = source.payload["history_base"] as? Object else { return Array(source.lines.prefix(end - 1)) }
+        guard let raw = base["thread_id"] as? String, let id = UUID(uuidString: raw),
+              let limit = base["end_ordinal_exclusive"] as? Int, limit > 0,
+              let path = paths[id], !seen.contains(id), seen.count < 64 else { throw Failure.history }
+        let parent = try inherited(rollout(path), paths: paths, seen: seen.union([id]), end: min(end, limit))
+        guard parent.count == min(end, limit) - 1 else { throw Failure.history }
+        return parent + source.lines.prefix(max(0, end - limit))
+    }
+
+    private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL]) throws -> Bool {
+        guard (source.payload["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
+        var (metadata, payload, _) = source
+        let paginated = payload["history_mode"] as? String == "paginated" || payload["history_base"] != nil
+        payload["model_provider"] = "switchbox-team"
+        payload["account_scoped"] = false
+        payload.removeValue(forKey: "history_base")
+        payload.removeValue(forKey: "history_mode")
+        if paginated { payload["switchbox_migration_pending"] = true }
+        metadata["payload"] = payload
+        var data = try JSONSerialization.data(withJSONObject: metadata)
+        data.append(10)
+        for var line in try inherited(source, paths: paths, seen: [chat.id], end: Int.max) {
+            if line.range(of: Data("\"thread_settings_applied\"".utf8)) != nil,
+               var entry = try? JSONSerialization.jsonObject(with: line) as? Object,
+               var event = entry["payload"] as? Object, event["type"] as? String == "thread_settings_applied",
+               var settings = event["thread_settings"] as? Object {
+                settings["model_provider_id"] = "switchbox-team"
+                event["thread_settings"] = settings
+                entry["payload"] = event
+                line = try JSONSerialization.data(withJSONObject: entry)
+            }
+            data.append(line)
+            data.append(10)
+        }
+        let directory = team.appendingPathComponent("sessions/import")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appendingPathComponent(chat.path.lastPathComponent), options: .atomic)
+        return paginated
+    }
+
+    private func migrate(_ ids: [UUID], key: String) throws {
+        _ = try run(team, ["migrate-rollouts", "--apply"] + ids.flatMap { ["--thread", $0.uuidString.lowercased()] }, key: key)
     }
 }
