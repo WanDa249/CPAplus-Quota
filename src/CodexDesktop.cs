@@ -168,14 +168,6 @@ internal sealed class CodexDesktop
 
     internal void Open(string threadId = null,bool isolated=false,bool resumeWindow=false)
     {
-        if(threadId!=null && !isolated) {
-            WithServer(TeamHome,call => {
-                var thread=(Dictionary<string,object>)call("thread/read",
-                    new {threadId,includeTurns=false})["thread"];
-                PublishImportedChat(call,threadId,Value(thread,"name")??Value(thread,"preview"));
-                return true;
-            });
-        }
         Process.Start(DesktopLaunch(threadId,isolated,resumeWindow)).Dispose();
         LastOpenedIsolated=isolated;
     }
@@ -281,7 +273,6 @@ internal sealed class CodexDesktop
     {
         internal readonly List<Chat> Failed=new List<Chat>();
         internal readonly HashSet<string> FailureReasons=new HashSet<string>();
-        internal readonly HashSet<string> UnavailableModels=new HashSet<string>(StringComparer.Ordinal);
         internal string First;
         internal int Created,Existing;
     }
@@ -296,10 +287,6 @@ internal sealed class CodexDesktop
     {
         CopyTeamProfile();
         var result=new ImportResult();
-        var catalog=json.Deserialize<CodexConnection.Manifest>(
-            File.ReadAllText(Path.Combine(home,Provider+".models.json")));
-        var available=new HashSet<string>(catalog.models.Where(model=>model!=null &&
-            (model.visibility==null||model.visibility=="list")).Select(model=>model.slug),StringComparer.Ordinal);
         var existing=WithServer(TeamHome,call => {
             var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             var selectedIds=new HashSet<string>(chats.Select(chat=>chat.Id),StringComparer.OrdinalIgnoreCase);
@@ -325,7 +312,7 @@ internal sealed class CodexDesktop
             }
             return found;
         });
-        var imported=new List<Tuple<Chat,string,string,bool,bool>>();
+        var imported=new List<Tuple<Chat,string,bool,bool>>();
         int done=0;
             foreach(var chat in chats) {
                 try {
@@ -336,12 +323,6 @@ internal sealed class CodexDesktop
                     if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
                         throw new FileNotFoundException("Codex history session was not found.");
                     rollout=rollouts.PlainPath(rollout);
-                    string originalModel=LastUsedModel(rollout);
-                    if(originalModel!=null && !available.Contains(originalModel)) {
-                        result.UnavailableModels.Add(originalModel);
-                        result.Failed.Add(chat);
-                        continue;
-                    }
                     string target;
                     bool reused=existing.TryGetValue(chat.Id,out target);
                     target=target??chat.Id;
@@ -349,7 +330,7 @@ internal sealed class CodexDesktop
                     bool migrate;
                     if(prior==null) migrate=TransferSession(chat.Id,rollout,rollouts);
                     else migrate=RestoreImportedHistory(prior,rollout);
-                    imported.Add(Tuple.Create(chat,target,originalModel,reused||prior!=null,migrate));
+                    imported.Add(Tuple.Create(chat,target,reused||prior!=null,migrate));
                 } catch(FileNotFoundException) {
                     result.Failed.Add(chat);
                     result.FailureReasons.Add("找不到原聊天文件或其关联历史。");
@@ -366,7 +347,7 @@ internal sealed class CodexDesktop
                     if(progress!=null)progress.Report(++done);
                 }
             }
-        var indexed=new List<Tuple<Chat,string,string,bool,bool>>();
+        var indexed=new List<Tuple<Chat,string,bool,bool>>();
         if(imported.Count>0)WithServer(TeamHome,call => {
             foreach(var item in imported) {
                 try {
@@ -379,7 +360,7 @@ internal sealed class CodexDesktop
             }
             return true;
         });
-        var migrations=indexed.Where(item=>item.Item5).Select(item=>item.Item2).ToArray();
+        var migrations=indexed.Where(item=>item.Item4).Select(item=>item.Item2).ToArray();
         var failedMigrations=new HashSet<string>();
         if(migrations.Length>0) {
             try { MigrateImportedHistory(migrations); }
@@ -390,24 +371,15 @@ internal sealed class CodexDesktop
                 }
             }
         }
-        if(indexed.Count>0)WithServer(TeamHome,call => {
-            foreach(var item in indexed) {
-                if(failedMigrations.Contains(item.Item2)) {
-                    result.Failed.Add(item.Item1);
-                    result.FailureReasons.Add("Codex 无法重建旧消息索引，请检查桌面版本。");
-                    continue;
-                }
-                try { call("thread/resume",new {threadId=item.Item2,model=item.Item3,modelProvider=Provider,excludeTurns=true}); }
-                catch(RequestRefused) {
-                    result.Failed.Add(item.Item1);
-                    result.FailureReasons.Add("Codex 无法续接已导入的聊天。");
-                    continue;
-                }
-                if(item.Item4)result.Existing++; else result.Created++;
-                if(result.First==null)result.First=item.Item2;
+        foreach(var item in indexed) {
+            if(failedMigrations.Contains(item.Item2)) {
+                result.Failed.Add(item.Item1);
+                result.FailureReasons.Add("Codex 无法重建旧消息索引，请检查桌面版本。");
+                continue;
             }
-            return true;
-        });
+            if(item.Item3)result.Existing++; else result.Created++;
+            if(result.First==null)result.First=item.Item2;
+        }
         return result;
     }
 
@@ -424,13 +396,6 @@ internal sealed class CodexDesktop
             }
             return RolloutMetadata(path).Item2.ContainsKey("switchbox_migration_pending");
         } finally { File.Delete(staged); }
-    }
-
-    private static void PublishImportedChat(Func<string,object,Dictionary<string,object>> call,string threadId,string name,string model=null)
-    {
-        // Desktop's recent chats use the state database, which does not discover copied rollouts by itself.
-        call("thread/resume",new {threadId,model,modelProvider=Provider,excludeTurns=true});
-        IndexChat(call,threadId,name);
     }
 
     private static void IndexChat(Func<string,object,Dictionary<string,object>> call,string threadId,string name)
@@ -581,6 +546,7 @@ internal sealed class CodexDesktop
             }
             payload.Remove("history_mode");
             payload["switchbox_migration_pending"]=true;
+            string originalModel=LastUsedModel(parent);
             long inherited=Convert.ToInt64(payload["forked_from_ordinal_exclusive"]);
             using(var writer=new StreamWriter(destination,false,new UTF8Encoding(false)))
             using(var source=new StreamReader(parent,Encoding.UTF8)) {
@@ -592,7 +558,25 @@ internal sealed class CodexDesktop
                     writer.WriteLine(entry);
                 }
                 string line;
-                while((line=reader.ReadLine())!=null)writer.WriteLine(line);
+                bool hasTeamTurn=false;
+                while((line=reader.ReadLine())!=null) {
+                    if(line.IndexOf("\"turn_context\"",StringComparison.Ordinal)>=0)hasTeamTurn=true;
+                    if(!hasTeamTurn && originalModel!=null && line.IndexOf("\"thread_settings_applied\"",StringComparison.Ordinal)>=0) {
+                        var entry=json.Deserialize<Dictionary<string,object>>(line);
+                        var evt=entry["payload"] as Dictionary<string,object>;
+                        if(evt!=null && Value(evt,"type")=="thread_settings_applied") {
+                            var settings=evt["thread_settings"] as Dictionary<string,object>;
+                            if(settings!=null) {
+                                settings["model"]=originalModel;
+                                var collaboration=settings.ContainsKey("collaboration_mode")?settings["collaboration_mode"] as Dictionary<string,object>:null;
+                                var config=collaboration!=null && collaboration.ContainsKey("settings")?collaboration["settings"] as Dictionary<string,object>:null;
+                                if(config!=null)config["model"]=originalModel;
+                                line=json.Serialize(entry);
+                            }
+                        }
+                    }
+                    writer.WriteLine(line);
+                }
             }
             return true;
         }

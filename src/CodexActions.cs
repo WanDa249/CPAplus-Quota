@@ -277,8 +277,6 @@ internal sealed class CodexActions
                 return;
             }
             string summary="已导入 "+(result.Created+result.Existing)+" / "+requested.Count+" 条。";
-            if(result.UnavailableModels.Count>0)
-                summary+=" 团队暂不支持原模型 "+String.Join("、",result.UnavailableModels)+"。";
             if(result.FailureReasons.Count>0)summary+=" "+String.Join(" ",result.FailureReasons);
             if(result.Failed.Count>0)summary+=" 未完成的聊天仍处于勾选状态。";
             if(firstImported!=null)B<Button>("Cancel").Content="完成";
