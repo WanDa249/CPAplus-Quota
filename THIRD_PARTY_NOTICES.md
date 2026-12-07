@@ -26,3 +26,7 @@ Source Han Sans CN / 思源黑体，Adobe 官方未修改的 Regular、Medium �
 程序使用 Windows 自带的 .NET Framework、WPF、Windows Forms、Win32 与 UI Automation；本包不再分发 Windows DLL、Segoe 系统字体、第三方 NuGet 或浏览器运行时。少量控件图标按系统字体名称调用 Windows 11 自带 Segoe Fluent Icons，未提取或捆绑该字体。
 
 应用额度卡片图标为项目自行绘制的几何图形，不含 Microsoft、OpenAI 标志或第三方图标。Windows、Codex 等名称仅用于说明兼容性，不表示官方关系。
+
+## Zstandard
+
+The Windows build embeds the upstream Zstandard 1.5.7 x64 command-line release to read compressed local Codex history. The upstream BSD license is included in `licenses/zstd-BSD.txt`.

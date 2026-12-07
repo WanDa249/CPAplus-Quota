@@ -289,6 +289,11 @@ internal sealed class CodexDesktop
     internal ImportResult Import(IList<Chat> chats,IProgress<int> progress)
     {
         EnsureLocalDirectory(TeamHome);
+        using(var rollouts=new RolloutReader(TeamHome))return ImportRollouts(chats,progress,rollouts);
+    }
+
+    private ImportResult ImportRollouts(IList<Chat> chats,IProgress<int> progress,RolloutReader rollouts)
+    {
         CopyTeamProfile();
         var result=new ImportResult();
         var catalog=json.Deserialize<CodexConnection.Manifest>(
@@ -308,7 +313,7 @@ internal sealed class CodexDesktop
                         if(String.IsNullOrEmpty(parent)) {
                             var path=Value(thread,"path");
                             if(!String.IsNullOrEmpty(path) && File.Exists(path)) {
-                                try { parent=Value(RolloutMetadata(path).Item2,"forked_from_id"); }
+                                try { parent=Value(RolloutMetadata(rollouts.PlainPath(path)).Item2,"forked_from_id"); }
                                 catch(RequestRefused) { }
                                 catch(IOException) { }
                             }
@@ -330,6 +335,7 @@ internal sealed class CodexDesktop
                         rollout=FindRolloutPath(home,chat.Id);
                     if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
                         throw new FileNotFoundException("Codex history session was not found.");
+                    rollout=rollouts.PlainPath(rollout);
                     string originalModel=LastUsedModel(rollout);
                     if(originalModel!=null && !available.Contains(originalModel)) {
                         result.UnavailableModels.Add(originalModel);
@@ -341,7 +347,7 @@ internal sealed class CodexDesktop
                     target=target??chat.Id;
                     var prior=FindRolloutPath(TeamHome,target);
                     bool migrate;
-                    if(prior==null) migrate=TransferSession(chat.Id,rollout);
+                    if(prior==null) migrate=TransferSession(chat.Id,rollout,rollouts);
                     else migrate=RestoreImportedHistory(prior,rollout);
                     imported.Add(Tuple.Create(chat,target,originalModel,reused||prior!=null,migrate));
                 } catch(FileNotFoundException) {
@@ -409,6 +415,7 @@ internal sealed class CodexDesktop
 
     private bool RestoreImportedHistory(string path,string source)
     {
+        if(path.EndsWith(".jsonl.zst",StringComparison.OrdinalIgnoreCase))return false;
         var staged=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             if(MaterializeImportedHistory(path,source,staged,copyLegacy:false)) {
@@ -442,7 +449,8 @@ internal sealed class CodexDesktop
         foreach(string name in new[]{"sessions","archived_sessions"}) {
             string root=Path.Combine(directory,name);
             if(!Directory.Exists(root))continue;
-            var file=Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl",SearchOption.AllDirectories).FirstOrDefault();
+            var file=Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl",SearchOption.AllDirectories).FirstOrDefault()
+                ?? Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl.zst",SearchOption.AllDirectories).FirstOrDefault();
             if(file!=null)return file;
         }
         return null;
@@ -484,7 +492,7 @@ internal sealed class CodexDesktop
         }
     }
 
-    private bool TransferSession(string id,string source)
+    private bool TransferSession(string id,string source,RolloutReader rollouts)
     {
         var metadata=RolloutMetadata(source);
         var payload=metadata.Item2;
@@ -505,14 +513,14 @@ internal sealed class CodexDesktop
         try {
             using(var writer=new StreamWriter(staged,false,new UTF8Encoding(false))) {
                 writer.WriteLine(json.Serialize(metadata.Item1));
-                WriteInheritedHistory(writer,source,original,new HashSet<string>(StringComparer.OrdinalIgnoreCase),Int64.MaxValue);
+                WriteInheritedHistory(writer,source,original,new HashSet<string>(StringComparer.OrdinalIgnoreCase),Int64.MaxValue,rollouts);
             }
             File.Move(staged,target);
         } finally { File.Delete(staged); }
         return migrate;
     }
 
-    private void WriteInheritedHistory(StreamWriter writer,string path,Dictionary<string,object> payload,HashSet<string> chain,long end)
+    private void WriteInheritedHistory(StreamWriter writer,string path,Dictionary<string,object> payload,HashSet<string> chain,long end,RolloutReader rollouts)
     {
         if(!chain.Add(path) || chain.Count>64)throw new RequestRefused("history ancestry");
         object value;
@@ -525,11 +533,12 @@ internal sealed class CodexDesktop
             if(!Guid.TryParseExact(id,"D",out parsed))throw new RequestRefused("history ancestry");
             var source=FindRolloutPath(home,id);
             if(source==null)throw new FileNotFoundException("Codex parent session was not found.");
+            source=rollouts.PlainPath(source);
             object ordinal;
             if(!parent.TryGetValue("end_ordinal_exclusive",out ordinal) ||
                !Int64.TryParse(Convert.ToString(ordinal,System.Globalization.CultureInfo.InvariantCulture),out inherited) || inherited<=0)
                 throw new RequestRefused("history ancestry");
-            WriteInheritedHistory(writer,source,RolloutMetadata(source).Item2,chain,Math.Min(end,inherited));
+            WriteInheritedHistory(writer,source,RolloutMetadata(source).Item2,chain,Math.Min(end,inherited),rollouts);
         }
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
         using(var reader=new StreamReader(stream,Encoding.UTF8)) {
