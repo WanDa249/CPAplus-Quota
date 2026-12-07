@@ -9,7 +9,6 @@ struct CodexView: View {
     @State private var selected = Set<UUID>()
     @State private var search = ""
     @State private var key = ""
-    @State private var consent = false
     @State private var busy = false
     @State private var loaded = false
     @State private var status = ""
@@ -52,10 +51,8 @@ struct CodexView: View {
                     }
                 }.toggleStyle(.checkbox)
             }.frame(height: 210)
-            if !selected.isEmpty {
-                Toggle("我同意续聊时将所选聊天的历史内容发送给团队服务。", isOn: $consent)
-                    .toggleStyle(.checkbox)
-            }
+            Text("续聊时，所选聊天的历史会随请求发送给团队服务。")
+                .font(.caption).foregroundStyle(.secondary)
             if !status.isEmpty { Text(status).foregroundStyle(.secondary).font(.callout) }
             HStack {
                 if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
@@ -77,11 +74,10 @@ struct CodexView: View {
                     Task { await open() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!selected.isEmpty && !consent))
+                .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20).frame(width: 490)
-        .onChange(of: selected) { _ in consent = false }
         .task { await scan() }
     }
 
@@ -112,7 +108,6 @@ struct CodexView: View {
     @MainActor private func open() async {
         if busy { return }
         let choices = chats.filter { selected.contains($0.id) }
-        guard choices.isEmpty || consent else { return }
         let key = self.key.trimmingCharacters(in: .whitespacesAndNewlines)
         busy = true
         status = choices.isEmpty ? "正在打开新窗口…" : "正在导入所选聊天…"

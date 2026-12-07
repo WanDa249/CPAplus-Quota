@@ -295,7 +295,7 @@ public struct CodexHistory {
     }
 
     private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL]) throws -> Bool {
-        guard (source.payload["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
+        guard ((source.payload["id"] ?? source.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
         var (metadata, payload, _) = source
         let paginated = payload["history_mode"] as? String == "paginated" || payload["history_base"] != nil
         payload["model_provider"] = "switchbox-team"

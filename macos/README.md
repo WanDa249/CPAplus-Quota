@@ -40,7 +40,7 @@
 下载入口为 [GitHub Releases](https://github.com/WanDa249/CPAplus-Quota/releases) 和 [Switchbox Mac 下载页](https://sub2.ecanda.top/mac)。也可从 [macOS Native Beta 工作流](https://github.com/WanDa249/CPAplus-Quota/actions/workflows/macos-beta.yml?query=branch%3Amacos%2Fnative-beta)获取测试产物。最低部署目标 macOS 13；macOS 13/14 实际运行仍待测试。
 
 1. 在仓库 Actions 中打开成功的 **macOS Native Beta** 运行，在 Artifacts 下载 `CPAplusQuota-macOS-UNSIGNED-universal-built-on-arm64`。内含 Universal ZIP，支持 Apple Silicon 和 Intel。需要登录 GitHub；测试产物保留30天，可手动重新运行工作流。
-2. 下载 `CPAplusQuota-0.1.6-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
+2. 下载 `CPAplusQuota-0.1.7-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
 3. 将 `CPAplusQuota.app` 移入“应用程序”，双击启动。系统可能因缺少 Developer ID 与公证阻止启动。仅在明确核实来源、遵守设备或单位政策的受控测试中，按 macOS“隐私与安全性”提供的单次打开流程处理。不要关闭 Gatekeeper、移除隔离属性或关闭系统安全功能。系统拒绝或提示损坏时先停止并反馈。
 4. 首次输入 HTTPS 服务根地址与自己的 CPA API Key。普通网页地址不能代替兼容 API 地址。选择主账号；其他账号通过选择器查看。Key 保存到本机 Keychain。
 
