@@ -91,6 +91,7 @@ internal sealed class QuotaPopup : Window
             if (ConfigureRequested!=null) ConfigureRequested(this,EventArgs.Empty);
         };
         B<Button>("TeamSetupButton").Click+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
+        B<Button>("OfficialCodexButton").Click+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
         B<Button>("BackButton").Click+=delegate {NavigateBack();};
         B<Button>("RefreshButton").Click+=delegate {if(RefreshRequested!=null)RefreshRequested(this,EventArgs.Empty);};
         B<Button>("ChangeKeyButton").Click+=delegate {if(ConfigureRequested!=null)ConfigureRequested(this,EventArgs.Empty);};

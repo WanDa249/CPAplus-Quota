@@ -123,6 +123,12 @@ internal sealed class CodexConnection
     public sealed class Model { public string slug {get;set;} public string visibility {get;set;} }
     public sealed class CatalogError { public string code {get;set;} }
 
+    internal static bool SupportsRemoteCatalog(string version)
+    {
+        Version parsed;
+        return Version.TryParse(version,out parsed) && parsed>=new Version(0,173,0);
+    }
+
     internal Task<string> RefreshAsync(string key, string version, CancellationToken cancellation)
     {
         return RefreshAsync(key,version,new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false},cancellation);
@@ -151,9 +157,11 @@ internal sealed class CodexConnection
         CheckOwnership();
         Directory.CreateDirectory(home);
         var serializer=new JavaScriptSerializer();
+        bool remoteCatalog=SupportsRemoteCatalog(version);
         string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model.slug)+
-            "\nmodel_catalog_json = "+serializer.Serialize(catalog)+
+            (remoteCatalog?"":"\nmodel_catalog_json = "+serializer.Serialize(catalog))+
             "\n\n[model_providers.sub2-team]\nname = \"Switchbox Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
+            (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
             "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\n";
         bool newProfile=!File.Exists(config);
         string previousCatalog=File.Exists(catalog)?File.ReadAllText(catalog):null;

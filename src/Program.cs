@@ -163,7 +163,7 @@ internal sealed class TrayContext : ApplicationContext
         var codexMenu=new ToolStripMenuItem("Switchbox Codex");
         codexMenu.DropDownItems.Add("管理 Codex…",null,delegate {form.ShowCodexProfiles();});
         codexMenu.DropDownItems.Add("打开默认 Codex",null,async delegate {await OpenDefaultCodex();});
-        codexMenu.DropDownItems.Add("打开个人 Codex",null,delegate {OpenPersonalCodex();});
+        codexMenu.DropDownItems.Add("用 ChatGPT 登录官方 Codex",null,delegate {OpenPersonalCodex();});
         codexMenu.DropDownItems.Add("打开 Switchbox Codex",null,async delegate {await ConnectCodex(0,CodexAction.ResumeWindow);});
         codexMenu.DropDownItems.Add(new ToolStripSeparator());
         codexMenu.DropDownItems.Add("启用网页连接",null,delegate { EnableBrowserConnection(); });
@@ -494,7 +494,7 @@ internal sealed class TrayContext : ApplicationContext
                 if(service!=sub2 || !useSub2)return null;
                 CredentialStore.Save(CodexConnection.Credential(origin),selectedKeyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Switchbox Codex binding");
                 if(action==CodexAction.Cli) { connection.Launch(exe,key); return null; }
-                desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1");
+                desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1",CodexConnection.SupportsRemoteCatalog(version));
                 return desktop;
             };
             if(action==CodexAction.Cli&&options!=null) {

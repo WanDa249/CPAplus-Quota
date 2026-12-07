@@ -20,6 +20,9 @@ internal sealed class CodexDesktop
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
     internal CodexDesktop(string home, string cli, string app, string key, string model, string baseUrl)
+        : this(home,cli,app,key,model,baseUrl,false) {}
+
+    internal CodexDesktop(string home, string cli, string app, string key, string model, string baseUrl,bool remoteCatalog)
     {
         this.home = Path.GetFullPath(home);
         this.cli = Path.GetFullPath(cli);
@@ -28,7 +31,9 @@ internal sealed class CodexDesktop
         if (!File.Exists(this.app)) throw new FileNotFoundException("Codex Desktop is not installed.");
         overrides = new[] {
             "model_provider=" + json.Serialize(Provider), "model=" + json.Serialize(model),
-            "model_catalog_json=" + json.Serialize(Path.Combine(this.home, Provider + ".models.json")),
+            remoteCatalog
+                ? "model_providers.sub2-team.model_catalog_url=" + json.Serialize(baseUrl+"/models")
+                : "model_catalog_json=" + json.Serialize(Path.Combine(this.home, Provider + ".models.json")),
             "model_providers.sub2-team.name=\"Switchbox Team\"",
             "model_providers.sub2-team.base_url=" + json.Serialize(baseUrl),
             "model_providers.sub2-team.env_key=\"SUB2_CODEX_API_KEY\"",
@@ -156,6 +161,7 @@ internal sealed class CodexDesktop
         var start=new ProcessStartInfo(app) {UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(app)};
         start.EnvironmentVariables["CODEX_HOME"]=personalHome;
         start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
+        start.EnvironmentVariables.Remove("SWITCHBOX_MODEL_KEY");
         if(start.EnvironmentVariables.ContainsKey(WrapperConfig)) {
             start.EnvironmentVariables.Remove("CODEX_CLI_PATH");
             start.EnvironmentVariables.Remove("CODEX_APP_RUNTIME_CLI_PATH");

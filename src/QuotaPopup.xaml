@@ -127,6 +127,7 @@
       <Border x:Name="MainCard" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="17,16,17,15">
         <StackPanel>
           <Button x:Name="TeamSetupButton" Content="打开团队 Codex" Visibility="Collapsed" MinHeight="36" FontWeight="SemiBold" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource Accent}" Margin="0,0,0,12"/>
+          <Button x:Name="OfficialCodexButton" Content="用 ChatGPT 登录官方 Codex" ToolTip="打开个人 Codex。已登录时直接进入。" MinHeight="34" Background="{DynamicResource RowSurface}" Margin="0,0,0,12"/>
           <DockPanel x:Name="AccountHeader">
             <Border x:Name="StateBadge" DockPanel.Dock="Right" CornerRadius="5" Padding="7,3" VerticalAlignment="Center"><TextBlock x:Name="AccountState" FontSize="12"/></Border>
             <TextBlock x:Name="AccountName" FontSize="17" FontWeight="Medium" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -224,11 +225,11 @@
       </Border>
       <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
         <DockPanel>
-          <Button x:Name="PersonalCodexButton" DockPanel.Dock="Right" Content="打开个人版" MinWidth="90" Height="34"
+          <Button x:Name="PersonalCodexButton" DockPanel.Dock="Right" Content="打开官方 Codex" MinWidth="90" Height="34"
                   Background="{DynamicResource RowSurface}" Margin="8,0,0,0" VerticalAlignment="Center"/>
           <StackPanel>
-            <TextBlock Text="个人 Codex" FontWeight="Medium"/>
-            <TextBlock Text="使用官方账户和原来的配置。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock Text="ChatGPT 官方登录" FontWeight="Medium"/>
+            <TextBlock Text="在 Codex 中登录 ChatGPT，继续使用个人聊天。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
           </StackPanel>
         </DockPanel>
       </Border>
