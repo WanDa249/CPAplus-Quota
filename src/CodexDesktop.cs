@@ -280,6 +280,7 @@ internal sealed class CodexDesktop
     internal sealed class ImportResult
     {
         internal readonly List<Chat> Failed=new List<Chat>();
+        internal readonly HashSet<string> FailureReasons=new HashSet<string>();
         internal readonly HashSet<string> UnavailableModels=new HashSet<string>(StringComparer.Ordinal);
         internal string First;
         internal int Created,Existing;
@@ -343,12 +344,18 @@ internal sealed class CodexDesktop
                     if(prior==null) migrate=TransferSession(chat.Id,rollout);
                     else migrate=RestoreImportedHistory(prior,rollout);
                     imported.Add(Tuple.Create(chat,target,originalModel,reused||prior!=null,migrate));
+                } catch(FileNotFoundException) {
+                    result.Failed.Add(chat);
+                    result.FailureReasons.Add("找不到原聊天文件或其关联历史。");
                 } catch(IOException) {
                     result.Failed.Add(chat);
+                    result.FailureReasons.Add("无法读写聊天文件，请检查目录权限或文件是否被占用。");
                 } catch(RequestRefused) {
                     result.Failed.Add(chat);
+                    result.FailureReasons.Add("原聊天格式或关联历史不完整。");
                 } catch(UnauthorizedAccessException) {
                     result.Failed.Add(chat);
+                    result.FailureReasons.Add("没有权限访问聊天文件。");
                 } finally {
                     if(progress!=null)progress.Report(++done);
                 }
@@ -357,9 +364,12 @@ internal sealed class CodexDesktop
         if(imported.Count>0)WithServer(TeamHome,call => {
             foreach(var item in imported) {
                 try {
-                    PublishImportedChat(call,item.Item2,item.Item1.OriginalName??item.Item1.Title,item.Item3);
+                    IndexChat(call,item.Item2,item.Item1.OriginalName??item.Item1.Title);
                     indexed.Add(item);
-                } catch(RequestRefused) { result.Failed.Add(item.Item1); }
+                } catch(RequestRefused) {
+                    result.Failed.Add(item.Item1);
+                    result.FailureReasons.Add("Codex 无法登记聊天索引。");
+                }
             }
             return true;
         });
@@ -374,11 +384,24 @@ internal sealed class CodexDesktop
                 }
             }
         }
-        foreach(var item in indexed) {
-            if(failedMigrations.Contains(item.Item2)) { result.Failed.Add(item.Item1); continue; }
-            if(item.Item4)result.Existing++; else result.Created++;
-            if(result.First==null)result.First=item.Item2;
-        }
+        if(indexed.Count>0)WithServer(TeamHome,call => {
+            foreach(var item in indexed) {
+                if(failedMigrations.Contains(item.Item2)) {
+                    result.Failed.Add(item.Item1);
+                    result.FailureReasons.Add("Codex 无法重建旧消息索引，请检查桌面版本。");
+                    continue;
+                }
+                try { call("thread/resume",new {threadId=item.Item2,model=item.Item3,modelProvider=Provider,excludeTurns=true}); }
+                catch(RequestRefused) {
+                    result.Failed.Add(item.Item1);
+                    result.FailureReasons.Add("Codex 无法续接已导入的聊天。");
+                    continue;
+                }
+                if(item.Item4)result.Existing++; else result.Created++;
+                if(result.First==null)result.First=item.Item2;
+            }
+            return true;
+        });
         return result;
     }
 
@@ -400,6 +423,11 @@ internal sealed class CodexDesktop
     {
         // Desktop's recent chats use the state database, which does not discover copied rollouts by itself.
         call("thread/resume",new {threadId,model,modelProvider=Provider,excludeTurns=true});
+        IndexChat(call,threadId,name);
+    }
+
+    private static void IndexChat(Func<string,object,Dictionary<string,object>> call,string threadId,string name)
+    {
         call("thread/name/set",new {threadId,name=String.IsNullOrWhiteSpace(name)?"未命名聊天":name});
     }
 
@@ -443,7 +471,8 @@ internal sealed class CodexDesktop
 
     private Tuple<Dictionary<string,object>,Dictionary<string,object>> RolloutMetadata(string path)
     {
-        using(var reader=new StreamReader(path,Encoding.UTF8)) {
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+        using(var reader=new StreamReader(stream,Encoding.UTF8)) {
             Dictionary<string,object> entry;
             try { entry=json.Deserialize<Dictionary<string,object>>(reader.ReadLine()??""); }
             catch(ArgumentException) { throw new RequestRefused("session metadata"); }
@@ -459,7 +488,7 @@ internal sealed class CodexDesktop
     {
         var metadata=RolloutMetadata(source);
         var payload=metadata.Item2;
-        if(!String.Equals(Value(payload,"id"),id,StringComparison.OrdinalIgnoreCase))
+        if(!String.Equals(Value(payload,"id")??Value(payload,"session_id"),id,StringComparison.OrdinalIgnoreCase))
             throw new RequestRefused("session identity");
         bool migrate=Value(payload,"history_mode")=="paginated" || payload.ContainsKey("history_base");
         payload["model_provider"]=Provider;
@@ -496,7 +525,10 @@ internal sealed class CodexDesktop
             if(!Guid.TryParseExact(id,"D",out parsed))throw new RequestRefused("history ancestry");
             var source=FindRolloutPath(home,id);
             if(source==null)throw new FileNotFoundException("Codex parent session was not found.");
-            inherited=Convert.ToInt64(parent["end_ordinal_exclusive"]);
+            object ordinal;
+            if(!parent.TryGetValue("end_ordinal_exclusive",out ordinal) ||
+               !Int64.TryParse(Convert.ToString(ordinal,System.Globalization.CultureInfo.InvariantCulture),out inherited) || inherited<=0)
+                throw new RequestRefused("history ancestry");
             WriteInheritedHistory(writer,source,RolloutMetadata(source).Item2,chain,Math.Min(end,inherited));
         }
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
@@ -509,8 +541,13 @@ internal sealed class CodexDesktop
                     break;
                 }
                 if(line.IndexOf("\"thread_settings_applied\"",StringComparison.Ordinal)>=0) {
-                    var entry=json.Deserialize<Dictionary<string,object>>(line);
-                    var evt=entry["payload"] as Dictionary<string,object>;
+                    Dictionary<string,object> entry=null;
+                    try { entry=json.Deserialize<Dictionary<string,object>>(line); }
+                    catch(ArgumentException) { }
+                    catch(InvalidOperationException) { }
+                    object raw;
+                    var evt=entry!=null && Value(entry,"type")=="event_msg" && entry.TryGetValue("payload",out raw)
+                        ? raw as Dictionary<string,object> : null;
                     if(evt!=null && Value(evt,"type")=="thread_settings_applied" && evt.ContainsKey("thread_settings")) {
                         var settings=evt["thread_settings"] as Dictionary<string,object>;
                         if(settings!=null) { settings["model_provider_id"]=Provider; line=json.Serialize(entry); }

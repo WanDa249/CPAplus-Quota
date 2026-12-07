@@ -119,9 +119,7 @@
         <Button x:Name="RetryHistory" Content="重新查找聊天" Visibility="Collapsed" HorizontalAlignment="Left" Height="32"/>
       </StackPanel>
     </Border>
-    <CheckBox x:Name="Consent" AutomationProperties.Name="同意将所选聊天的历史上下文发送给 Switchbox" IsEnabled="False" Margin="2,10,0,0">
-      <TextBlock Text="我同意续聊时将所选聊天的历史内容发送给 Switchbox。" MaxWidth="276" TextWrapping="Wrap"/>
-    </CheckBox>
+    <TextBlock Text="续聊时，所选聊天的历史会随请求发送给 Switchbox。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,8,0,0"/>
     <TextBlock x:Name="CopyStatus" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="2,8,0,0"/>
     <Button x:Name="Copy" Content="打开新窗口" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Accent}" MinHeight="36" Margin="0,10,0,0"/>
     <WrapPanel HorizontalAlignment="Right" Margin="0,4,0,0">

@@ -67,28 +67,26 @@ internal sealed class CodexActions
             if(showingSelection)return;
             foreach(CodexDesktop.Chat chat in args.RemovedItems)selected.Remove(chat);
             foreach(CodexDesktop.Chat chat in args.AddedItems)selected.Add(chat);
-            SyncConsent(reset:true);
+            SyncSelection();
         };
         B<Button>("SelectAll").Click+=delegate {
             if(source==null)return;
             selected.UnionWith(B<ListBox>("Chats").Items.Cast<CodexDesktop.Chat>());
             RestoreVisibleSelection();
-            SyncConsent(reset:true);
+            SyncSelection();
         };
         B<Button>("ClearSelection").Click+=delegate {
             selected.Clear();
             RestoreVisibleSelection();
-            SyncConsent(reset:true);
+            SyncSelection();
         };
-        B<CheckBox>("Consent").Checked+=delegate { SyncConsent(); };
-        B<CheckBox>("Consent").Unchecked+=delegate { SyncConsent(); };
         B<Button>("Cancel").Click+=delegate { Finish(firstImported!=null ? (bool?)true : null); };
         B<Button>("OpenImported").Click+=async delegate { if(firstImported!=null)await OpenImported(firstImported); };
         B<Button>("Copy").Click+=async delegate {
             if(selected.Count>0)await CopySelected();
             else if(await PrepareDesktop("CopyStatus"))OpenNew("CopyStatus");
         };
-        SyncConsent();
+        SyncSelection();
         if(historyFirst) View.Loaded+=async delegate { if(source==null)await ShowHistory(); };
     }
 
@@ -100,7 +98,6 @@ internal sealed class CodexActions
         if(!historyFirst && B<StackPanel>("History").Visibility==Visibility.Visible && firstImported==null) {
             B<StackPanel>("Choices").Visibility=Visibility.Visible;
             B<StackPanel>("History").Visibility=Visibility.Collapsed;
-            B<CheckBox>("Consent").IsChecked=false;
             B<Button>("ChooseOld").Focus();
         } else Finish(firstImported!=null ? (bool?)true : null);
     }
@@ -218,7 +215,7 @@ internal sealed class CodexActions
         }
         Notice("ListStatus",source.Count==0?"这台电脑还没有可续聊的 Codex 聊天。":
             matches.Count==0?"没有符合当前筛选条件的聊天。":null);
-        SyncConsent();
+        SyncSelection();
     }
 
     private void RestoreVisibleSelection()
@@ -232,14 +229,10 @@ internal sealed class CodexActions
         } finally { showingSelection=false; }
     }
 
-    private void SyncConsent(bool reset=false)
+    private void SyncSelection()
     {
-        var consent=B<CheckBox>("Consent");
-        if(reset)consent.IsChecked=false;
-        consent.IsEnabled=!busy && selected.Count>0;
-        consent.Visibility=selected.Count>0?Visibility.Visible:Visibility.Collapsed;
         var copy=B<Button>("Copy");
-        copy.IsEnabled=!busy && (selected.Count==0 || consent.IsChecked==true);
+        copy.IsEnabled=!busy;
         copy.Content=selected.Count>0 ? "导入并续聊（"+selected.Count+" 条）" : "打开新窗口";
         var list=B<ListBox>("Chats");
         int visibleSelected=list.SelectedItems.Count;
@@ -258,12 +251,12 @@ internal sealed class CodexActions
         B<Button>("NewChat").IsEnabled=B<Button>("ChooseOld").IsEnabled=B<Button>("Separate").IsEnabled=B<Button>("CancelChoice").IsEnabled=!value;
         B<Button>("RetryHistory").IsEnabled=!value;
         B<Button>("OpenImported").IsEnabled=!value;
-        SyncConsent();
+        SyncSelection();
     }
 
     private async Task CopySelected()
     {
-        if(busy || selected.Count==0 || B<CheckBox>("Consent").IsChecked!=true)return;
+        if(busy || selected.Count==0)return;
         var requested=source.Where(chat=>selected.Contains(chat)).ToList();
         if(!await PrepareDesktop("CopyStatus"))return;
         Notice("CopyStatus","正在导入所选聊天…");
@@ -278,7 +271,7 @@ internal sealed class CodexActions
             selected.UnionWith(result.Failed);
             RestoreVisibleSelection();
             SetBusy(false);
-            SyncConsent(reset:true);
+            SyncSelection();
             if(result.First!=null && result.Failed.Count==0) {
                 await OpenImported(result.First);
                 return;
@@ -286,6 +279,7 @@ internal sealed class CodexActions
             string summary="已导入 "+(result.Created+result.Existing)+" / "+requested.Count+" 条。";
             if(result.UnavailableModels.Count>0)
                 summary+=" 团队暂不支持原模型 "+String.Join("、",result.UnavailableModels)+"。";
+            if(result.FailureReasons.Count>0)summary+=" "+String.Join(" ",result.FailureReasons);
             if(result.Failed.Count>0)summary+=" 未完成的聊天仍处于勾选状态。";
             if(firstImported!=null)B<Button>("Cancel").Content="完成";
             Notice("CopyStatus",summary);
@@ -293,7 +287,7 @@ internal sealed class CodexActions
         } catch(SystemException) {
             Notice("CopyStatus","导入未完成，可以重试。已导入的聊天会继续沿用。");
             SetBusy(false);
-            SyncConsent(reset:true);
+            SyncSelection();
         }
     }
 
