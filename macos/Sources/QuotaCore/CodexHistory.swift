@@ -319,7 +319,12 @@ public struct CodexHistory {
             data.append(line)
             data.append(10)
         }
-        let directory = team.appendingPathComponent("sessions/import")
+        let clock = DateFormatter()
+        clock.calendar = Calendar(identifier: .gregorian)
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.timeZone = TimeZone(secondsFromGMT: 0)
+        clock.dateFormat = "yyyy/MM/dd"
+        let directory = team.appendingPathComponent("sessions/" + clock.string(from: Date()))
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent(chat.path.lastPathComponent), options: .atomic)
         return paginated
