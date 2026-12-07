@@ -13,6 +13,8 @@ internal sealed class CodexDesktop
     private const string Provider = "sub2-team";
     private const string WrapperCli = "SUB2_DESKTOP_REAL_CLI";
     private const string WrapperConfig = "SUB2_DESKTOP_CONFIG_OVERRIDES";
+    private const int RolloutIdStart = 28; // "rollout-" and the 19-character timestamp, then a hyphen.
+    private const int RolloutIdLength = 36;
     private readonly string home, cli, app, key;
     private readonly string[] overrides;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -409,16 +411,38 @@ internal sealed class CodexDesktop
             if(File.Exists(file))File.Copy(file,Path.Combine(TeamHome,Path.GetFileName(file)),true);
     }
 
-    private static string FindRolloutPath(string directory,string id)
+    private static string FindRolloutPath(string directory,string id,bool historyReference=false)
     {
         foreach(string name in new[]{"sessions","archived_sessions"}) {
             string root=Path.Combine(directory,name);
             if(!Directory.Exists(root))continue;
-            var file=Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl",SearchOption.AllDirectories).FirstOrDefault()
-                ?? Directory.EnumerateFiles(root,"rollout-*-"+id+".jsonl.zst",SearchOption.AllDirectories).FirstOrDefault();
-            if(file!=null)return file;
+            // Reverted histories use rollout-<timestamp>-<thread id>_<rollout id>.jsonl.
+            var match=Directory.EnumerateFiles(root,"rollout-*"+id+"*.jsonl*",SearchOption.AllDirectories)
+                .Select(path=>new { Path=path, Name=RolloutName(path) })
+                .Where(file=>file.Name!=null && String.Equals(
+                    file.Name.Substring(historyReference?file.Name.Length-RolloutIdLength:RolloutIdStart,RolloutIdLength),
+                    id,StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(file=>file.Name,StringComparer.OrdinalIgnoreCase)
+                .ThenBy(file=>file.Path.EndsWith(".zst",StringComparison.OrdinalIgnoreCase))
+                .Select(file=>file.Path).FirstOrDefault();
+            if(match!=null)return match;
         }
         return null;
+    }
+
+    private static string RolloutName(string path)
+    {
+        string name=Path.GetFileName(path);
+        if(name.EndsWith(".jsonl.zst",StringComparison.OrdinalIgnoreCase))name=name.Substring(0,name.Length-4);
+        if(!name.EndsWith(".jsonl",StringComparison.OrdinalIgnoreCase))return null;
+        name=name.Substring(0,name.Length-6);
+        int singleIdEnd=RolloutIdStart+RolloutIdLength;
+        if(name.Length!=singleIdEnd && name.Length!=singleIdEnd+1+RolloutIdLength)return null;
+        Guid parsed;
+        if(name[RolloutIdStart-1]!='-' || !Guid.TryParseExact(name.Substring(RolloutIdStart,RolloutIdLength),"D",out parsed))return null;
+        if(name.Length>singleIdEnd && (name[singleIdEnd]!='_' ||
+           !Guid.TryParseExact(name.Substring(singleIdEnd+1),"D",out parsed)))return null;
+        return name;
     }
 
     private string LastUsedModel(string rollout)
@@ -473,7 +497,8 @@ internal sealed class CodexDesktop
         var stamp=DateTime.UtcNow;
         var folder=Path.Combine(TeamHome,"sessions",stamp.ToString("yyyy"),stamp.ToString("MM"),stamp.ToString("dd"));
         Directory.CreateDirectory(folder);
-        var target=Path.Combine(folder,Path.GetFileName(source));
+        var rolloutName=RolloutName(source);
+        var target=Path.Combine(folder,rolloutName==null?Path.GetFileName(source):rolloutName.Substring(0,RolloutIdStart)+id+".jsonl");
         var staged=target+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             using(var writer=new StreamWriter(staged,false,new UTF8Encoding(false))) {
@@ -496,7 +521,7 @@ internal sealed class CodexDesktop
             var id=Value(parent,"thread_id");
             Guid parsed;
             if(!Guid.TryParseExact(id,"D",out parsed))throw new RequestRefused("history ancestry");
-            var source=FindRolloutPath(home,id);
+            var source=FindRolloutPath(home,id,historyReference:true);
             if(source==null)throw new FileNotFoundException("Codex parent session was not found.");
             source=rollouts.PlainPath(source);
             object ordinal;

@@ -8,6 +8,7 @@ internal sealed class RolloutReader : IDisposable
     private readonly string directory;
     private readonly Dictionary<string,string> extracted=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
     private string decoder;
+    private int nextFolder;
 
     internal RolloutReader(string home)
     {
@@ -27,7 +28,7 @@ internal sealed class RolloutReader : IDisposable
                 input.CopyTo(file);
             decoder=tool;
         }
-        var folder=Path.Combine(directory,Guid.NewGuid().ToString("N"));
+        var folder=Path.Combine(directory,(nextFolder++).ToString(System.Globalization.CultureInfo.InvariantCulture));
         Directory.CreateDirectory(folder);
         var name=Path.GetFileName(path);
         output=Path.Combine(folder,name.Substring(0,name.Length-4));
