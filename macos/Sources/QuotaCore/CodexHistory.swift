@@ -178,15 +178,18 @@ public struct CodexHistory {
         try files.createDirectory(at: home, withIntermediateDirectories: true)
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
         let catalogPath = String(decoding: try JSONEncoder().encode(catalogURL.path), as: UTF8.self)
+        let version = versionText[range].split(separator: ".").compactMap { Int($0) }
+        let remoteCatalog = !version.lexicographicallyPrecedes([0, 173, 0])
         let config = """
         model_provider = "switchbox-team"
         model = "\(defaultModel)"
-        model_catalog_json = \(catalogPath)
+        \(remoteCatalog ? "" : "model_catalog_json = \(catalogPath)")
         cli_auth_credentials_store = "ephemeral"
 
         [model_providers.switchbox-team]
         name = "Switchbox Team"
         base_url = "\(origin)/v1"
+        \(remoteCatalog ? "model_catalog_url = \"\(origin)/v1/models\"" : "")
         env_key = "SWITCHBOX_MODEL_KEY"
         wire_api = "responses"
         supports_websockets = false

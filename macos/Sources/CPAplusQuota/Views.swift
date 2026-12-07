@@ -11,6 +11,7 @@ struct QuotaDetail: View {
     @ObservedObject var store: QuotaStore
     let openSettings: () -> Void
     var openCodex: () -> Void = {}
+    var openOfficialCodex: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -74,6 +75,8 @@ struct QuotaDetail: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            Button("用 ChatGPT 登录官方 Codex", action: openOfficialCodex)
+                .help("打开个人 Codex。已登录时直接进入。")
             HStack {
                 if store.memberMode {
                     Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
@@ -122,7 +125,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("CPAplus 额度助手").font(.title2.bold())
-            Text("macOS 0.1.8-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+            Text("macOS 0.1.9-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Form {
                     Picker("服务类型", selection: $member) {

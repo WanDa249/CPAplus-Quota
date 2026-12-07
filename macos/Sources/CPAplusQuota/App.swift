@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = false
         popover.contentViewController = NSHostingController(rootView: QuotaDetail(
             store: store, openSettings: { [weak self] in self?.showSettings() },
-            openCodex: { [weak self] in self?.showCodex() }))
+            openCodex: { [weak self] in self?.showCodex() },
+            openOfficialCodex: { [weak self] in self?.openOfficialCodex() }))
         changes = store.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateItem() }
         }
@@ -112,6 +113,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings?.makeKeyAndOrderFront(nil)
         store.read(force: true)
     }
+    private func openOfficialCodex() {
+        popover.performClose(nil)
+        Task {
+            do {
+                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
+                      CodexIdentity.verifiedBundle(at: app) else { throw CodexHistory.Failure.history }
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.createsNewApplicationInstance = true
+                let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
+                                       "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH"]
+                configuration.environment = ProcessInfo.processInfo.environment.filter {
+                    !teamEnvironment.contains($0.key)
+                }
+                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "无法打开官方 Codex"
+                alert.informativeText = "请确认已安装官方桌面应用，然后重试。"
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            }
+        }
+    }
+
     private func showCodex() {
         popover.performClose(nil)
         if let codex, codex.isVisible {
