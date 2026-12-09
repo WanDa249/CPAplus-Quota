@@ -23,11 +23,16 @@ struct CodexView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("打开团队 Codex").font(.title2.bold())
+            HStack(spacing: 8) {
+                SwitchboxBrandMark(size: 24)
+                Text("打开团队 Codex").font(.title3.bold())
+            }
             Text("勾选要接着聊的记录。留空将打开独立的新窗口。").foregroundStyle(.secondary)
             SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder)
             if let address = URL(string: origin + "/keys") {
-                Link("在团队网页查看 API 密钥", destination: address).font(.caption)
+                Link("在团队网页查看 API 密钥", destination: address)
+                    .font(.caption)
+                    .foregroundStyle(AtelierTheme.accent)
             }
             TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder)
             HStack {
@@ -53,7 +58,10 @@ struct CodexView: View {
             }.frame(height: 210)
             Text("续聊时，所选聊天的历史会随请求发送给团队服务。")
                 .font(.caption).foregroundStyle(.secondary)
-            if !status.isEmpty { Text(status).foregroundStyle(.secondary).font(.callout) }
+            if !status.isEmpty {
+                let isErr = status.contains("失败") || status.contains("无法") || status.contains("未完成")
+                AtelierBanner(text: status, tone: isErr ? .danger : .info)
+            }
             HStack {
                 if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
                 Spacer()
@@ -74,10 +82,14 @@ struct CodexView: View {
                     Task { await open() }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(AtelierTheme.accentControl)
                 .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(20).frame(width: 490)
+        .padding(20)
+        .frame(width: 490)
+        .background(AtelierTheme.canvas)
+        .tint(AtelierTheme.accentControl)
         .task { await scan() }
     }
 

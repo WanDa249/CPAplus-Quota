@@ -28,9 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var identities: [pid_t: (Date?, Bool)] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.applicationIconImage = NSImage(named: "AppIcon") ?? AtelierIcons.appIconImage(size: 256)
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-previews"),
+           idx + 1 < CommandLine.arguments.count {
+            let outputDir = URL(fileURLWithPath: CommandLine.arguments[idx + 1], isDirectory: true)
+            PreviewRenderer.renderAll(to: outputDir)
+            NSApp.terminate(nil)
+            return
+        }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
+        item.button?.image = AtelierIcons.menuBarImage()
+        item.button?.imagePosition = .imageLeading
         item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         popover.behavior = .transient
         popover.animates = false
@@ -83,9 +93,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateItem() {
         guard item != nil else { return }
         item.isVisible = store.shouldShow
-        item.button?.title = store.title
-        item.button?.toolTip = "CPAplus · " + (store.account.map(store.label) ?? "设置")
-        item.button?.setAccessibilityLabel("CPAplus 额度，" + store.title)
+        item.button?.image = AtelierIcons.menuBarImage()
+        item.button?.imagePosition = .imageLeading
+        item.button?.title = " " + store.title
+        let brand = store.memberMode ? "Switchbox" : "CPAplus"
+        item.button?.toolTip = brand + " · " + (store.memberMode ? store.title : (store.account.map(store.label) ?? "设置"))
+        item.button?.setAccessibilityLabel("\(brand) 额度，" + store.title)
         if !store.shouldShow { popover.performClose(nil) }
     }
     @objc private func togglePopover() {
@@ -103,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "CPAplus 额度助手设置"
+            window.title = "Switchbox 额度助手设置"
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: SettingsView(store: store, closeSettings: { [weak window] in window?.performClose(nil) }))
             window.center()

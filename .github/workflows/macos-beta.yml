@@ -65,6 +65,11 @@ jobs:
           kill -0 "$app_pid"
           wait "$app_pid"
           echo 'Native launch and clean exit passed; desktop UX requires a physical Mac.' | tee -a macos/evidence/launch.log
+      - name: Render Light and Dark Atelier Spruce UI previews
+        run: |
+          mkdir -p macos/evidence/previews
+          macos/dist/CPAplusQuota.app/Contents/MacOS/CPAplusQuota --render-previews macos/evidence/previews
+          ls -la macos/evidence/previews
       - name: Record artifact metadata
         run: |
           cp macos/README.md macos/dist/INSTALL-AND-FEEDBACK.md

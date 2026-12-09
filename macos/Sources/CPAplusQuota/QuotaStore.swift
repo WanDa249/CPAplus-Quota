@@ -92,6 +92,25 @@ final class QuotaStore: ObservableObject {
         self.origin = origin
         loadPreferences()
     }
+    // Pure in-memory synthetic initializer for offscreen UI previews and theme tests.
+    init(previewMemberBalance: MemberBalance?, origin: String, message: String = "", connectionFailed: Bool = false) {
+        self.defaults = UserDefaults(suiteName: "CPAplusQuota.preview." + UUID().uuidString) ?? .standard
+        self.origin = origin
+        self.memberMode = true
+        self.memberBalance = previewMemberBalance
+        self.memberLoaded = true
+        self.message = message
+        self.connectionFailed = connectionFailed
+    }
+    init(previewResult: QuotaResult, origin: String, message: String = "", connectionFailed: Bool = false) {
+        self.defaults = UserDefaults(suiteName: "CPAplusQuota.preview." + UUID().uuidString) ?? .standard
+        self.origin = origin
+        self.memberMode = false
+        self.result = previewResult
+        self.selected = previewResult.accounts.first?.alias ?? ""
+        self.message = message
+        self.connectionFailed = connectionFailed
+    }
     func loadPreferences() {
         selected = defaults.string(forKey: "primary:" + origin) ?? ""
         notes = defaults.dictionary(forKey: "notes:" + origin) as? [String: String] ?? [:]

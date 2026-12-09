@@ -9,6 +9,14 @@ public struct MemberBalance: Decodable {
 
     enum CodingKeys: String, CodingKey { case limit, available, reserved, frozen; case endsAt = "ends_at" }
 
+    public init(limit: Int64, available: Int64, reserved: Int64, frozen: Int64, endsAt: String) {
+        self.limit = limit
+        self.available = available
+        self.reserved = reserved
+        self.frozen = frozen
+        self.endsAt = endsAt
+    }
+
     public var remainingPercent: Int? {
         guard limit > 0 else { return nil }
         return Int((Double(max(0, min(available, limit))) * 100 / Double(limit)).rounded(.down))
