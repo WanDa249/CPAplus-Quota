@@ -126,8 +126,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings?.makeKeyAndOrderFront(nil)
         store.read(force: true)
     }
+    private func confirmLaunch(title: String, detail: String) -> Bool {
+        if UserDefaults.standard.object(forKey: "confirmCodexLaunch") as? Bool == false { return true }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "继续")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "以后不再询问"
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        if alert.suppressionButton?.state == .on {
+            UserDefaults.standard.set(false, forKey: "confirmCodexLaunch")
+        }
+        return true
+    }
     private func openOfficialCodex() {
         popover.performClose(nil)
+        guard confirmLaunch(title: "打开官方 Codex？", detail: "将使用个人 Codex 环境。") else { return }
         Task {
             do {
                 guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
@@ -157,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        guard confirmLaunch(title: "打开团队 Codex？", detail: "下一步可选择新窗口或勾选要带入团队服务的聊天。") else { return }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 445),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "打开团队 Codex"

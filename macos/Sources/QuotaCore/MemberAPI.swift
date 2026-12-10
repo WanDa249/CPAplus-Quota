@@ -6,6 +6,19 @@ public struct MemberBalance: Decodable {
     public let reserved: Int64
     public let frozen: Int64
     public let endsAt: String
+    public fileprivate(set) var lastUpstreamAccount: UpstreamAccount?
+
+    public struct UpstreamAccount: Decodable {
+        let hasUsage: Bool
+        let publicAlias: String?
+        enum CodingKeys: String, CodingKey { case hasUsage = "has_usage", publicAlias = "public_alias" }
+
+        public var label: String {
+            guard hasUsage else { return "暂无使用记录" }
+            let alias = publicAlias?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return alias.isEmpty ? "团队账号" : alias
+        }
+    }
 
     enum CodingKeys: String, CodingKey { case limit, available, reserved, frozen; case endsAt = "ends_at" }
 
@@ -40,7 +53,11 @@ public final class MemberAPI {
             case requires2fa = "requires_2fa", tempToken = "temp_token"
         }
     }
-    private struct Budget: Decodable { let balance: MemberBalance }
+    private struct Budget: Decodable {
+        let balance: MemberBalance
+        let lastUpstreamAccount: MemberBalance.UpstreamAccount?
+        enum CodingKeys: String, CodingKey { case balance, lastUpstreamAccount = "last_upstream_account" }
+    }
 
     public let origin: String
     private let session: URLSession
@@ -106,7 +123,9 @@ public final class MemberAPI {
         for path in ["/team-budget/balance", "/team-budget"] {
             do {
                 let budget: Budget = try await send(path, authorization: bearer)
-                return budget.balance
+                var balance = budget.balance
+                balance.lastUpstreamAccount = budget.lastUpstreamAccount
+                return balance
             } catch APIError.http(404, _) { continue }
         }
         return nil

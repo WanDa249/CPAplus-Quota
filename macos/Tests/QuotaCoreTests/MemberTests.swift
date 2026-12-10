@@ -11,6 +11,7 @@ final class MemberTests: XCTestCase {
         let host = "https://team.example.invalid"
         let api = try MemberAPI(origin: host, session: session)
         var requests = [String]()
+        var aliasField = ""
         HeldProtocol.handler = { pending in
             let request = pending.request
             XCTAssertEqual(request.url?.host, "team.example.invalid")
@@ -24,7 +25,7 @@ final class MemberTests: XCTestCase {
                 payload = #"{"access_token":"access-token","refresh_token":"refresh-token","expires_in":3600}"#
             case "/api/v1/team-budget/balance":
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-token")
-                payload = #"{"balance":{"limit":1000,"available":709,"reserved":4,"frozen":9,"ends_at":"2026-12-07T00:00:00Z"}}"#
+                payload = "{" + aliasField + #""balance":{"limit":1000,"available":709,"reserved":4,"frozen":9,"ends_at":"2026-12-07T00:00:00Z"}}"#
             default:
                 XCTFail("Unexpected path")
                 pending.finish(404, data: Data())
@@ -44,6 +45,17 @@ final class MemberTests: XCTestCase {
         XCTAssertEqual(balance?.remainingPercent, 70)
         XCTAssertEqual(balance?.frozen, 9)
         XCTAssertEqual(requests, ["/api/v1/auth/login", "/api/v1/auth/login/2fa", "/api/v1/auth/refresh", "/api/v1/team-budget/balance"])
+        XCTAssertNil(balance?.lastUpstreamAccount)
+        for (field, expected) in [
+            (#""last_upstream_account":{"has_usage":false},"#, "暂无使用记录" as String?),
+            (#""last_upstream_account":{"has_usage":true},"#, "团队账号"),
+            (#""last_upstream_account":{"has_usage":true,"public_alias":"松墨"},"#, "松墨"),
+            ("", nil)
+        ] {
+            aliasField = field
+            let refreshed = try await reopened.read(load: { refresh }, save: { saved = $0 })
+            XCTAssertEqual(refreshed?.lastUpstreamAccount?.label, expected)
+        }
     }
 
     func testUnallocatedAndOverdrawnBalance() throws {

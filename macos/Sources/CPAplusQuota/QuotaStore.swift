@@ -57,7 +57,7 @@ final class QuotaStore: ObservableObject {
     var expired: Bool { account?.expired(at: serverNow, staleAfter: result?.staleAfterSeconds) ?? false }
     var title: String {
         if memberMode {
-            let label = memberBalance?.remainingPercent.map { "Sub2 · \($0)%" } ?? "Sub2 · —"
+            let label = memberBalance?.remainingPercent.map { "Switchbox · \($0)%" } ?? "Switchbox · —"
             return connectionFailed ? label + " !" : label
         }
         let title = account?.menuTitle(expired: expired) ?? (configured ? "CPA · —" : "CPA · 设置")
@@ -262,7 +262,7 @@ final class QuotaStore: ObservableObject {
                         self.memberAPI = nil
                         message = "成员登录已失效，请在设置中重新登录。"
                     } else {
-                        message = "暂时无法读取 Sub2 个人额度。"
+                        message = "暂时无法读取 Switchbox 成员额度。"
                     }
                     connectionFailed = true
                     gate.failure(error, now: Date())

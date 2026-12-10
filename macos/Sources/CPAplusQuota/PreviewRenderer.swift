@@ -118,13 +118,13 @@ enum PreviewRenderer {
                     NSRect(x: 0, y: 0, width: rect.width, height: 48),
                     NSColor(srgbRed: 244.0 / 255.0, green: 244.0 / 255.0, blue: 241.0 / 255.0, alpha: 1),
                     NSColor(srgbRed: 20.0 / 255.0, green: 23.0 / 255.0, blue: 21.0 / 255.0, alpha: 1),
-                    "Sub2 · 65%   (Light Menu Bar)"
+                    "Switchbox · 65%   (Light Menu Bar)"
                 ),
                 (
                     NSRect(x: 0, y: 48, width: rect.width, height: 48),
                     NSColor(srgbRed: 24.0 / 255.0, green: 27.0 / 255.0, blue: 25.0 / 255.0, alpha: 1),
                     NSColor(srgbRed: 241.0 / 255.0, green: 243.0 / 255.0, blue: 241.0 / 255.0, alpha: 1),
-                    "Sub2 · 65%   (Dark Menu Bar)"
+                    "Switchbox · 65%   (Dark Menu Bar)"
                 )
             ]
             for (rowRect, bg, fg, label) in rows {

@@ -12,6 +12,8 @@ struct CodexView: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var status = ""
+    @State private var failedStep: String?
+    @State private var copied = false
     @State private var imported: UUID?
 
     private var visible: [CodexHistory.Chat] {
@@ -59,23 +61,36 @@ struct CodexView: View {
             Text("续聊时，所选聊天的历史会随请求发送给团队服务。")
                 .font(.caption).foregroundStyle(.secondary)
             if !status.isEmpty {
-                let isErr = status.contains("失败") || status.contains("无法") || status.contains("未完成")
+                let isErr = failedStep != nil
                 AtelierBanner(text: status, tone: isErr ? .danger : .info)
+            }
+            if let failedStep {
+                Button(copied ? "已复制排查信息" : "复制排查信息") {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+                    let report = "Switchbox macOS " + version + "\n操作环节：" + failedStep
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(report, forType: .string)
+                }
             }
             HStack {
                 if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
                 Spacer()
                 if let imported {
                     Button("打开已导入聊天") {
-                        Task {
+                        Task { @MainActor in
+                            guard !busy else { return }
+                            busy = true
+                            failedStep = nil
+                            copied = false
+                            defer { busy = false }
                             do {
                                 let (app, history) = try desktop()
                                 try await launch(app, history: history, home: history.team, key: key.trimmingCharacters(in: .whitespacesAndNewlines), target: imported)
                                 key = ""
                                 close()
-                            } catch { status = error.localizedDescription }
+                            } catch { failedStep = "打开已导入聊天"; status = error.localizedDescription }
                         }
-                    }.disabled(busy)
+                    }.disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Button("关闭", action: close).disabled(busy)
                 Button(selected.isEmpty ? "打开新窗口" : "导入并续聊（\(selected.count) 条）") {
@@ -107,6 +122,8 @@ struct CodexView: View {
     @MainActor private func scan() async {
         if busy { return }
         busy = true
+        failedStep = nil
+        copied = false
         status = "正在读取本机聊天…"
         defer { busy = false }
         do {
@@ -114,7 +131,7 @@ struct CodexView: View {
             chats = try await Task.detached { try history.chats() }.value
             loaded = true
             status = chats.isEmpty ? "这台 Mac 暂无可导入的本机聊天。" : ""
-        } catch { status = error.localizedDescription }
+        } catch { failedStep = "读取本机聊天"; status = error.localizedDescription }
     }
 
     @MainActor private func open() async {
@@ -122,24 +139,35 @@ struct CodexView: View {
         let choices = chats.filter { selected.contains($0.id) }
         let key = self.key.trimmingCharacters(in: .whitespacesAndNewlines)
         busy = true
-        status = choices.isEmpty ? "正在打开新窗口…" : "正在导入所选聊天…"
+        failedStep = nil
+        copied = false
+        var step = "定位 Codex Desktop"
+        status = step
         defer { busy = false }
         do {
             let (app, history) = try desktop()
             let home = choices.isEmpty ? history.clean : history.team
+            step = "准备团队配置"
+            status = step
             try await history.configure(home: home, origin: origin, key: key)
+            step = choices.isEmpty ? "准备新窗口" : "导入所选聊天"
+            status = step
             let result = try await Task.detached { try history.importChats(choices, key: key) }.value
             if !result.failed.isEmpty {
+                failedStep = step
                 selected = Set(result.failed.keys)
                 status = "已导入 \(result.imported.count) 条，\(result.failed.count) 条未完成。" +
                     (result.failed.values.sorted().first.map { " " + $0 } ?? "")
                 if let first = result.imported.first { imported = first }
                 return
             }
+            if let first = result.imported.first { imported = first }
+            step = "启动 Codex Desktop"
+            status = step
             try await launch(app, history: history, home: home, key: key, target: result.imported.first)
             self.key = ""
             close()
-        } catch { status = error.localizedDescription }
+        } catch { failedStep = step; status = error.localizedDescription }
     }
 
     @MainActor private func launch(_ app: URL, history: CodexHistory, home: URL, key: String, target: UUID?) async throws {

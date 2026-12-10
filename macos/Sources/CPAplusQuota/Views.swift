@@ -84,6 +84,12 @@ struct QuotaDetail: View {
                                     }
                                 }
                             }
+                            if !store.connectionFailed, let account = store.memberBalance?.lastUpstreamAccount {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("最近一次请求使用的账号").foregroundStyle(.secondary)
+                                    Text(account.label).lineLimit(1).truncationMode(.tail).help(account.label)
+                                }.font(.caption)
+                            }
                         }
                     } else if let account = store.account {
                         AtelierCard(accented: true) {
@@ -191,6 +197,7 @@ struct QuotaDetail: View {
 struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let closeSettings: () -> Void
+    @AppStorage("confirmCodexLaunch") private var confirmCodexLaunch = true
     @State private var server = ""
     @State private var key = ""
     @State private var member = false
@@ -215,7 +222,7 @@ struct SettingsView: View {
                 Form {
                     Picker("服务类型", selection: $member) {
                         Text("CPA API Key").tag(false)
-                        Text("Sub2 成员").tag(true)
+                        Text("Switchbox 成员").tag(true)
                     }.disabled(store.memberSigningIn || verification)
                     if member {
                         TextField("HTTPS 服务根地址", text: $server).disabled(verification || store.memberSigningIn)
@@ -233,9 +240,9 @@ struct SettingsView: View {
                                     secret = ""
                                 }.disabled(store.memberSigningIn)
                             } else if store.memberMode && store.configured {
-                                Button("退出 Sub2") {
+                                Button("退出 Switchbox") {
                                     Task {
-                                        do { try await store.signOutMember(); feedback = "已退出 Sub2。" }
+                                        do { try await store.signOutMember(); feedback = "已退出 Switchbox。" }
                                         catch { feedback = "退出操作未能完成，请检查网络和本机钥匙串。" }
                                     }
                                 }.disabled(store.memberSigningIn || store.busy)
@@ -274,6 +281,7 @@ struct SettingsView: View {
                         Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
                     }
                     Divider()
+                    Toggle("打开官方或团队 Codex 前确认", isOn: $confirmCodexLaunch)
                     if let account = store.account {
                         Picker("主显示账号", selection: Binding(get: { account.alias }, set: { store.select($0); editNote($0) })) {
                             ForEach(store.result?.accounts ?? []) { Text(store.label($0)).tag($0.alias) }
@@ -323,7 +331,7 @@ struct SettingsView: View {
                 let complete = try await store.signInMember(server: server, email: email, secret: value, verification: verification)
                 verification = !complete
                 if complete { server = store.origin }
-                feedback = complete ? "已登录 Sub2。" : "请输入验证器生成的 6 位验证码。"
+                feedback = complete ? "已登录 Switchbox。" : "请输入验证器生成的 6 位验证码。"
             } catch {
                 feedback = (error as? APIError)?.localizedDescription ?? "无法连接，请检查 HTTPS 地址、网络和钥匙串。"
             }
