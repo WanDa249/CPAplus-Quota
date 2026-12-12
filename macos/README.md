@@ -2,6 +2,12 @@
 
 原生 Swift / SwiftUI / AppKit 客户端，macOS 13 及以上。独立于 Windows 客户端，使用相同 CPAplus 用户额度接口。当前为 **未签名测试构建**（只有本地 ad-hoc 签名，无 Developer ID、无公证），未通过实体 Mac 交互验收，不是正式 Release。
 
+## 0.1.11-beta 成员直连、多段额度与切换诊断
+
+- 首次安装默认进入「Switchbox 成员」模式并预填 `https://sub2.ecanda.top`；新增 `sub2-codex://` 协议注册，支持从网页端直接唤起团队 Codex 设备切换。
+- 「打开团队 Codex」自动发现成员已绑定的 GPT 设备与可用分组密钥（保留折叠式手动密钥输入），新增 4 步实时切换管线（校验密钥 → 优雅退出旧 Codex → 同步配置与导入聊天 → 启动团队 Codex）、取消切换按钮、聊天最后更新时间及结构化一键复制排查报告。
+- 额度卡片升级为 4 段进度条（可用 / 在途预占 / 待核对冻结 / 已用）及图例；修复冻结额度文案单位与 `URLSession` / `Task` 内存释放，空闲未打开弹层且 Codex 未运行时轮询退避至 90 秒，菜单栏图标缓存并去重，代码签名校验移出主线程。
+
 ## 0.1.10-beta 暖纸松墨视觉统一
 
 - 保留 macOS 原生 SwiftUI / AppKit 控件与固定 350×440 弹出层布局，全面统一至 Switchbox 暖纸松墨（Atelier Spruce）配色体系：松墨主色控件、浅/深色自适应额度卡片与进度条色阶（充足松墨、中位暖琥珀、低额/超支与错误锈红）、3px 左侧语义提示条（待核对冻结、在途结算、连接失败）。
@@ -45,7 +51,7 @@
 下载入口为 [GitHub Releases](https://github.com/WanDa249/CPAplus-Quota/releases) 和 [Switchbox Mac 下载页](https://sub2.ecanda.top/mac)。也可从 [macOS Native Beta 工作流](https://github.com/WanDa249/CPAplus-Quota/actions/workflows/macos-beta.yml?query=branch%3Amacos%2Fnative-beta)获取测试产物。最低部署目标 macOS 13；macOS 13/14 实际运行仍待测试。
 
 1. 在仓库 Actions 中打开成功的 **macOS Native Beta** 运行，在 Artifacts 下载 `CPAplusQuota-macOS-UNSIGNED-universal-built-on-arm64`。内含 Universal ZIP，支持 Apple Silicon 和 Intel。需要登录 GitHub；测试产物保留30天，可手动重新运行工作流。
-2. 下载 `CPAplusQuota-0.1.10-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
+2. 下载 `CPAplusQuota-0.1.11-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
 3. 将 `CPAplusQuota.app` 移入“应用程序”，双击启动。系统可能因缺少 Developer ID 与公证阻止启动。仅在明确核实来源、遵守设备或单位政策的受控测试中，按 macOS“隐私与安全性”提供的单次打开流程处理。不要关闭 Gatekeeper、移除隔离属性或关闭系统安全功能。系统拒绝或提示损坏时先停止并反馈。
 4. 首次输入 HTTPS 服务根地址与自己的 CPA API Key。普通网页地址不能代替兼容 API 地址。选择主账号；其他账号通过选择器查看。Key 保存到本机 Keychain。
 

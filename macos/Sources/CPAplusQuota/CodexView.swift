@@ -3,11 +3,26 @@ import SwiftUI
 import QuotaCore
 
 struct CodexView: View {
+    enum StepState { case pending, active, done, failed, cancelled }
+    struct PipelineStep: Identifiable {
+        let id: String
+        let title: String
+        var state: StepState = .pending
+        var detail: String = ""
+    }
+
     let origin: String
+    var store: QuotaStore? = nil
+    var preselectedDeviceID: Int? = nil
     let close: () -> Void
+
     @State private var chats: [CodexHistory.Chat] = []
     @State private var selected = Set<UUID>()
     @State private var search = ""
+    @State private var deviceOptions: [MemberAPI.CodexDeviceOption] = []
+    @State private var selectedOptionID: Int?
+    @State private var loadingDevices = false
+    @State private var manualKeyExpanded = false
     @State private var key = ""
     @State private var busy = false
     @State private var loaded = false
@@ -15,6 +30,9 @@ struct CodexView: View {
     @State private var failedStep: String?
     @State private var copied = false
     @State private var imported: UUID?
+    @State private var steps: [PipelineStep] = []
+    @State private var logs: [String] = []
+    @State private var activeTask: Task<Void, Never>?
 
     private var visible: [CodexHistory.Chat] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,26 +41,98 @@ struct CodexView: View {
         }
     }
 
+    private var selectedOption: MemberAPI.CodexDeviceOption? {
+        guard let selectedOptionID else { return deviceOptions.first }
+        return deviceOptions.first(where: { $0.id == selectedOptionID }) ?? deviceOptions.first
+    }
+
+    private var hasKeyOrDevice: Bool {
+        !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedOption != nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 SwitchboxBrandMark(size: 24)
-                Text("打开团队 Codex").font(.title3.bold())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("打开团队 Codex").font(.title3.bold())
+                    Text("自动绑定成员 GPT 分组密钥 · 可选续接旧聊天").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Text("勾选要接着聊的记录。留空将打开独立的新窗口。").foregroundStyle(.secondary)
-            SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder)
-            if let address = URL(string: origin + "/keys") {
-                Link("在团队网页查看 API 密钥", destination: address)
+
+            if store?.memberMode == true {
+                AtelierCard(accented: false) {
+                    if loadingDevices {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在自动发现团队 Codex 设备密钥…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if !deviceOptions.isEmpty {
+                        Picker("团队设备 / 分组", selection: Binding(
+                            get: { selectedOption?.id ?? 0 },
+                            set: { selectedOptionID = $0 }
+                        )) {
+                            ForEach(deviceOptions) { opt in
+                                Text(opt.createsDevice ? "新建设备 · \(opt.name)" : opt.name).tag(opt.id)
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(busy)
+                    } else {
+                        Text("未发现可用的自动绑定设备，可在下方手动粘贴 GPT 分组密钥，或刷新重试。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("手动输入或覆盖 GPT 分组密钥", isExpanded: $manualKeyExpanded) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            SecureField("团队 GPT 分组密钥（留空则自动使用上方绑定）", text: $key)
+                                .textFieldStyle(.roundedBorder)
+                                .disabled(busy)
+                            if let address = URL(string: origin + "/keys") {
+                                Link("在团队网页查看 API 密钥", destination: address)
+                                    .font(.caption)
+                                    .foregroundStyle(AtelierTheme.accent)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
                     .font(.caption)
-                    .foregroundStyle(AtelierTheme.accent)
+                }
+            } else {
+                SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder).disabled(busy)
+                if let address = URL(string: origin + "/keys") {
+                    Link("在团队网页查看 API 密钥", destination: address)
+                        .font(.caption)
+                        .foregroundStyle(AtelierTheme.accent)
+                }
             }
-            TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder)
+
+            if !steps.isEmpty {
+                AtelierCard(accented: failedStep == nil) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(steps) { step in
+                            HStack(spacing: 8) {
+                                stepIcon(step.state)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(step.title).font(.caption.weight(.semibold))
+                                    if !step.detail.isEmpty {
+                                        Text(step.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                }
+            }
+
+            TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder).disabled(busy)
             HStack {
-                Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").foregroundStyle(.secondary)
+                Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty)
-                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty)
+                Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty || busy)
+                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || busy)
             }.controlSize(.small)
+
             List(visible) { chat in
                 Toggle(isOn: Binding(
                     get: { selected.contains(chat.id) },
@@ -50,62 +140,116 @@ struct CodexView: View {
                         if checked { selected.insert(chat.id) } else { selected.remove(chat.id) }
                     }
                 )) {
-                    VStack(alignment: .leading) {
-                        Text(chat.title).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(chat.title).lineLimit(1)
+                            Spacer()
+                            if let updatedAt = chat.updatedAt {
+                                Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         if !chat.project.isEmpty {
                             Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
-                }.toggleStyle(.checkbox)
-            }.frame(height: 210)
+                }
+                .toggleStyle(.checkbox)
+                .disabled(busy)
+            }.frame(height: 155)
+
             Text("续聊时，所选聊天的历史会随请求发送给团队服务。")
                 .font(.caption).foregroundStyle(.secondary)
+
             if !status.isEmpty {
-                let isErr = failedStep != nil
-                AtelierBanner(text: status, tone: isErr ? .danger : .info)
+                AtelierBanner(text: status, tone: failedStep != nil ? .danger : .info)
             }
-            if let failedStep {
-                Button(copied ? "已复制排查信息" : "复制排查信息") {
-                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
-                    let report = "Switchbox macOS " + version + "\n操作环节：" + failedStep
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(report, forType: .string)
-                }
-            }
+
             HStack {
-                if !loaded { Button("重新读取聊天") { Task { await scan() } }.disabled(busy) }
+                if failedStep != nil {
+                    Button(copied ? "已复制完整排查报告" : "复制完整排查报告") {
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.11"
+                        let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
+                        let report = CodexHistory.buildDiagnosticReport(
+                            appVersion: version,
+                            origin: origin,
+                            steps: summary,
+                            failedStep: failedStep,
+                            errorMessage: status,
+                            logs: logs
+                        )
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(report, forType: .string)
+                    }
+                } else if !loaded {
+                    Button("重新读取") { Task { await initialLoad() } }.disabled(busy)
+                }
                 Spacer()
-                if let imported {
-                    Button("打开已导入聊天") {
-                        Task { @MainActor in
-                            guard !busy else { return }
-                            busy = true
-                            failedStep = nil
-                            copied = false
-                            defer { busy = false }
-                            do {
-                                let (app, history) = try desktop()
-                                try await launch(app, history: history, home: history.team, key: key.trimmingCharacters(in: .whitespacesAndNewlines), target: imported)
-                                key = ""
-                                close()
-                            } catch { failedStep = "打开已导入聊天"; status = error.localizedDescription }
-                        }
-                    }.disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if busy {
+                    Button("取消切换") {
+                        activeTask?.cancel()
+                    }
+                } else {
+                    if let imported {
+                        Button("打开已导入聊天") {
+                            activeTask = Task { await reopenImported(imported) }
+                        }.disabled(!hasKeyOrDevice)
+                    }
+                    Button("关闭", action: close)
+                    Button(selected.isEmpty ? "打开团队 Codex" : "导入并续聊（\(selected.count) 条）") {
+                        activeTask = Task { await open() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AtelierTheme.accentControl)
+                    .disabled(!hasKeyOrDevice)
                 }
-                Button("关闭", action: close).disabled(busy)
-                Button(selected.isEmpty ? "打开新窗口" : "导入并续聊（\(selected.count) 条）") {
-                    Task { await open() }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AtelierTheme.accentControl)
-                .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 490)
+        .frame(width: 500)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
-        .task { await scan() }
+        .task { await initialLoad() }
+    }
+
+    @ViewBuilder
+    private func stepIcon(_ state: StepState) -> some View {
+        switch state {
+        case .pending:
+            Image(systemName: "circle").foregroundStyle(.secondary).font(.caption)
+        case .active:
+            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(AtelierTheme.accent).font(.caption)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(AtelierTheme.danger).font(.caption)
+        case .cancelled:
+            Image(systemName: "minus.circle.fill").foregroundStyle(AtelierTheme.warning).font(.caption)
+        }
+    }
+
+    private func stepLabel(_ state: StepState) -> String {
+        switch state {
+        case .pending: return "等待"
+        case .active: return "进行中"
+        case .done: return "完成"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+
+    private func appendLog(_ tag: String, _ detail: String) {
+        let stamp = Date().formatted(date: .omitted, time: .standard)
+        logs.append("\(stamp) [\(tag)] \(detail)")
+    }
+
+    private func updateStep(_ id: String, state: StepState, detail: String = "") {
+        if let idx = steps.firstIndex(where: { $0.id == id }) {
+            steps[idx].state = state
+            if !detail.isEmpty { steps[idx].detail = detail }
+        }
+        appendLog(id, detail.isEmpty ? stepLabel(state) : detail)
     }
 
     private func desktop() throws -> (URL, CodexHistory) {
@@ -117,6 +261,31 @@ struct CodexView: View {
         let personal = path.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
         return (app, CodexHistory(personal: personal, cli: cli, origin: try Endpoint.normalize(origin)))
+    }
+
+    @MainActor private func initialLoad() async {
+        await loadDeviceOptions()
+        await scan()
+    }
+
+    @MainActor private func loadDeviceOptions() async {
+        guard let store, store.memberMode else { return }
+        loadingDevices = true
+        defer { loadingDevices = false }
+        do {
+            let options = try await store.listCodexDeviceOptions()
+            deviceOptions = options
+            let preferred = preselectedDeviceID ?? store.boundCodexDeviceID
+            if let preferred, options.contains(where: { $0.id == preferred }) {
+                selectedOptionID = preferred
+            } else {
+                selectedOptionID = options.first?.id
+            }
+            if options.isEmpty { manualKeyExpanded = true }
+        } catch {
+            appendLog("devices", "自动拉取设备失败：\(error.localizedDescription)")
+            manualKeyExpanded = true
+        }
     }
 
     @MainActor private func scan() async {
@@ -131,30 +300,79 @@ struct CodexView: View {
             chats = try await Task.detached { try history.chats() }.value
             loaded = true
             status = chats.isEmpty ? "这台 Mac 暂无可导入的本机聊天。" : ""
-        } catch { failedStep = "读取本机聊天"; status = error.localizedDescription }
+        } catch {
+            failedStep = "读取本机聊天"
+            status = error.localizedDescription
+            appendLog("scan", error.localizedDescription)
+        }
+    }
+
+    @MainActor private func resolveActiveKey() async throws -> String {
+        let manual = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty { return manual }
+        guard let store, let option = selectedOption else { throw APIError.invalidKey }
+        let resolved = try await store.resolveCodexKey(option: option)
+        return resolved.key
+    }
+
+    @MainActor private func reopenImported(_ threadID: UUID) async {
+        guard !busy else { return }
+        busy = true
+        failedStep = nil
+        copied = false
+        defer { busy = false; activeTask = nil }
+        do {
+            let activeKey = try await resolveActiveKey()
+            let (app, history) = try desktop()
+            try await launch(app, history: history, home: history.team, key: activeKey, target: threadID)
+            key = ""
+            close()
+        } catch {
+            failedStep = "打开已导入聊天"
+            status = error.localizedDescription
+            appendLog("reopen", error.localizedDescription)
+        }
     }
 
     @MainActor private func open() async {
         if busy { return }
         let choices = chats.filter { selected.contains($0.id) }
-        let key = self.key.trimmingCharacters(in: .whitespacesAndNewlines)
         busy = true
         failedStep = nil
         copied = false
-        var step = "定位 Codex Desktop"
-        status = step
-        defer { busy = false }
+        logs.removeAll()
+        steps = [
+            PipelineStep(id: "key", title: "校验团队设备与密钥"),
+            PipelineStep(id: "quit", title: "检查并优雅退出旧 Codex 窗口"),
+            PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置与模型目录" : "写入配置并导入 \(choices.count) 条聊天"),
+            PipelineStep(id: "launch", title: "启动团队 Codex Desktop")
+        ]
+        var currentStepId = "key"
+        var currentStepTitle = "校验团队设备与密钥"
+        defer { busy = false; activeTask = nil }
         do {
+            updateStep("key", state: .active, detail: "获取并校验 GPT 分组密钥")
+            let activeKey = try await resolveActiveKey()
+            try Task.checkCancellation()
             let (app, history) = try desktop()
+            updateStep("key", state: .done, detail: "团队密钥与官方 Codex 已校验")
+
+            currentStepId = "quit"; currentStepTitle = "检查并优雅退出旧 Codex 窗口"
+            updateStep("quit", state: .active, detail: "请求运行中的旧 Codex 正常退出")
+            let exited = await CodexIdentity.requestGracefulQuitOfRunningCodex(timeoutSeconds: 6.0)
+            try Task.checkCancellation()
+            updateStep("quit", state: .done, detail: exited ? "旧窗口已就绪" : "部分旧窗口仍在运行，将以独立隔离目录启动")
+
+            currentStepId = "config"; currentStepTitle = "写入团队配置与导入聊天"
             let home = choices.isEmpty ? history.clean : history.team
-            step = "准备团队配置"
-            status = step
-            try await history.configure(home: home, origin: origin, key: key)
-            step = choices.isEmpty ? "准备新窗口" : "导入所选聊天"
-            status = step
-            let result = try await Task.detached { try history.importChats(choices, key: key) }.value
+            updateStep("config", state: .active, detail: "同步团队模型列表并写入配置")
+            try await history.configure(home: home, origin: origin, key: activeKey)
+            try Task.checkCancellation()
+            let result = try await Task.detached { try history.importChats(choices, key: activeKey) }.value
+            try Task.checkCancellation()
             if !result.failed.isEmpty {
-                failedStep = step
+                updateStep("config", state: .failed, detail: "\(result.failed.count) 条聊天导入未完成")
+                failedStep = currentStepTitle
                 selected = Set(result.failed.keys)
                 status = "已导入 \(result.imported.count) 条，\(result.failed.count) 条未完成。" +
                     (result.failed.values.sorted().first.map { " " + $0 } ?? "")
@@ -162,21 +380,31 @@ struct CodexView: View {
                 return
             }
             if let first = result.imported.first { imported = first }
-            step = "启动 Codex Desktop"
-            status = step
-            try await launch(app, history: history, home: home, key: key, target: result.imported.first)
-            self.key = ""
+            updateStep("config", state: .done, detail: choices.isEmpty ? "团队配置已写入" : "已导入 \(result.imported.count) 条聊天")
+
+            currentStepId = "launch"; currentStepTitle = "启动团队 Codex Desktop"
+            updateStep("launch", state: .active, detail: "拉起团队 Codex 桌面应用")
+            try await launch(app, history: history, home: home, key: activeKey, target: result.imported.first)
+            updateStep("launch", state: .done, detail: "已启动")
+            key = ""
             close()
-        } catch { failedStep = step; status = error.localizedDescription }
+        } catch is CancellationError {
+            updateStep(currentStepId, state: .cancelled, detail: "用户已取消切换")
+            status = "已取消切换团队 Codex。"
+        } catch {
+            updateStep(currentStepId, state: .failed, detail: error.localizedDescription)
+            failedStep = currentStepTitle
+            status = error.localizedDescription
+        }
     }
 
     @MainActor private func launch(_ app: URL, history: CodexHistory, home: URL, key: String, target: UUID?) async throws {
-            let target = target?.uuidString.lowercased() ?? "new"
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.createsNewApplicationInstance = true
-            configuration.environment = history.launchEnvironment(home: home, key: key)
-            configuration.arguments = ["--user-data-dir=" + home.appendingPathComponent("desktop").path,
-                                       "codex://threads/" + target]
-            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        let target = target?.uuidString.lowercased() ?? "new"
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.environment = history.launchEnvironment(home: home, key: key)
+        configuration.arguments = ["--user-data-dir=" + home.appendingPathComponent("desktop").path,
+                                   "codex://threads/" + target]
+        _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
     }
 }

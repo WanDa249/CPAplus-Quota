@@ -68,8 +68,8 @@ enum PreviewRenderer {
                 to: directory.appendingPathComponent("settings-\(suffix).png")
             )
             snapshot(
-                CodexView(origin: "https://sub2.ecanda.top", close: {}),
-                size: NSSize(width: 490, height: 445),
+                CodexView(origin: "https://sub2.ecanda.top", store: healthyStore, close: {}),
+                size: NSSize(width: 500, height: 520),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-\(suffix).png")
             )

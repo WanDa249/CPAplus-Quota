@@ -1,8 +1,23 @@
 import Foundation
 import XCTest
-import QuotaCore
+@testable import QuotaCore
 
 final class CodexHistoryTests: XCTestCase {
+    func testSavedChatIndexRecognizesForkFromFileHead() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let child = UUID(), parent = UUID()
+        let file = root.appendingPathComponent("chat.jsonl")
+        let payload: [String: Any] = ["forked_from_id": parent.uuidString, "switchbox_migration_pending": true]
+        let head = try JSONSerialization.data(withJSONObject: ["type": "session_meta", "payload": payload])
+        try (head + Data([10])).write(to: file)
+        let index = CodexHistory.savedChatIndex([["id": child.uuidString, "path": file.path]])
+        XCTAssertEqual(index[child]?.id, child)
+        XCTAssertEqual(index[parent]?.id, child)
+        XCTAssertEqual(index[parent]?.pending, true)
+    }
+
     func testSelectedHistoryIsImportedAndReused() throws {
         guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
             throw XCTSkip("Requires the Codex CLI fixture.")

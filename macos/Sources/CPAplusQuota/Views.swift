@@ -46,10 +46,7 @@ struct QuotaDetail: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                ProgressView(value: Double(percent), total: 100)
-                                    .tint(AtelierTheme.memberColor(balance: balance))
-                                    .accessibilityLabel("团队周期额度")
-                                    .accessibilityValue("\(percent)%")
+                                AtelierMemberQuotaRail(balance: balance)
                                 Text("下次重置 " + localTime(balance.endsAt))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -62,7 +59,7 @@ struct QuotaDetail: View {
                                     )
                                 } else if balance.frozen > 0 {
                                     AtelierBanner(
-                                        text: "有 \(balance.frozen.formatted(.number)) token 冻结待核对。",
+                                        text: "有 \(balance.frozen.formatted(.number)) 内部额度单位冻结待核对。",
                                         tone: .warning
                                     )
                                 }
@@ -194,13 +191,71 @@ struct QuotaDetail: View {
     }
 }
 
+struct AtelierMemberQuotaRail: View {
+    let balance: MemberBalance
+
+    var body: some View {
+        let avail = max(0, balance.remainingPercent ?? 0)
+        let reserved = balance.reservedPercent
+        let frozen = balance.frozenPercent
+        let used = balance.usedPercent
+        let availColor = AtelierTheme.memberColor(balance: balance)
+
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let totalW = max(1, geo.size.width)
+                let availW = totalW * CGFloat(avail) / 100.0
+                let reservedW = totalW * CGFloat(reserved) / 100.0
+                let frozenW = totalW * CGFloat(frozen) / 100.0
+                ZStack(alignment: .leading) {
+                    Capsule().fill(AtelierTheme.cardBorder)
+                    HStack(spacing: 0) {
+                        if avail > 0 {
+                            Rectangle().fill(availColor).frame(width: availW)
+                        }
+                        if reserved > 0 {
+                            Rectangle().fill(AtelierTheme.accent.opacity(0.42)).frame(width: reservedW)
+                        }
+                        if frozen > 0 {
+                            Rectangle().fill(AtelierTheme.warning.opacity(0.85)).frame(width: frozenW)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .clipShape(Capsule())
+                }
+            }
+            .frame(height: 8)
+            .accessibilityLabel("团队周期额度")
+            .accessibilityValue("\(avail)%")
+
+            if reserved > 0 || frozen > 0 || used > 0 {
+                HStack(spacing: 10) {
+                    legendDot(color: availColor, text: "可用 \(avail)%")
+                    if reserved > 0 { legendDot(color: AtelierTheme.accent.opacity(0.42), text: "预占 \(reserved)%") }
+                    if frozen > 0 { legendDot(color: AtelierTheme.warning, text: "待核对 \(frozen)%") }
+                    if used > 0 { legendDot(color: AtelierTheme.cardBorder, text: "已用 \(used)%") }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func legendDot(color: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text).monospacedDigit()
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let closeSettings: () -> Void
     @AppStorage("confirmCodexLaunch") private var confirmCodexLaunch = true
     @State private var server = ""
     @State private var key = ""
-    @State private var member = false
+    @State private var member = true
     @State private var email = ""
     @State private var secret = ""
     @State private var verification = false
@@ -209,13 +264,19 @@ struct SettingsView: View {
     @State private var noteOrigin = ""
     @State private var noteName = ""
     @State private var feedback = ""
+
+    private var appVersionLabel: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.11"
+        return "macOS \(short)-beta · 未签名测试构建"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 SwitchboxBrandMark(size: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Switchbox 额度助手").font(.title3.bold())
-                    Text("macOS 0.1.10-beta · 未签名测试构建").font(.caption).foregroundStyle(.secondary)
+                    Text(appVersionLabel).font(.caption).foregroundStyle(.secondary)
                 }
             }
             ScrollView {
@@ -304,7 +365,7 @@ struct SettingsView: View {
                 AtelierBanner(text: notice, tone: isErr ? .danger : .info)
             }
             Spacer(minLength: 0)
-            Text("每15秒读取服务端缓存；仅手动刷新请求服务端查询。额度更新于表示真实上游成功时间。菜单栏隐藏后，可从 Finder 再次打开本 App 进入设置。")
+            Text("Switchbox 成员模式在打开面板或运行 Codex 时自动同步，空闲时自动降低刷新频率；CPA 模式每 15 秒读取服务端缓存。菜单栏隐藏后，可从 Finder 再次打开本 App 进入设置。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("关闭", action: closeSettings).keyboardShortcut(.cancelAction)
@@ -316,7 +377,11 @@ struct SettingsView: View {
         .frame(width: 500, height: 600)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
-        .onAppear { server = store.origin; member = store.memberMode; editNote(store.account?.alias ?? "") }
+        .onAppear {
+            server = store.origin.isEmpty ? QuotaStore.defaultHostedOrigin : store.origin
+            member = store.memberMode
+            editNote(store.account?.alias ?? "")
+        }
         .onChange(of: store.origin) { _ in editNote(store.account?.alias ?? "") }
         .onChange(of: store.account?.alias) { alias in
             // Initial connection can finish after settings open. Later server changes must not retarget a draft.

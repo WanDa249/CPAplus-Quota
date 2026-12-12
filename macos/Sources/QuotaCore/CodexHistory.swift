@@ -2,11 +2,20 @@ import Foundation
 import CryptoKit
 
 public struct CodexHistory {
-    public struct Chat: Identifiable, Hashable {
+    public struct Chat: Identifiable, Hashable, Sendable {
         public let id: UUID
         public let title: String
         public let path: URL
         public let project: String
+        public let updatedAt: Date?
+
+        public init(id: UUID, title: String, path: URL, project: String, updatedAt: Date? = nil) {
+            self.id = id
+            self.title = title
+            self.path = path
+            self.project = project
+            self.updatedAt = updatedAt
+        }
     }
 
     public enum Failure: LocalizedError {
@@ -142,22 +151,82 @@ public struct CodexHistory {
                 guard let raw = row["id"] as? String, let id = UUID(uuidString: raw),
                       let path = row["path"] as? String, path.hasPrefix("/"),
                       seen.insert(id).inserted else { return nil }
+                let updatedAt: Date? = (row["updatedAt"] as? Int64).map { rawTs in
+                    rawTs > 10_000_000_000 ? Date(timeIntervalSince1970: Double(rawTs) / 1000.0) : Date(timeIntervalSince1970: Double(rawTs))
+                }
                 return Chat(id: id, title: row["name"] as? String ?? row["preview"] as? String ?? "未命名聊天",
-                            path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "")
+                            path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "", updatedAt: updatedAt)
             }
+    }
+
+    public static func buildDiagnosticReport(
+        appVersion: String,
+        origin: String,
+        steps: [(String, String)],
+        failedStep: String?,
+        errorMessage: String?,
+        logs: [String]
+    ) -> String {
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+        var lines: [String] = [
+            "=== Switchbox macOS Codex 切换诊断报告 ===",
+            "助手版本: \(appVersion)",
+            "系统版本: \(osVersion)",
+            "服务地址: \(origin.isEmpty ? "未配置" : origin)",
+            "生成时间: \(ISO8601DateFormatter().string(from: Date()))",
+            ""
+        ]
+        if let failedStep {
+            lines.append("失败环节: \(failedStep)")
+        }
+        if let errorMessage, !errorMessage.isEmpty {
+            lines.append("错误摘要: \(errorMessage)")
+        }
+        if !steps.isEmpty {
+            lines.append("")
+            lines.append("[执行步骤]")
+            for (idx, step) in steps.enumerated() {
+                lines.append("\(idx + 1). \(step.0): \(step.1)")
+            }
+        }
+        lines.append("")
+        lines.append("[建议排查方向]")
+        if let failedStep, failedStep.contains("退出") {
+            lines.append("- 请在 Codex Desktop 中按 Command + Q 完全退出后再点击重试。")
+        } else if let failedStep, failedStep.contains("密钥") || failedStep.contains("模型") {
+            lines.append("- 请在网页「API 密钥」核对是否存在启用中的 GPT 分组密钥，或确认网络连接正常。")
+        } else {
+            lines.append("- 请确认已安装官方 Codex Desktop（/Applications/Codex.app）并允许应用运行。")
+            lines.append("- 如仍失败，可在 /mac 页面查看手动配置 config.toml 步骤。")
+        }
+        if !logs.isEmpty {
+            lines.append("")
+            lines.append("[进程日志]")
+            lines.append(contentsOf: logs.suffix(40))
+        }
+        return lines.joined(separator: "\n")
     }
 
     public func configure(home: URL, origin: String, key: String) async throws {
         guard Endpoint.validKey(key) else { throw APIError.invalidKey }
         let origin = try Endpoint.normalize(origin)
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = cli
-        process.arguments = ["--version"]
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let versionText = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let cliURL = self.cli
+        let versionText: String = try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = cliURL
+            process.arguments = ["--version"]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+            defer { timeout.cancel() }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw Failure.catalog }
+            return String(decoding: data, as: UTF8.self)
+        }.value
         guard let range = versionText.range(of: #"[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression),
               let url = URL(string: origin + "/v1/models?client_version=" + String(versionText[range])) else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
@@ -214,28 +283,17 @@ public struct CodexHistory {
                   let path = row["path"] as? String else { return nil }
             return (id, URL(fileURLWithPath: path))
         }, uniquingKeysWith: { first, _ in first })
+        let savedByID = Self.savedChatIndex(saved)
         var prepared: [(Chat, UUID, Bool)] = []
         for chat in chats {
             do {
-                let source = try rollout(chat.path)
-                let prior = saved.first { row in
-                    if (row["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.id { return true }
-                    if let parent = row["forkedFromId"] as? String { return UUID(uuidString: parent) == chat.id }
-                    guard let path = row["path"] as? String,
-                          let metadata = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return false }
-                    defer { try? metadata.close() }
-                    guard let data = try? metadata.read(upToCount: 1024 * 1024), let first = data.split(separator: 10).first,
-                          let entry = try? JSONSerialization.jsonObject(with: first) as? Object,
-                          let payload = entry["payload"] as? Object,
-                          let parent = payload["forked_from_id"] as? String else { return false }
-                    return UUID(uuidString: parent) == chat.id
-                }
-                let id = (prior?["id"] as? String).flatMap(UUID.init(uuidString:)) ?? chat.id
+                let prior = savedByID[chat.id]
+                let id = prior?.id ?? chat.id
                 let migrate: Bool
-                if let path = prior?["path"] as? String {
-                    migrate = try rollout(URL(fileURLWithPath: path)).payload["switchbox_migration_pending"] as? Bool == true
+                if let prior, prior.hasPath {
+                    migrate = prior.pending
                 } else {
-                    migrate = try transfer(chat, source: source, paths: paths)
+                    migrate = try transfer(chat, source: rollout(chat.path), paths: paths)
                 }
                 prepared.append((chat, id, migrate))
             } catch { result.failed[chat.id] = error.localizedDescription }
@@ -266,6 +324,36 @@ public struct CodexHistory {
         }
         result.imported = indexed.filter { result.failed[$0.0.id] == nil }.map { $0.1 }
         return result
+    }
+
+    static func savedChatIndex(_ rows: [Object]) -> [UUID: (id: UUID, hasPath: Bool, pending: Bool)] {
+        var index: [UUID: (id: UUID, hasPath: Bool, pending: Bool)] = [:]
+        var payloads: [String: Object] = [:]
+        for row in rows {
+            guard let raw = row["id"] as? String, let id = UUID(uuidString: raw) else { continue }
+            let path = row["path"] as? String
+            var payload: Object = [:]
+            if let path {
+                if let cached = payloads[path] {
+                    payload = cached
+                } else {
+                    if let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) {
+                        defer { try? handle.close() }
+                        if let data = try? handle.read(upToCount: 1024 * 1024),
+                           let first = data.split(separator: 10).first,
+                           let entry = try? JSONSerialization.jsonObject(with: first) as? Object {
+                            payload = entry["payload"] as? Object ?? [:]
+                        }
+                    }
+                    payloads[path] = payload
+                }
+            }
+            let chat = (id, path != nil, payload["switchbox_migration_pending"] as? Bool == true)
+            if index[id] == nil { index[id] = chat }
+            let rawParent = row["forkedFromId"] as? String ?? payload["forked_from_id"] as? String
+            if let parent = rawParent.flatMap(UUID.init(uuidString:)), index[parent] == nil { index[parent] = chat }
+        }
+        return index
     }
 
     private typealias Rollout = (metadata: Object, payload: Object, lines: [Data])

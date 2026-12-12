@@ -34,6 +34,24 @@ public struct MemberBalance: Decodable {
         guard limit > 0 else { return nil }
         return Int((Double(max(0, min(available, limit))) * 100 / Double(limit)).rounded(.down))
     }
+
+    public var frozenPercent: Int {
+        guard limit > 0, frozen > 0, let rem = remainingPercent else { return 0 }
+        let raw = Int((Double(frozen) * 100 / Double(limit)).rounded())
+        return min(max(0, 100 - rem), max(0, raw))
+    }
+
+    public var reservedPercent: Int {
+        guard limit > 0, reserved > 0, let rem = remainingPercent else { return 0 }
+        let raw = Int((Double(reserved) * 100 / Double(limit)).rounded())
+        return min(max(0, 100 - rem - frozenPercent), max(0, raw))
+    }
+
+    public var usedPercent: Int {
+        guard limit > 0 else { return 0 }
+        let used = max(0, limit - max(0, available) - max(0, reserved) - max(0, frozen))
+        return min(100, max(0, Int((Double(used) * 100 / Double(limit)).rounded(.down))))
+    }
 }
 
 @MainActor
@@ -59,17 +77,69 @@ public final class MemberAPI {
         enum CodingKeys: String, CodingKey { case balance, lastUpstreamAccount = "last_upstream_account" }
     }
 
+    public struct CodexDeviceOption: Identifiable, Hashable, Sendable {
+        public let id: Int
+        public let name: String
+        public let createsDevice: Bool
+
+        public init(id: Int, name: String, createsDevice: Bool) {
+            self.id = id
+            self.name = name
+            self.createsDevice = createsDevice
+        }
+    }
+
+    private struct CodexGroupDTO: Decodable {
+        let id: Int
+        let name: String
+        let status: String?
+        let platform: String?
+    }
+
+    private struct CodexKeyDTO: Decodable {
+        let id: Int
+        let name: String?
+        let key: String?
+        let status: String?
+        let group: CodexGroupDTO?
+    }
+
+    private struct CodexKeyPageDTO: Decodable {
+        let items: [CodexKeyDTO]?
+        let pages: Int?
+    }
+
     public let origin: String
     private let session: URLSession
+    private let ownsSession: Bool
     private var bearer: String?
     private var renewAt = Date.distantPast
+    private var useLegacyBudgetPath = false
 
     public init(origin: String, session: URLSession? = nil) throws {
         self.origin = try Endpoint.normalize(origin)
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpShouldSetCookies = false
-        self.session = session ?? URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.httpShouldSetCookies = false
+            self.session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
+    }
+
+    public func invalidate() {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
     }
 
     public func signIn(email: String, password: String) async throws -> (challenge: String?, refresh: String?) {
@@ -119,10 +189,66 @@ public final class MemberAPI {
         return refresh
     }
 
+    public func codexDeviceOptions(load: () throws -> String?, save: (String) throws -> Void) async throws -> [CodexDeviceOption] {
+        try await withFreshToken(load: load, save: save) {
+            var devices: [CodexDeviceOption] = []
+            var page = 1
+            while true {
+                let result: CodexKeyPageDTO = try await send("/keys/codex-devices?page_size=100&page=\(page)", authorization: bearer)
+                for item in result.items ?? [] where item.id > 0 {
+                    let label = (item.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? item.name! : "Codex")
+                    devices.append(CodexDeviceOption(id: item.id, name: "\(label) #\(item.id)", createsDevice: false))
+                }
+                let totalPages = result.pages ?? 1
+                if page >= totalPages { break }
+                page += 1
+            }
+            if !devices.isEmpty { return devices }
+            let groups: [CodexGroupDTO] = try await send("/groups/available", authorization: bearer)
+            return groups
+                .filter { $0.id > 0 && $0.status == "active" && $0.platform == "openai" }
+                .map { CodexDeviceOption(id: $0.id, name: $0.name, createsDevice: true) }
+        }
+    }
+
+    public func resolveCodexKey(option: CodexDeviceOption, load: () throws -> String?, save: (String) throws -> Void) async throws -> (deviceID: Int, key: String) {
+        try await withFreshToken(load: load, save: save) {
+            let deviceID: Int
+            if option.createsDevice {
+                let created: CodexKeyDTO = try await send("/keys/codex-devices", jsonBody: ["group_id": option.id], authorization: bearer)
+                guard created.id > 0 else { throw APIError.invalidResponse }
+                deviceID = created.id
+            } else {
+                deviceID = option.id
+            }
+            let detail: CodexKeyDTO = try await send("/keys/\(deviceID)", authorization: bearer)
+            guard detail.id == deviceID,
+                  detail.status == "active",
+                  detail.group?.status == "active",
+                  detail.group?.platform == "openai",
+                  let keyValue = detail.key,
+                  Endpoint.validKey(keyValue) else {
+                throw APIError.forbidden
+            }
+            return (deviceID, keyValue)
+        }
+    }
+
+    private func withFreshToken<T>(load: () throws -> String?, save: (String) throws -> Void, _ work: () async throws -> T) async throws -> T {
+        if bearer == nil || Date() >= renewAt { try await renew(load: load, save: save) }
+        do { return try await work() }
+        catch APIError.unauthorized {
+            try await renew(load: load, save: save)
+            return try await work()
+        }
+    }
+
     private func balance() async throws -> MemberBalance? {
-        for path in ["/team-budget/balance", "/team-budget"] {
+        let paths = useLegacyBudgetPath ? ["/team-budget"] : ["/team-budget/balance", "/team-budget"]
+        for (idx, path) in paths.enumerated() {
             do {
                 let budget: Budget = try await send(path, authorization: bearer)
+                if idx == 1 { useLegacyBudgetPath = true }
                 var balance = budget.balance
                 balance.lastUpstreamAccount = budget.lastUpstreamAccount
                 return balance
@@ -132,6 +258,7 @@ public final class MemberAPI {
     }
 
     private func send<T: Decodable>(_ path: String, body: [String: String]? = nil,
+                                    jsonBody: [String: Any]? = nil,
                                     authorization: String? = nil, allowEmpty: Bool = false) async throws -> T {
         guard let url = URL(string: origin + "/api/v1" + path) else { throw APIError.invalidEndpoint }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
@@ -141,6 +268,10 @@ public final class MemberAPI {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
+        } else if let jsonBody {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }

@@ -7,8 +7,18 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleExecutable</key><string>CPAplusQuota</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.10</string>
-<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleShortVersionString</key><string>0.1.11</string>
+<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleURLTypes</key>
+<array>
+  <dict>
+    <key>CFBundleURLName</key><string>io.github.WanDa249.CPAplusQuota.handoff</string>
+    <key>CFBundleURLSchemes</key>
+    <array>
+      <string>sub2-codex</string>
+    </array>
+  </dict>
+</array>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

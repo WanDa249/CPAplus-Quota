@@ -19,4 +19,35 @@ public enum CodexIdentity {
         guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess else { return false }
         return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
+
+    public static func verifiedBundleAsync(at url: URL) async -> Bool {
+        await Task.detached(priority: .utility) {
+            verifiedBundle(at: url)
+        }.value
+    }
+
+    @MainActor
+    public static func requestGracefulQuitOfRunningCodex(timeoutSeconds: Double = 6.0) async -> Bool {
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == bundleID && !$0.isTerminated
+        }
+        guard !running.isEmpty else { return true }
+        var targets: [NSRunningApplication] = []
+        for app in running {
+            guard let url = app.bundleURL else { continue }
+            if await verifiedBundleAsync(at: url) {
+                targets.append(app)
+            }
+        }
+        guard !targets.isEmpty else { return true }
+        for app in targets where !app.isTerminated {
+            _ = app.terminate()
+        }
+        let deadline = Date().addingTimeInterval(max(0.5, timeoutSeconds))
+        while Date() < deadline {
+            if targets.allSatisfy(\.isTerminated) { return true }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return targets.allSatisfy(\.isTerminated)
+    }
 }

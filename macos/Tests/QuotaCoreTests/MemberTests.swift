@@ -1,7 +1,19 @@
+import Foundation
 import XCTest
 import QuotaCore
+@testable import CPAplusQuota
 
 final class MemberTests: XCTestCase {
+    @MainActor
+    func testMenuVisibilityPreferenceDefaultsOnAndPreservesOff() throws {
+        let name = "Switchbox.visibility." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        XCTAssertTrue(QuotaStore.initialAlwaysShow(preferences))
+        preferences.set(false, forKey: "alwaysShow")
+        XCTAssertFalse(QuotaStore.initialAlwaysShow(preferences))
+    }
+
     @MainActor
     func testMemberMFAAndRefreshBalance() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -68,5 +80,69 @@ final class MemberTests: XCTestCase {
         XCTAssertNil(try percent(0, 0))
         XCTAssertEqual(try percent(10, -5), 0)
         XCTAssertEqual(try percent(10, 12), 100)
+
+        let seg = MemberBalance(limit: 100, available: 45, reserved: 20, frozen: 15, endsAt: "2026-12-14T00:00:00Z")
+        XCTAssertEqual(seg.remainingPercent, 45)
+        XCTAssertEqual(seg.reservedPercent, 20)
+        XCTAssertEqual(seg.frozenPercent, 15)
+        XCTAssertEqual(seg.usedPercent, 20)
+    }
+
+    @MainActor
+    func testLegacyBudgetFallbackCachedAndCodexDeviceAutoResolve() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { HeldProtocol.handler = nil; session.invalidateAndCancel() }
+        let api = try MemberAPI(origin: "https://team.example.invalid", session: session)
+        var requests: [String] = []
+        HeldProtocol.handler = { pending in
+            let path = pending.request.url!.path
+            requests.append(path)
+            switch path {
+            case "/api/v1/auth/refresh":
+                pending.finish(data: Data(#"{"code":0,"data":{"access_token":"acc-1","refresh_token":"ref-1","expires_in":3600}}"#.utf8))
+            case "/api/v1/team-budget/balance":
+                pending.finish(404, data: Data())
+            case "/api/v1/team-budget":
+                pending.finish(data: Data(#"{"code":0,"data":{"balance":{"limit":1000,"available":800,"reserved":50,"frozen":0,"ends_at":"2026-12-14T00:00:00Z"}}}"#.utf8))
+            case "/api/v1/keys/codex-devices":
+                pending.finish(data: Data(#"{"code":0,"data":{"items":[{"id":77,"name":"MacBook Pro"}],"pages":1}}"#.utf8))
+            case "/api/v1/keys/77":
+                pending.finish(data: Data(#"{"code":0,"data":{"id":77,"name":"MacBook Pro","key":"sk-team-mac-key","status":"active","group":{"id":3,"name":"GPT Team","status":"active","platform":"openai"}}}"#.utf8))
+            default:
+                XCTFail("Unexpected path \(path)")
+                pending.finish(404, data: Data())
+            }
+        }
+        var refresh = "ref-0"
+        let first = try await api.read(load: { refresh }, save: { refresh = $0 })
+        XCTAssertEqual(first?.remainingPercent, 80)
+        let second = try await api.read(load: { refresh }, save: { refresh = $0 })
+        XCTAssertEqual(second?.remainingPercent, 80)
+        // /team-budget/balance should only be probed once after falling back to /team-budget
+        XCTAssertEqual(requests.filter { $0 == "/api/v1/team-budget/balance" }.count, 1)
+
+        let options = try await api.codexDeviceOptions(load: { refresh }, save: { refresh = $0 })
+        XCTAssertEqual(options.count, 1)
+        XCTAssertEqual(options[0].id, 77)
+        let resolved = try await api.resolveCodexKey(option: options[0], load: { refresh }, save: { refresh = $0 })
+        XCTAssertEqual(resolved.deviceID, 77)
+        XCTAssertEqual(resolved.key, "sk-team-mac-key")
+    }
+
+    func testDiagnosticReportIncludesGuidanceAndSteps() {
+        let report = CodexHistory.buildDiagnosticReport(
+            appVersion: "0.1.11",
+            origin: "https://sub2.ecanda.top",
+            steps: [("校验团队设备与密钥", "完成"), ("检查并优雅退出旧 Codex 窗口", "失败")],
+            failedStep: "检查并优雅退出旧 Codex 窗口",
+            errorMessage: "Codex 未退出",
+            logs: ["12:00:00 [quit] 等待旧窗口"]
+        )
+        XCTAssertTrue(report.contains("Switchbox macOS Codex 切换诊断报告"))
+        XCTAssertTrue(report.contains("0.1.11"))
+        XCTAssertTrue(report.contains("Command + Q"))
+        XCTAssertTrue(report.contains("[进程日志]"))
     }
 }

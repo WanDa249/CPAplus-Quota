@@ -24,8 +24,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var changes: AnyCancellable?
     private var workspaceObservation: NSKeyValueObservation?
-    // Cache signature checks for the lifetime of a running process, not every 15-second tick.
+    // Cache signature checks for the lifetime of a running process, verified off-main-thread.
     private var identities: [pid_t: (Date?, Bool)] = [:]
+    private var verifyingPids: Set<pid_t> = []
+    private lazy var menuBarIcon: NSImage = AtelierIcons.menuBarImage()
+    private var lastMenuBarSignature: (Bool, String, String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.applicationIconImage = NSImage(named: "AppIcon") ?? AtelierIcons.appIconImage(size: 256)
@@ -39,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.image = AtelierIcons.menuBarImage()
+        item.button?.image = menuBarIcon
         item.button?.imagePosition = .imageLeading
         item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         popover.behavior = .transient
@@ -58,13 +61,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspaceObservation = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.scanCodex() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.scanCodex()
-                self?.store.read()
-                self?.store.objectWillChange.send()
-            }
-        }
         scanCodex()
         updateItem()
         store.read()
@@ -74,32 +70,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { NSApp.terminate(nil) }
         }
     }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if let deviceID = store.handleHandoffURL(url) {
+                if store.configured && store.memberMode {
+                    showCodex(preselectedDeviceID: deviceID)
+                } else {
+                    showSettings()
+                }
+                return
+            }
+        }
+    }
     @objc private func workspaceChanged() { scanCodex() }
     private func scanCodex() {
         let candidates = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated }
         let pids = Set(candidates.map(\.processIdentifier))
         identities = identities.filter { pids.contains($0.key) }
-        let running = candidates.contains { app in
-            if let cached = identities[app.processIdentifier], cached.0 == app.launchDate { return cached.1 }
-            let verified = CodexIdentity.verified(app)
-            identities[app.processIdentifier] = (app.launchDate, verified)
-            return verified
+        verifyingPids = verifyingPids.intersection(pids)
+
+        var running = false
+        for app in candidates {
+            let pid = app.processIdentifier
+            if let cached = identities[pid], cached.0 == app.launchDate {
+                if cached.1 { running = true }
+            } else if let url = app.bundleURL, !verifyingPids.contains(pid) {
+                verifyingPids.insert(pid)
+                let launchDate = app.launchDate
+                Task { @MainActor [weak self] in
+                    let verified = await CodexIdentity.verifiedBundleAsync(at: url)
+                    guard let self else { return }
+                    self.verifyingPids.remove(pid)
+                    self.identities[pid] = (launchDate, verified)
+                    self.applyCodexRunningState()
+                }
+            }
         }
+        applyCodexRunningState(knownRunning: running)
+    }
+    private func applyCodexRunningState(knownRunning: Bool? = nil) {
+        let running = knownRunning ?? identities.values.contains(where: { $0.1 })
         let becameVisible = running && !store.codexRunning
         if running != store.codexRunning { store.codexRunning = running }
         updateItem()
-        if becameVisible { store.read() }
+        if becameVisible { store.read(force: true) }
     }
     private func updateItem() {
         guard item != nil else { return }
-        item.isVisible = store.shouldShow
-        item.button?.image = AtelierIcons.menuBarImage()
-        item.button?.imagePosition = .imageLeading
-        item.button?.title = " " + store.title
+        let visible = store.shouldShow
+        if !visible {
+            timer?.invalidate()
+            timer = nil
+        } else if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.store.shouldShow else { return }
+                    self.scanCodex()
+                    self.store.read(popoverVisible: self.popover.isShown)
+                }
+            }
+        }
+        let title = " " + store.title
         let brand = store.memberMode ? "Switchbox" : "CPAplus"
-        item.button?.toolTip = brand + " · " + (store.memberMode ? store.title : (store.account.map(store.label) ?? "设置"))
+        let tip = brand + " · " + (store.memberMode ? store.title : (store.account.map(store.label) ?? "设置"))
+        let nextSig = (visible, title, tip)
+        if let prev = lastMenuBarSignature, prev == nextSig {
+            return
+        }
+        lastMenuBarSignature = nextSig
+        item.isVisible = visible
+        if item.button?.image !== menuBarIcon {
+            item.button?.image = menuBarIcon
+            item.button?.imagePosition = .imageLeading
+        }
+        item.button?.title = title
+        item.button?.toolTip = tip
         item.button?.setAccessibilityLabel("\(brand) 额度，" + store.title)
-        if !store.shouldShow { popover.performClose(nil) }
+        if !visible { popover.performClose(nil) }
     }
     @objc private func togglePopover() {
         if let settings, settings.isVisible {
@@ -109,7 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            store.read(force: false, popoverVisible: true)
+        }
     }
     private func showSettings() {
         popover.performClose(nil)
@@ -148,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             do {
                 guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
-                      CodexIdentity.verifiedBundle(at: app) else { throw CodexHistory.Failure.history }
+                      await CodexIdentity.verifiedBundleAsync(at: app) else { throw CodexHistory.Failure.history }
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true
                 let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
@@ -167,21 +217,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func showCodex() {
+    private func showCodex(preselectedDeviceID: Int? = nil) {
         popover.performClose(nil)
         if let codex, codex.isVisible {
             codex.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        guard confirmLaunch(title: "打开团队 Codex？", detail: "下一步可选择新窗口或勾选要带入团队服务的聊天。") else { return }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 445),
+        guard confirmLaunch(title: "打开团队 Codex？", detail: "将自动校验团队设备密钥，并可选择新窗口或勾选要带入的聊天。") else { return }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 520),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "打开团队 Codex"
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: CodexView(origin: store.origin, close: { [weak window] in
-            window?.performClose(nil)
-        }))
+        window.contentViewController = NSHostingController(rootView: CodexView(
+            origin: store.origin,
+            store: store,
+            preselectedDeviceID: preselectedDeviceID,
+            close: { [weak window] in window?.performClose(nil) }
+        ))
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.center()
         codex = window

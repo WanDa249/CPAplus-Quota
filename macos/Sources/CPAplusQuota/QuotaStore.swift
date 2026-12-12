@@ -6,7 +6,11 @@ import QuotaCore
 @MainActor
 final class QuotaStore: ObservableObject {
     enum Activity { case reading, refreshing, selecting }
-    @Published private(set) var memberMode = UserDefaults.standard.bool(forKey: "memberMode")
+    static let defaultHostedOrigin = "https://sub2.ecanda.top"
+    @Published private(set) var memberMode: Bool = {
+        if UserDefaults.standard.object(forKey: "memberMode") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "memberMode")
+    }()
     @Published private(set) var memberBalance: MemberBalance?
     @Published private(set) var memberLoaded = false
     @Published private(set) var memberSigningIn = false
@@ -14,14 +18,19 @@ final class QuotaStore: ObservableObject {
     private var challengeAPI: MemberAPI?
     private var challenge: String?
     private let memberKeychain = Keychain(service: "io.github.WanDa249.CPAplusQuota.Sub2")
+    private var lastMemberPollAt = Date.distantPast
+    private let memberIdlePollInterval: TimeInterval = 90
     @Published var result: QuotaResult?
     @Published var message = ""
     @Published private(set) var activity: Activity?
     @Published var connectionFailed = false
     @Published var codexRunning = false
-    @Published var origin = UserDefaults.standard.string(forKey: "server") ?? ""
-    @Published var alwaysShow = UserDefaults.standard.bool(forKey: "alwaysShow") {
-        didSet { UserDefaults.standard.set(alwaysShow, forKey: "alwaysShow") }
+    @Published var origin: String = {
+        let saved = UserDefaults.standard.string(forKey: "server")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? defaultHostedOrigin : saved
+    }()
+    @Published var alwaysShow = QuotaStore.initialAlwaysShow(UserDefaults.standard) {
+        didSet { defaults.set(alwaysShow, forKey: "alwaysShow") }
     }
     @Published var selected = ""
     @Published var notes: [String: String] = [:]
@@ -39,7 +48,10 @@ final class QuotaStore: ObservableObject {
     var configured: Bool { memberMode ? memberAPI != nil : api != nil && key != nil }
     var busy: Bool { activity != nil }
     var acting: Bool { activity == .refreshing || activity == .selecting }
-    var shouldShow: Bool { memberMode || !configured || alwaysShow || codexRunning }
+    static func initialAlwaysShow(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: "alwaysShow") == nil || defaults.bool(forKey: "alwaysShow")
+    }
+    var shouldShow: Bool { !configured || alwaysShow || codexRunning }
     var canRefresh: Bool { configured && !acting && account?.supported == true && Date() >= gate.refreshAfter }
     var canChangeSelection: Bool { configured && !acting && !connectionFailed && result?.selectionSupported == true && Date() >= gate.readAfter }
     var canPreferAccount: Bool {
@@ -87,6 +99,7 @@ final class QuotaStore: ObservableObject {
     // Isolate transport and preferences for app-state tests; never load a user's key.
     init(api: QuotaAPI, key: String, origin: String, defaults: UserDefaults) {
         self.defaults = defaults
+        self.memberMode = false
         self.api = api
         self.key = key
         self.origin = origin
@@ -161,6 +174,7 @@ final class QuotaStore: ObservableObject {
         challenge = nil
         api = nil
         key = nil
+        if memberAPI !== next { memberAPI?.invalidate() }
         memberAPI = next
         memberMode = true
         memberBalance = nil
@@ -177,6 +191,7 @@ final class QuotaStore: ObservableObject {
         return true
     }
     func cancelMemberChallenge() {
+        challengeAPI?.invalidate()
         challengeAPI = nil
         challenge = nil
     }
@@ -184,13 +199,59 @@ final class QuotaStore: ObservableObject {
         guard let memberAPI, !busy, !memberSigningIn else { return }
         memberSigningIn = true
         defer { memberSigningIn = false }
-        let refresh = try memberKeychain.read(origin: memberAPI.origin)
-        try memberKeychain.delete(origin: memberAPI.origin)
+        operation?.cancel()
+        generation = UUID()
+        let currentOrigin = memberAPI.origin
+        let refresh = try memberKeychain.read(origin: currentOrigin)
+        try memberKeychain.delete(origin: currentOrigin)
+        defaults.removeObject(forKey: "codexDevice:" + currentOrigin)
         self.memberAPI = nil
         memberBalance = nil
         memberLoaded = false
         connectionFailed = false
-        if let refresh { try await memberAPI.signOut(refresh: refresh) }
+        lastMemberPollAt = Date.distantPast
+        if let refresh {
+            try? await memberAPI.signOut(refresh: refresh)
+        }
+        memberAPI.invalidate()
+    }
+
+    var boundCodexDeviceID: Int? {
+        let id = defaults.integer(forKey: "codexDevice:" + origin)
+        return id > 0 ? id : nil
+    }
+
+    func bindCodexDevice(id: Int) {
+        guard id > 0 else { return }
+        defaults.set(id, forKey: "codexDevice:" + origin)
+    }
+
+    func listCodexDeviceOptions() async throws -> [MemberAPI.CodexDeviceOption] {
+        guard memberMode, let client = memberAPI else { return [] }
+        return try await client.codexDeviceOptions(
+            load: { try self.memberKeychain.read(origin: client.origin) },
+            save: { try self.memberKeychain.save($0, origin: client.origin) }
+        )
+    }
+
+    func resolveCodexKey(option: MemberAPI.CodexDeviceOption) async throws -> (deviceID: Int, key: String) {
+        guard memberMode, let client = memberAPI else { throw APIError.unauthorized }
+        let resolved = try await client.resolveCodexKey(
+            option: option,
+            load: { try self.memberKeychain.read(origin: client.origin) },
+            save: { try self.memberKeychain.save($0, origin: client.origin) }
+        )
+        bindCodexDevice(id: resolved.deviceID)
+        return resolved
+    }
+
+    func handleHandoffURL(_ url: URL) -> Int? {
+        guard url.scheme?.lowercased() == "sub2-codex",
+              url.host?.lowercased() == "connect" else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let first = parts.first, let deviceID = Int(first), deviceID > 0 else { return nil }
+        bindCodexDevice(id: deviceID)
+        return deviceID
     }
     func configure(server: String, replacementKey: String) throws {
         guard !memberSigningIn, !(memberMode && busy) else { throw APIError.invalidResponse }
@@ -212,6 +273,7 @@ final class QuotaStore: ObservableObject {
         gate = RequestGate()
         origin = normalized
         memberMode = false
+        memberAPI?.invalidate()
         memberAPI = nil
         memberBalance = nil
         memberLoaded = false
@@ -239,33 +301,49 @@ final class QuotaStore: ObservableObject {
         else { try SMAppService.mainApp.unregister() }
         objectWillChange.send()
     }
-    func read(force: Bool = false) {
+    func read(force: Bool = false, popoverVisible: Bool = false) {
         guard !memberSigningIn, !busy, Date() >= gate.readAfter, force || shouldShow else { return }
         if memberMode {
             guard let client = memberAPI else { return }
+            if !force && !popoverVisible && !codexRunning && Date().timeIntervalSince(lastMemberPollAt) < memberIdlePollInterval {
+                return
+            }
+            operation?.cancel()
+            generation = UUID()
+            let version = generation
+            lastMemberPollAt = Date()
             activity = .reading
-            operation = Task {
-                defer { activity = nil }
+            operation = Task { [weak self] in
+                defer {
+                    if let self, version == self.generation {
+                        self.activity = nil
+                    }
+                }
                 do {
-                    memberBalance = try await client.read(
+                    guard let self else { return }
+                    let balance = try await client.read(
                         load: { try self.memberKeychain.read(origin: client.origin) },
                         save: { try self.memberKeychain.save($0, origin: client.origin) })
-                    memberLoaded = true
-                    message = ""
-                    connectionFailed = false
-                    gate.success()
+                    guard !Task.isCancelled, version == self.generation else { return }
+                    self.memberBalance = balance
+                    self.memberLoaded = true
+                    self.message = ""
+                    self.connectionFailed = false
+                    self.gate.success()
                 } catch {
+                    guard let self, !Task.isCancelled, version == self.generation else { return }
                     let apiError = error as? APIError
                     if apiError == .unauthorized || apiError == .forbidden {
-                        memberBalance = nil
-                        memberLoaded = false
+                        self.memberBalance = nil
+                        self.memberLoaded = false
+                        self.memberAPI?.invalidate()
                         self.memberAPI = nil
-                        message = "成员登录已失效，请在设置中重新登录。"
+                        self.message = "成员登录已失效，请在设置中重新登录。"
                     } else {
-                        message = "暂时无法读取 Switchbox 成员额度。"
+                        self.message = "暂时无法读取 Switchbox 成员额度。"
                     }
-                    connectionFailed = true
-                    gate.failure(error, now: Date())
+                    self.connectionFailed = true
+                    self.gate.failure(error, now: Date())
                 }
             }
         } else {
