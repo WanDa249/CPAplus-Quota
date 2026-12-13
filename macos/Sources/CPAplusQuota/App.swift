@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private var settings: NSWindow?
     private var codex: NSWindow?
+    private var codexWindowSession: UUID?
+    private var codexWindowDevice: Int?
+    private var handoffTask: Task<Void, Never>?
     private var timer: Timer?
     private var changes: AnyCancellable?
     private var workspaceObservation: NSKeyValueObservation?
@@ -52,7 +55,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openCodex: { [weak self] in self?.showCodex() },
             openOfficialCodex: { [weak self] in self?.openOfficialCodex() }))
         changes = store.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.updateItem() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updateItem()
+                if let session = self.codexWindowSession, session != self.store.codexSessionID {
+                    self.codex?.close()
+                    self.codex = nil
+                    self.codexWindowSession = nil
+                    self.codexWindowDevice = nil
+                }
+            }
         }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didWakeNotification] {
@@ -71,14 +83,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if let deviceID = store.handleHandoffURL(url) {
-                if store.configured && store.memberMode {
-                    showCodex(preselectedDeviceID: deviceID)
-                } else {
-                    showSettings()
-                }
+        guard let handoff = urls.lazy.compactMap({ CodexHandoff(url: $0) }).first else { return }
+        guard store.configured, store.memberMode else { showSettings(); return }
+        handoffTask?.cancel()
+        let session = store.codexSessionID
+        handoffTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.store.validateHandoff(handoff, session: session)
+                self.showCodex(preselectedDeviceID: handoff.deviceID)
+            } catch is CancellationError {
                 return
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "无法打开此设备链接"
+                alert.informativeText = "请使用当前登录的团队站点和成员账号，返回网页重新复制设备链接。"
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
             }
         }
     }
@@ -219,12 +240,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showCodex(preselectedDeviceID: Int? = nil) {
         popover.performClose(nil)
-        if let codex, codex.isVisible {
+        if let codex, codex.isVisible, codexWindowSession == store.codexSessionID,
+           preselectedDeviceID == nil || codexWindowDevice == preselectedDeviceID || store.codexSwitchInProgress {
             codex.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         guard confirmLaunch(title: "打开团队 Codex？", detail: "将自动校验团队设备密钥，并可选择新窗口或勾选要带入的聊天。") else { return }
+        codex?.close()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 520),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "打开团队 Codex"
@@ -232,12 +255,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentViewController = NSHostingController(rootView: CodexView(
             origin: store.origin,
             store: store,
+            sessionID: store.codexSessionID,
+            openOfficial: { [weak self] in self?.openOfficialCodex() },
             preselectedDeviceID: preselectedDeviceID,
             close: { [weak window] in window?.performClose(nil) }
         ))
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.center()
         codex = window
+        codexWindowSession = store.codexSessionID
+        codexWindowDevice = preselectedDeviceID
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -247,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        handoffTask?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         workspaceObservation?.invalidate()
     }

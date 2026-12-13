@@ -13,6 +13,8 @@ struct CodexView: View {
 
     let origin: String
     var store: QuotaStore? = nil
+    var sessionID: UUID? = nil
+    var openOfficial: (() -> Void)? = nil
     var preselectedDeviceID: Int? = nil
     let close: () -> Void
 
@@ -30,9 +32,11 @@ struct CodexView: View {
     @State private var failedStep: String?
     @State private var copied = false
     @State private var imported: UUID?
+    @State private var legacyHomes: [URL] = []
     @State private var steps: [PipelineStep] = []
     @State private var logs: [String] = []
     @State private var activeTask: Task<Void, Never>?
+    @State private var canReopenOfficial = false
 
     private var visible: [CodexHistory.Chat] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,8 +46,8 @@ struct CodexView: View {
     }
 
     private var selectedOption: MemberAPI.CodexDeviceOption? {
-        guard let selectedOptionID else { return deviceOptions.first }
-        return deviceOptions.first(where: { $0.id == selectedOptionID }) ?? deviceOptions.first
+        guard let selectedOptionID else { return nil }
+        return deviceOptions.first(where: { $0.id == selectedOptionID })
     }
 
     private var hasKeyOrDevice: Bool {
@@ -72,6 +76,7 @@ struct CodexView: View {
                             get: { selectedOption?.id ?? 0 },
                             set: { selectedOptionID = $0 }
                         )) {
+                            Text("请选择此 Mac 的设备").tag(0)
                             ForEach(deviceOptions) { opt in
                                 Text(opt.createsDevice ? "新建设备 · \(opt.name)" : opt.name).tag(opt.id)
                             }
@@ -159,6 +164,17 @@ struct CodexView: View {
                 .disabled(busy)
             }.frame(height: 155)
 
+            if !legacyHomes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("旧版团队聊天仍在本机。旧版目录未记录成员归属，当前向导使用此账号的独立目录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("在访达中查看旧版团队目录") {
+                        NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
             Text("续聊时，所选聊天的历史会随请求发送给团队服务。")
                 .font(.caption).foregroundStyle(.secondary)
 
@@ -169,7 +185,7 @@ struct CodexView: View {
             HStack {
                 if failedStep != nil {
                     Button(copied ? "已复制完整排查报告" : "复制完整排查报告") {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.11"
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.12"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,
@@ -182,8 +198,8 @@ struct CodexView: View {
                         NSPasteboard.general.clearContents()
                         copied = NSPasteboard.general.setString(report, forType: .string)
                     }
-                } else if !loaded {
-                    Button("重新读取") { Task { await initialLoad() } }.disabled(busy)
+                } else if !loaded || store?.memberMode == true {
+                    Button("重新读取") { Task { await initialLoad() } }.disabled(busy || loadingDevices)
                 }
                 Spacer()
                 if busy {
@@ -193,8 +209,11 @@ struct CodexView: View {
                 } else {
                     if let imported {
                         Button("打开已导入聊天") {
-                            activeTask = Task { await reopenImported(imported) }
+                            activeTask = Task { await open(reopening: imported) }
                         }.disabled(!hasKeyOrDevice)
+                    }
+                    if canReopenOfficial, let openOfficial {
+                        Button("打开个人 Codex", action: openOfficial)
                     }
                     Button("关闭", action: close)
                     Button(selected.isEmpty ? "打开团队 Codex" : "导入并续聊（\(selected.count) 条）") {
@@ -211,6 +230,7 @@ struct CodexView: View {
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
         .task { await initialLoad() }
+        .onDisappear { activeTask?.cancel() }
     }
 
     @ViewBuilder
@@ -252,15 +272,16 @@ struct CodexView: View {
         appendLog(id, detail.isEmpty ? stepLabel(state) : detail)
     }
 
-    private func desktop() throws -> (URL, CodexHistory) {
+    @MainActor private func desktop(memberID: Int? = nil) async throws -> (URL, CodexHistory) {
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
-              CodexIdentity.verifiedBundle(at: app) else { throw CodexHistory.Failure.history }
+              await CodexIdentity.verifiedBundleAsync(at: app) else { throw CodexHistory.Failure.history }
+        try checkSession()
         let cli = app.appendingPathComponent("Contents/Resources/codex")
         guard FileManager.default.isExecutableFile(atPath: cli.path) else { throw CodexHistory.Failure.history }
         let path = ProcessInfo.processInfo.environment["CODEX_HOME"]
         let personal = path.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
-        return (app, CodexHistory(personal: personal, cli: cli, origin: try Endpoint.normalize(origin)))
+        return (app, CodexHistory(personal: personal, cli: cli, origin: try Endpoint.normalize(origin), memberID: memberID))
     }
 
     @MainActor private func initialLoad() async {
@@ -269,20 +290,30 @@ struct CodexView: View {
     }
 
     @MainActor private func loadDeviceOptions() async {
-        guard let store, store.memberMode else { return }
+        guard let store, let sessionID, store.memberMode, !loadingDevices else { return }
         loadingDevices = true
         defer { loadingDevices = false }
         do {
-            let options = try await store.listCodexDeviceOptions()
+            let options = try await store.listCodexDeviceOptions(session: sessionID, origin: origin)
+            try checkSession()
             deviceOptions = options
             let preferred = preselectedDeviceID ?? store.boundCodexDeviceID
-            if let preferred, options.contains(where: { $0.id == preferred }) {
+            if let preferred, options.contains(where: { $0.id == preferred && !$0.createsDevice }) {
                 selectedOptionID = preferred
-            } else {
+            } else if preferred == nil, options.count == 1 {
                 selectedOptionID = options.first?.id
+            } else {
+                selectedOptionID = nil
+            }
+            if preselectedDeviceID != nil && selectedOptionID == nil {
+                appendLog("devices", "链接指定的密钥不可用，请核对后选择当前设备。")
             }
             if options.isEmpty { manualKeyExpanded = true }
+        } catch is CancellationError {
+            return
         } catch {
+            deviceOptions = []
+            selectedOptionID = nil
             appendLog("devices", "自动拉取设备失败：\(error.localizedDescription)")
             manualKeyExpanded = true
         }
@@ -296,8 +327,12 @@ struct CodexView: View {
         status = "正在读取本机聊天…"
         defer { busy = false }
         do {
-            let (_, history) = try desktop()
-            chats = try await Task.detached { try history.chats() }.value
+            try checkSession()
+            let (_, history) = try await desktop()
+            let found = try await Task.detached { try history.chats() }.value
+            try checkSession()
+            chats = found
+            if store?.memberMode == true { legacyHomes = history.legacyHomes }
             loaded = true
             status = chats.isEmpty ? "这台 Mac 暂无可导入的本机聊天。" : ""
         } catch {
@@ -307,104 +342,142 @@ struct CodexView: View {
         }
     }
 
-    @MainActor private func resolveActiveKey() async throws -> String {
-        let manual = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !manual.isEmpty { return manual }
-        guard let store, let option = selectedOption else { throw APIError.invalidKey }
-        let resolved = try await store.resolveCodexKey(option: option)
-        return resolved.key
-    }
-
-    @MainActor private func reopenImported(_ threadID: UUID) async {
-        guard !busy else { return }
-        busy = true
-        failedStep = nil
-        copied = false
-        defer { busy = false; activeTask = nil }
-        do {
-            let activeKey = try await resolveActiveKey()
-            let (app, history) = try desktop()
-            try await launch(app, history: history, home: history.team, key: activeKey, target: threadID)
-            key = ""
-            close()
-        } catch {
-            failedStep = "打开已导入聊天"
-            status = error.localizedDescription
-            appendLog("reopen", error.localizedDescription)
+    @MainActor private func checkSession() throws {
+        try Task.checkCancellation()
+        if let store, let sessionID {
+            try store.checkCodexSession(sessionID, origin: origin)
         }
     }
 
-    @MainActor private func open() async {
-        if busy { return }
-        let choices = chats.filter { selected.contains($0.id) }
+    @MainActor private func resolveActiveKey() async throws -> (id: Int?, key: String) {
+        try checkSession()
+        let manual = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty { return (nil, manual) }
+        guard let store, let sessionID, let option = selectedOption else { throw APIError.invalidKey }
+        let resolved = try await store.resolveCodexKey(option: option, session: sessionID, origin: origin)
+        return (resolved.deviceID, resolved.key)
+    }
+
+    @MainActor private func open(reopening: UUID? = nil) async {
+        guard !busy else { return }
+        let choices = reopening == nil ? chats.filter { selected.contains($0.id) } : []
         busy = true
         failedStep = nil
         copied = false
+        canReopenOfficial = false
         logs.removeAll()
         steps = [
-            PipelineStep(id: "key", title: "校验团队设备与密钥"),
+            PipelineStep(id: "key", title: "校验设备密钥和模型目录"),
             PipelineStep(id: "quit", title: "检查并优雅退出旧 Codex 窗口"),
-            PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置与模型目录" : "写入配置并导入 \(choices.count) 条聊天"),
+            PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置" : "写入配置并导入 \(choices.count) 条聊天"),
             PipelineStep(id: "launch", title: "启动团队 Codex Desktop")
         ]
         var currentStepId = "key"
-        var currentStepTitle = "校验团队设备与密钥"
-        defer { busy = false; activeTask = nil }
+        var backup: CodexHistory.ConfigurationBackup?
+        var operation: UUID?
+        defer {
+            if let operation { store?.endCodexSwitch(operation) }
+            busy = false
+            activeTask = nil
+        }
         do {
-            updateStep("key", state: .active, detail: "获取并校验 GPT 分组密钥")
-            let activeKey = try await resolveActiveKey()
-            try Task.checkCancellation()
-            let (app, history) = try desktop()
-            updateStep("key", state: .done, detail: "团队密钥与官方 Codex 已校验")
+            if let store, let sessionID {
+                operation = try store.beginCodexSwitch(session: sessionID, origin: origin)
+            }
+            updateStep("key", state: .active, detail: "检查设备密钥和可用模型")
+            let memberID: Int?
+            if let store, store.memberMode {
+                guard let sessionID else { throw APIError.unauthorized }
+                memberID = try await store.codexMemberID(session: sessionID, origin: origin)
+            } else {
+                memberID = nil
+            }
+            let connection = try await resolveActiveKey()
+            let (app, history) = try await desktop(memberID: memberID)
+            let home = choices.isEmpty && reopening == nil ? history.clean : history.team
+            let configuration = try await history.prepareConfiguration(home: home, origin: origin, key: connection.key)
+            try checkSession()
+            updateStep("key", state: .done, detail: "设备密钥、模型目录和官方 Codex 已校验")
 
-            currentStepId = "quit"; currentStepTitle = "检查并优雅退出旧 Codex 窗口"
+            currentStepId = "quit"
             updateStep("quit", state: .active, detail: "请求运行中的旧 Codex 正常退出")
-            let exited = await CodexIdentity.requestGracefulQuitOfRunningCodex(timeoutSeconds: 6.0)
-            try Task.checkCancellation()
-            updateStep("quit", state: .done, detail: exited ? "旧窗口已就绪" : "部分旧窗口仍在运行，将以独立隔离目录启动")
+            canReopenOfficial = true
+            try await CodexIdentity.requestGracefulQuitOfRunningCodex()
+            try checkSession()
+            updateStep("quit", state: .done, detail: "旧窗口已退出")
 
-            currentStepId = "config"; currentStepTitle = "写入团队配置与导入聊天"
-            let home = choices.isEmpty ? history.clean : history.team
-            updateStep("config", state: .active, detail: "同步团队模型列表并写入配置")
-            try await history.configure(home: home, origin: origin, key: activeKey)
-            try Task.checkCancellation()
-            let result = try await Task.detached { try history.importChats(choices, key: activeKey) }.value
-            try Task.checkCancellation()
+            currentStepId = "config"
+            updateStep("config", state: .active, detail: "在独立目录写入团队配置")
+            backup = try configuration.install()
+            let importTask = Task.detached { try history.importChats(choices, key: connection.key) }
+            let result = try await withTaskCancellationHandler(operation: {
+                try await importTask.value
+            }, onCancel: {
+                importTask.cancel()
+            })
+            try checkSession()
+            if let first = result.imported.first { imported = first }
             if !result.failed.isEmpty {
+                let previous = backup
+                backup = nil
+                try previous?.restore()
                 updateStep("config", state: .failed, detail: "\(result.failed.count) 条聊天导入未完成")
-                failedStep = currentStepTitle
+                failedStep = "写入团队配置与导入聊天"
                 selected = Set(result.failed.keys)
                 status = "已导入 \(result.imported.count) 条，\(result.failed.count) 条未完成。" +
                     (result.failed.values.sorted().first.map { " " + $0 } ?? "")
-                if let first = result.imported.first { imported = first }
                 return
             }
-            if let first = result.imported.first { imported = first }
             updateStep("config", state: .done, detail: choices.isEmpty ? "团队配置已写入" : "已导入 \(result.imported.count) 条聊天")
 
-            currentStepId = "launch"; currentStepTitle = "启动团队 Codex Desktop"
+            currentStepId = "launch"
             updateStep("launch", state: .active, detail: "拉起团队 Codex 桌面应用")
-            try await launch(app, history: history, home: home, key: activeKey, target: result.imported.first)
+            try await launch(app, history: history, home: home, key: connection.key, target: reopening ?? result.imported.first)
+            backup = nil
+            if let id = connection.id, let store, let sessionID {
+                try store.bindCodexDevice(id: id, session: sessionID, origin: origin)
+            }
             updateStep("launch", state: .done, detail: "已启动")
             key = ""
             close()
-        } catch is CancellationError {
-            updateStep(currentStepId, state: .cancelled, detail: "用户已取消切换")
-            status = "已取消切换团队 Codex。"
         } catch {
-            updateStep(currentStepId, state: .failed, detail: error.localizedDescription)
-            failedStep = currentStepTitle
-            status = error.localizedDescription
+            let failure = error
+            do {
+                try backup?.restore()
+            } catch {
+                updateStep(currentStepId, state: .failed, detail: error.localizedDescription)
+                failedStep = "恢复团队配置"
+                status = error.localizedDescription
+                return
+            }
+            if failure is CancellationError {
+                updateStep(currentStepId, state: .cancelled, detail: "切换已取消")
+                status = "已取消切换团队 Codex。"
+            } else {
+                updateStep(currentStepId, state: .failed, detail: failure.localizedDescription)
+                failedStep = steps.first(where: { $0.id == currentStepId })?.title
+                status = failure.localizedDescription
+            }
         }
     }
 
     @MainActor private func launch(_ app: URL, history: CodexHistory, home: URL, key: String, target: UUID?) async throws {
+        try checkSession()
         let target = target?.uuidString.lowercased() ?? "new"
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.environment = history.launchEnvironment(home: home, key: key)
         configuration.arguments = ["--user-data-dir=" + home.appendingPathComponent("desktop").path,
                                    "codex://threads/" + target]
-        _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        let existingPIDs = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let started = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        do {
+            try checkSession()
+            guard !existingPIDs.contains(started.processIdentifier) else { throw CodexIdentity.QuitFailure.refused }
+            guard !started.isTerminated else { throw CodexHistory.Failure.launch }
+        } catch {
+            if !existingPIDs.contains(started.processIdentifier) { _ = started.terminate() }
+            throw error
+        }
     }
 }

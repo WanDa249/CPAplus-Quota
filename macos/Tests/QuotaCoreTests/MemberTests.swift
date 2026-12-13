@@ -131,6 +131,94 @@ final class MemberTests: XCTestCase {
         XCTAssertEqual(resolved.key, "sk-team-mac-key")
     }
 
+    func testHandoffRequiresAWebsiteAndMemberAndRetainsTheirIdentity() throws {
+        let url = try XCTUnwrap(URL(string: "sub2-codex://connect/77/32?site=https%3A%2F%2FTEAM.example.invalid%3A443"))
+        let handoff = try XCTUnwrap(CodexHandoff(url: url))
+        XCTAssertEqual(handoff.deviceID, 77)
+        XCTAssertEqual(handoff.memberID, 32)
+        XCTAssertEqual(handoff.origin, "https://team.example.invalid")
+        for text in [
+            "sub2-codex://connect/77/32",
+            "sub2-codex://connect/77?site=https://team.example.invalid",
+            "sub2-codex://connect/77/0?site=https://team.example.invalid",
+            "sub2-codex://connect/77/32?site=http://team.example.invalid",
+            "sub2-codex://connect/77/32?site=https://team.example.invalid&site=https://another.example.invalid"
+        ] {
+            XCTAssertNil(CodexHandoff(url: try XCTUnwrap(URL(string: text))), text)
+        }
+    }
+
+    @MainActor
+    func testOldWizardCannotAcquireOrReleaseAnotherSessionsSwitch() throws {
+        let store = QuotaStore(previewMemberBalance: nil, origin: "https://team.example.invalid")
+        let current = store.codexSessionID
+        XCTAssertThrowsError(try store.beginCodexSwitch(session: UUID(), origin: store.origin)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertThrowsError(try store.beginCodexSwitch(session: current, origin: "https://another.example.invalid")) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+
+        let active = try store.beginCodexSwitch(session: current, origin: store.origin)
+        XCTAssertThrowsError(try store.beginCodexSwitch(session: current, origin: store.origin))
+        store.endCodexSwitch(UUID())
+        XCTAssertThrowsError(try store.beginCodexSwitch(session: current, origin: store.origin))
+        store.endCodexSwitch(active)
+        let next = try store.beginCodexSwitch(session: current, origin: store.origin)
+        store.endCodexSwitch(next)
+    }
+
+    @MainActor
+    func testDeviceRestrictionIsRecheckedBeforeFetchingASecret() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let api = try MemberAPI(origin: "https://team.example.invalid", session: session)
+        defer { HeldProtocol.handler = nil; session.invalidateAndCancel() }
+
+        var requests: [String] = []
+        var device88Usable = true
+        HeldProtocol.handler = { pending in
+            let path = pending.request.url!.path
+            requests.append(path)
+            let response: String
+            switch path {
+            case "/api/v1/auth/refresh":
+                response = #"{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","expires_in":3600}"#
+            case "/api/v1/auth/me":
+                response = #"{"id":32}"#
+            case "/api/v1/keys/codex-devices":
+                response = """
+                {"items":[{"id":77,"name":"Limited","usable":false},
+                  {"id":88,"name":"Available","usable":\(device88Usable)}],"pages":1}
+                """
+            default:
+                XCTFail("Unexpected request: \(path)")
+                pending.finish(500, data: Data())
+                return
+            }
+            if path != "/api/v1/auth/refresh" {
+                XCTAssertEqual(pending.request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-access")
+            }
+            pending.finish(data: Data(("{\"code\":0,\"data\":" + response + "}").utf8))
+        }
+        let member = try await api.accountID(load: { "synthetic-old-refresh" }, save: { _ in })
+        XCTAssertEqual(member, 32)
+        let options = try await api.codexDeviceOptions(load: { "synthetic-refresh" }, save: { _ in })
+        XCTAssertEqual(options.map(\.id), [88])
+        device88Usable = false
+        do {
+            _ = try await api.resolveCodexKey(option: try XCTUnwrap(options.first), load: { "synthetic-refresh" }, save: { _ in })
+            XCTFail("A newly restricted device must not fetch a secret")
+        } catch {
+            XCTAssertEqual(error as? APIError, .forbidden)
+        }
+        let restricted = try await api.codexDeviceOptions(load: { "synthetic-refresh" }, save: { _ in })
+        XCTAssertTrue(restricted.isEmpty)
+        XCTAssertEqual(requests, ["/api/v1/auth/refresh", "/api/v1/auth/me",
+                                  "/api/v1/keys/codex-devices", "/api/v1/keys/codex-devices", "/api/v1/keys/codex-devices"])
+    }
+
     func testDiagnosticReportIncludesGuidanceAndSteps() {
         let report = CodexHistory.buildDiagnosticReport(
             appVersion: "0.1.11",

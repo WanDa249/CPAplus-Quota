@@ -89,6 +89,18 @@ public final class MemberAPI {
         }
     }
 
+    private struct MemberAccountDTO: Decodable {
+        let id: Int
+    }
+
+    public func accountID(load: () throws -> String?, save: (String) throws -> Void) async throws -> Int {
+        try await withFreshToken(load: load, save: save) {
+            let account: MemberAccountDTO = try await send("/auth/me", authorization: bearer)
+            guard account.id > 0 else { throw APIError.invalidResponse }
+            return account.id
+        }
+    }
+
     private struct CodexGroupDTO: Decodable {
         let id: Int
         let name: String
@@ -102,6 +114,7 @@ public final class MemberAPI {
         let key: String?
         let status: String?
         let group: CodexGroupDTO?
+        let usable: Bool?
     }
 
     private struct CodexKeyPageDTO: Decodable {
@@ -191,19 +204,8 @@ public final class MemberAPI {
 
     public func codexDeviceOptions(load: () throws -> String?, save: (String) throws -> Void) async throws -> [CodexDeviceOption] {
         try await withFreshToken(load: load, save: save) {
-            var devices: [CodexDeviceOption] = []
-            var page = 1
-            while true {
-                let result: CodexKeyPageDTO = try await send("/keys/codex-devices?page_size=100&page=\(page)", authorization: bearer)
-                for item in result.items ?? [] where item.id > 0 {
-                    let label = (item.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? item.name! : "Codex")
-                    devices.append(CodexDeviceOption(id: item.id, name: "\(label) #\(item.id)", createsDevice: false))
-                }
-                let totalPages = result.pages ?? 1
-                if page >= totalPages { break }
-                page += 1
-            }
-            if !devices.isEmpty { return devices }
+            let existing = try await existingCodexDevices()
+            if existing.hasDevices { return existing.options }
             let groups: [CodexGroupDTO] = try await send("/groups/available", authorization: bearer)
             return groups
                 .filter { $0.id > 0 && $0.status == "active" && $0.platform == "openai" }
@@ -211,14 +213,38 @@ public final class MemberAPI {
         }
     }
 
+    private func existingCodexDevices() async throws -> (hasDevices: Bool, options: [CodexDeviceOption]) {
+        var devices: [CodexDeviceOption] = []
+        var hasDevices = false
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let result: CodexKeyPageDTO = try await send("/keys/codex-devices?page_size=100&page=\(page)", authorization: bearer)
+            for item in result.items ?? [] where item.id > 0 {
+                hasDevices = true
+                guard item.usable != false else { continue }
+                let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = name.flatMap { $0.isEmpty ? nil : $0 } ?? "Codex"
+                devices.append(CodexDeviceOption(id: item.id, name: "\(label) #\(item.id)", createsDevice: false))
+            }
+            if page >= (result.pages ?? 1) { return (hasDevices, devices) }
+            page += 1
+        }
+    }
+
     public func resolveCodexKey(option: CodexDeviceOption, load: () throws -> String?, save: (String) throws -> Void) async throws -> (deviceID: Int, key: String) {
         try await withFreshToken(load: load, save: save) {
+            try Task.checkCancellation()
+            let existing = try await existingCodexDevices()
+            try Task.checkCancellation()
             let deviceID: Int
             if option.createsDevice {
+                guard !existing.hasDevices else { throw APIError.forbidden }
                 let created: CodexKeyDTO = try await send("/keys/codex-devices", jsonBody: ["group_id": option.id], authorization: bearer)
                 guard created.id > 0 else { throw APIError.invalidResponse }
                 deviceID = created.id
             } else {
+                guard existing.options.contains(where: { $0.id == option.id }) else { throw APIError.forbidden }
                 deviceID = option.id
             }
             let detail: CodexKeyDTO = try await send("/keys/\(deviceID)", authorization: bearer)

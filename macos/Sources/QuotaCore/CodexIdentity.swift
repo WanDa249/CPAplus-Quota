@@ -26,28 +26,42 @@ public enum CodexIdentity {
         }.value
     }
 
+    public enum QuitFailure: LocalizedError {
+        case refused
+        public var errorDescription: String? {
+            "旧 Codex 未退出。请保存工作并使用 Command + Q 退出，随后重试。"
+        }
+    }
+
     @MainActor
-    public static func requestGracefulQuitOfRunningCodex(timeoutSeconds: Double = 6.0) async -> Bool {
+    public static func requestGracefulQuitOfRunningCodex(timeoutSeconds: Double = 6.0) async throws {
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.bundleIdentifier == bundleID && !$0.isTerminated
         }
-        guard !running.isEmpty else { return true }
+        guard !running.isEmpty else { return }
         var targets: [NSRunningApplication] = []
         for app in running {
-            guard let url = app.bundleURL else { continue }
-            if await verifiedBundleAsync(at: url) {
-                targets.append(app)
+            guard let url = app.bundleURL else {
+                if app.isTerminated { continue }
+                throw QuitFailure.refused
             }
+            let trusted = await verifiedBundleAsync(at: url)
+            try Task.checkCancellation()
+            if app.isTerminated { continue }
+            guard trusted else { throw QuitFailure.refused }
+            targets.append(app)
         }
-        guard !targets.isEmpty else { return true }
+        try Task.checkCancellation()
+        var refused = false
         for app in targets where !app.isTerminated {
-            _ = app.terminate()
+            if !app.terminate() && !app.isTerminated { refused = true }
         }
+        if refused { throw QuitFailure.refused }
         let deadline = Date().addingTimeInterval(max(0.5, timeoutSeconds))
         while Date() < deadline {
-            if targets.allSatisfy(\.isTerminated) { return true }
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            if targets.allSatisfy(\.isTerminated) { return }
+            try await Task.sleep(nanoseconds: 150_000_000)
         }
-        return targets.allSatisfy(\.isTerminated)
+        guard targets.allSatisfy(\.isTerminated) else { throw QuitFailure.refused }
     }
 }

@@ -19,11 +19,14 @@ public struct CodexHistory {
     }
 
     public enum Failure: LocalizedError {
-        case history, catalog
+        case history, catalog, launch, switchInProgress, configurationRecovery
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
+            case .launch: return "团队 Codex 启动后立即退出。请检查官方 Codex 是否可正常打开，再重试团队连接。"
+            case .switchInProgress: return "上一次 Codex 切换正在收尾，请稍后重试。"
+            case .configurationRecovery: return "未能恢复团队 Codex 配置。个人环境未修改，请检查团队目录权限后重试。"
             }
         }
     }
@@ -31,22 +34,32 @@ public struct CodexHistory {
     public let personal: URL
     public let cli: URL
     private let scope: URL
+    private let siteScope: URL
     public var team: URL { scope.appendingPathComponent("chats", isDirectory: true) }
     public var clean: URL { scope.appendingPathComponent("clean", isDirectory: true) }
+    public var legacyHomes: [URL] {
+        ["chats", "clean"].map { siteScope.appendingPathComponent($0, isDirectory: true) }
+            .filter { files.fileExists(atPath: $0.path) }
+    }
     private let files = FileManager.default
     typealias Object = [String: Any]
 
-    public init(personal: URL, cli: URL, origin: String) {
+    public init(personal: URL, cli: URL, origin: String, memberID: Int? = nil) {
         self.personal = personal.resolvingSymlinksInPath()
         self.cli = cli
         let digest = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.scope = self.personal.appendingPathComponent("switchbox", isDirectory: true)
+        let site = self.personal.appendingPathComponent("switchbox", isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
+        self.siteScope = site
+        self.scope = memberID.map {
+            site.appendingPathComponent("members", isDirectory: true).appendingPathComponent(String($0), isDirectory: true)
+        } ?? site
     }
 
     private func environment(_ home: URL, key: String? = nil) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         for name in ["CODEX_SQLITE_HOME", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY",
+                     "OPENAI_BASE_URL", "CODEX_ELECTRON_USER_DATA_PATH", "SUB2_CODEX_API_KEY",
                      "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH", "SWITCHBOX_MODEL_KEY"] {
             env.removeValue(forKey: name)
         }
@@ -207,7 +220,66 @@ public struct CodexHistory {
         return lines.joined(separator: "\n")
     }
 
-    public func configure(home: URL, origin: String, key: String) async throws {
+    public struct PreparedConfiguration {
+        let home: URL
+        let catalog: Data
+        let config: Data
+
+        public func install() throws -> ConfigurationBackup {
+            try Task.checkCancellation()
+            let files = FileManager.default
+            try files.createDirectory(at: home, withIntermediateDirectories: true)
+            let targets = [(home.appendingPathComponent("switchbox-models.json"), catalog),
+                           (home.appendingPathComponent("config.toml"), config)]
+            let entries = try targets.map { url, contents in
+                let previous: Data? = files.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+                return ConfigurationBackup.Entry(url: url, installed: contents, previous: previous)
+            }
+            var written: [ConfigurationBackup.Entry] = []
+            do {
+                for entry in entries {
+                    try entry.installed.write(to: entry.url, options: .atomic)
+                    written.append(entry)
+                }
+            } catch {
+                try ConfigurationBackup(entries: written).restore()
+                throw error
+            }
+            return ConfigurationBackup(entries: written)
+        }
+    }
+
+    public struct ConfigurationBackup {
+        struct Entry {
+            let url: URL
+            let installed: Data
+            let previous: Data?
+        }
+        let entries: [Entry]
+
+        public func restore() throws {
+            var failed = false
+            for entry in entries.reversed() {
+                do {
+                    // Preserve changes written by another process after the install.
+                    guard try Data(contentsOf: entry.url) == entry.installed else {
+                        failed = true
+                        continue
+                    }
+                    if let previous = entry.previous {
+                        try previous.write(to: entry.url, options: .atomic)
+                    } else {
+                        try FileManager.default.removeItem(at: entry.url)
+                    }
+                } catch {
+                    failed = true
+                }
+            }
+            if failed { throw Failure.configurationRecovery }
+        }
+    }
+
+    public func prepareConfiguration(home: URL, origin: String, key: String) async throws -> PreparedConfiguration {
         guard Endpoint.validKey(key) else { throw APIError.invalidKey }
         let origin = try Endpoint.normalize(origin)
         let cliURL = self.cli
@@ -227,6 +299,7 @@ public struct CodexHistory {
             guard process.terminationStatus == 0 else { throw Failure.catalog }
             return String(decoding: data, as: UTF8.self)
         }.value
+        try Task.checkCancellation()
         guard let range = versionText.range(of: #"[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression),
               let url = URL(string: origin + "/v1/models?client_version=" + String(versionText[range])) else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
@@ -244,7 +317,7 @@ public struct CodexHistory {
             return slug
         }
         guard let defaultModel = available.first else { throw Failure.catalog }
-        try files.createDirectory(at: home, withIntermediateDirectories: true)
+        try Task.checkCancellation()
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
         let catalogPath = String(decoding: try JSONEncoder().encode(catalogURL.path), as: UTF8.self)
         let version = versionText[range].split(separator: ".").compactMap { Int($0) }
@@ -264,8 +337,11 @@ public struct CodexHistory {
         supports_websockets = false
         requires_openai_auth = false
         """
-        try catalog.write(to: catalogURL, options: .atomic)
-        try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        return PreparedConfiguration(home: home, catalog: catalog, config: Data(config.utf8))
+    }
+
+    public func configure(home: URL, origin: String, key: String) async throws {
+        _ = try await prepareConfiguration(home: home, origin: origin, key: key).install()
     }
 
     public struct ImportResult: Sendable {
@@ -276,6 +352,7 @@ public struct CodexHistory {
     public func importChats(_ chats: [Chat], key: String) throws -> ImportResult {
         var result = ImportResult()
         guard !chats.isEmpty else { return result }
+        try Task.checkCancellation()
         let saved = try list(team, archived: false, key: key) + list(team, archived: true, key: key)
         let personalRows = try list(personal, archived: false) + list(personal, archived: true)
         let paths = Dictionary(personalRows.compactMap { row -> (UUID, URL)? in
@@ -286,6 +363,7 @@ public struct CodexHistory {
         let savedByID = Self.savedChatIndex(saved)
         var prepared: [(Chat, UUID, Bool)] = []
         for chat in chats {
+            try Task.checkCancellation()
             do {
                 let prior = savedByID[chat.id]
                 let id = prior?.id ?? chat.id
@@ -303,6 +381,7 @@ public struct CodexHistory {
                                   "name": item.0.title.isEmpty ? "未命名聊天" : item.0.title])
         }
         guard !requests.isEmpty else { return result }
+        try Task.checkCancellation()
         let replies = try run(team, ["-c", "features.plugins=false", "app-server"], key: key,
                               requests: requests, allowRejected: true)
         let indexed = zip(prepared, replies).compactMap { item, reply -> (Chat, UUID, Bool)? in
@@ -314,9 +393,11 @@ public struct CodexHistory {
         }
         let pending = indexed.filter { $0.2 }
         if !pending.isEmpty {
+            try Task.checkCancellation()
             do { try migrate(pending.map { $0.1 }, key: key) }
             catch {
                 for (chat, id, _) in pending {
+                    try Task.checkCancellation()
                     do { try migrate([id], key: key) }
                     catch { result.failed[chat.id] = error.localizedDescription }
                 }
