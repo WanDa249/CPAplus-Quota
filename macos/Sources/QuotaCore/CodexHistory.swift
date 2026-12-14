@@ -327,7 +327,9 @@ public struct CodexHistory {
 
     public static func renderConfig(home: URL, origin: String, defaultModel: String) throws -> Data {
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
-        let catalogPath = String(decoding: try JSONEncoder().encode(catalogURL.path), as: UTF8.self)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let catalogPath = String(decoding: try encoder.encode(catalogURL.path), as: UTF8.self)
         // Always point custom providers at the local switchbox-models.json snapshot written on
         // launch; Codex CLI >= 0.173 returns an empty model/list when only model_catalog_url is
         // set with requires_openai_auth = false.
