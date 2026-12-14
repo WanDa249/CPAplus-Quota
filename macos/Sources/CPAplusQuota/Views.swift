@@ -12,15 +12,19 @@ struct QuotaDetail: View {
     let openSettings: () -> Void
     var openCodex: () -> Void = {}
     var openOfficialCodex: () -> Void = {}
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 8) {
-                SwitchboxBrandMark(size: 20)
-                VStack(alignment: .leading, spacing: 0) {
+                SwitchboxBrandMark(size: 22)
+                VStack(alignment: .leading, spacing: 0.5) {
                     Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度")
                         .font(.system(size: 13, weight: .semibold))
                     if store.memberMode, let host = URL(string: store.origin)?.host, !host.isEmpty {
-                        Text(host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(host)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
                 Spacer()
@@ -36,10 +40,11 @@ struct QuotaDetail: View {
                 .buttonStyle(MacIconButtonStyle())
                 .help("设置")
             }
+
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 6) {
                     if store.memberMode {
-                        AtelierCard(accented: true, spacing: 6, padding: 10) {
+                        AtelierCard(accented: true, spacing: 5.5, padding: 10) {
                             if let balance = store.memberBalance, let percent = balance.remainingPercent {
                                 HStack(alignment: .center) {
                                     Text("团队周期额度")
@@ -79,7 +84,7 @@ struct QuotaDetail: View {
                                 }
                                 if !store.connectionFailed, let account = balance.lastUpstreamAccount {
                                     HStack(spacing: 6) {
-                                        Text("最近一次请求使用的账号")
+                                        Text("最近一次请求账号")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         Spacer(minLength: 4)
@@ -87,14 +92,14 @@ struct QuotaDetail: View {
                                             .font(.caption2.weight(.medium))
                                             .lineLimit(1)
                                             .truncationMode(.tail)
-                                            .padding(.horizontal, 6)
+                                            .padding(.horizontal, 6.5)
                                             .padding(.vertical, 2)
-                                            .background(Color.primary.opacity(0.05))
+                                            .background(Color.primary.opacity(0.055))
                                             .clipShape(Capsule())
                                             .help(account.label)
                                     }
                                 }
-                                Divider().opacity(0.6)
+                                MacHairlineDivider()
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         ledgerCell("本周期总额", value: balance.limit.formatted(.number))
@@ -123,43 +128,37 @@ struct QuotaDetail: View {
                                         text: balance.frozen > 0
                                             ? "可用额度不足，含 \(balance.frozen.formatted(.number)) 待核对冻结，请联系管理员。"
                                             : "本周期可用额度不足，请联系团队管理员。",
-                                        tone: .danger
+                                        tone: .danger,
+                                        compact: true
                                     )
                                 } else if balance.frozen > 0 {
                                     AtelierBanner(
                                         text: "有 \(balance.frozen.formatted(.number)) 单位冻结待核对。",
-                                        tone: .warning
+                                        tone: .warning,
+                                        compact: true
                                     )
                                 }
                                 if balance.reserved > 0 {
                                     AtelierBanner(
                                         text: "有请求结算中（在途预占 \(balance.reserved.formatted(.number))）。",
-                                        tone: .info
+                                        tone: .info,
+                                        compact: true
                                     )
                                 }
                             } else {
-                                if !store.connectionFailed {
-                                    if store.memberLoaded {
-                                        Label("本周期未分配额度", systemImage: "calendar.badge.clock").font(.headline)
-                                        Text("请联系团队管理员分配额度，完成后点「刷新额度」。")
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        Text(store.configured ? "等待额度更新。" : "请在设置中登录 Switchbox 成员账号。")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
+                                memberEmptyState
                                 if let balance = store.memberBalance {
                                     if balance.frozen > 0 {
-                                        AtelierBanner(text: "部分额度待核对（\(balance.frozen.formatted(.number))）。", tone: .warning)
+                                        AtelierBanner(text: "部分额度待核对（\(balance.frozen.formatted(.number))）。", tone: .warning, compact: true)
                                     }
                                     if balance.reserved > 0 {
-                                        AtelierBanner(text: "有请求正在结算。", tone: .info)
+                                        AtelierBanner(text: "有请求正在结算。", tone: .info, compact: true)
                                     }
                                 }
                             }
                         }
                     } else if let account = store.account {
-                        AtelierCard(accented: true) {
+                        AtelierCard(accented: true, spacing: 8, padding: 12) {
                             HStack(alignment: .center, spacing: 8) {
                                 Text(store.label(account)).font(.headline).lineLimit(2).textSelection(.enabled)
                                 Spacer(minLength: 4)
@@ -176,7 +175,7 @@ struct QuotaDetail: View {
                             if store.result?.selectionSupported == true {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(store.selectionText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                    HStack {
+                                    HStack(spacing: 6) {
                                         Button(store.activity == .selecting ? "切换中…" : "优先使用并主显示") { store.preferAccount(account.alias) }.disabled(!store.canPreferAccount)
                                             .help("更改当前 API Key 的优先调用账号；同一 Key 的其他设备也会看到此选择。临时失败仍可在授权池内回退。")
                                         Button("恢复自动排序") { store.preferAccount(nil) }
@@ -184,38 +183,58 @@ struct QuotaDetail: View {
                                     }.controlSize(.small)
                                 }
                             }
+                            MacHairlineDivider()
                             if let window = account.fiveHour { quotaRow("五小时剩余", window: window, account: account) }
                             if let window = account.weekly { quotaRow("周剩余", window: window, account: account) }
                             if account.fiveHour == nil && account.weekly == nil {
-                                Text("额度待更新").foregroundStyle(.secondary)
+                                Text("额度待更新").font(.callout).foregroundStyle(.secondary)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 if !account.cacheState.isEmpty {
                                     AtelierBanner(
                                         text: account.cacheState,
-                                        tone: account.cacheStatus == "error" ? .danger : .warning
+                                        tone: account.cacheStatus == "error" ? .danger : .warning,
+                                        compact: true
                                     )
                                 } else if store.expired && account.stale != true {
-                                    AtelierBanner(text: "缓存过期 · 非实时额度", tone: .warning)
+                                    AtelierBanner(text: "缓存过期 · 非实时额度", tone: .warning, compact: true)
                                 }
-                                Text(parseDate(account.lastSuccessAt) == nil ? "额度尚未更新" : "额度更新于 \(localTime(account.lastSuccessAt))")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "clock")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(parseDate(account.lastSuccessAt) == nil ? "额度尚未更新" : "额度更新于 \(localTime(account.lastSuccessAt))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     } else {
-                        AtelierCard(accented: false) {
-                            Text(store.configured ? "暂无授权账号或额度缓存" : "请先设置 HTTPS 服务地址与 CPA API Key。")
-                                .foregroundStyle(.secondary)
+                        AtelierCard(accented: false, spacing: 10, padding: 18) {
+                            VStack(spacing: 10) {
+                                MacHeroIconBadge(systemName: "key.fill", color: AtelierTheme.accentControl, size: 40)
+                                Text(store.configured ? "暂无授权账号或额度缓存" : "尚未连接 CPA 服务")
+                                    .font(.headline)
+                                    .multilineTextAlignment(.center)
+                                Text(store.configured ? "请稍后点击下方「刷新额度」，或在设置中核对服务地址。" : "请前往设置填写 HTTPS 服务地址与 CPA API Key。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
                         }
                     }
                     if !store.message.isEmpty {
                         AtelierBanner(
                             text: store.message,
-                            tone: store.connectionFailed ? .danger : .info
+                            tone: store.connectionFailed ? .danger : .info,
+                            compact: true
                         )
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+
             if store.memberMode {
                 if store.showsMemberSummary {
                     HStack(spacing: 6) {
@@ -244,14 +263,14 @@ struct QuotaDetail: View {
                     }
                 }
                 Button(action: store.showsMemberSummary ? openCodex : openSettings) {
-                    Label(store.showsMemberSummary ? "打开团队 Codex" : "登录 Switchbox", systemImage: "arrow.up.right.square")
+                    Label(store.showsMemberSummary ? "打开团队 Codex" : "登录 Switchbox", systemImage: store.showsMemberSummary ? "arrow.up.right.square" : "person.crop.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .buttonStyle(AtelierPrimaryButton())
                 .disabled(store.memberSigningIn)
             }
-            Divider().opacity(0.6)
+            MacHairlineDivider()
             HStack(spacing: 8) {
                 Button(action: openOfficialCodex) {
                     Label("个人 Codex", systemImage: "macwindow")
@@ -262,11 +281,15 @@ struct QuotaDetail: View {
                 .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
                 Spacer()
                 if !store.memberMode {
-                    Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }
-                        .font(.caption)
-                        .foregroundStyle(AtelierTheme.accent)
-                        .buttonStyle(MacHoverMenuButtonStyle())
-                        .disabled(!store.canRefresh)
+                    Button {
+                        store.refresh()
+                    } label: {
+                        Label(store.activity == .refreshing ? "查询中…" : "刷新额度", systemImage: "arrow.clockwise")
+                            .font(.caption)
+                            .foregroundStyle(AtelierTheme.accent)
+                    }
+                    .buttonStyle(MacHoverMenuButtonStyle())
+                    .disabled(!store.canRefresh)
                 }
                 if Date() < store.gate.refreshAfter { Text("冷却中").font(.caption2).foregroundStyle(.secondary) }
                 Button {
@@ -280,10 +303,49 @@ struct QuotaDetail: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .frame(width: 350, height: 440)
         .background(NativeMacSurface(material: .popover))
         .tint(AtelierTheme.accentControl)
+    }
+
+    @ViewBuilder
+    private var memberEmptyState: some View {
+        if !store.connectionFailed {
+            VStack(spacing: 10) {
+                if store.memberLoaded {
+                    MacHeroIconBadge(systemName: "calendar.badge.clock", color: AtelierTheme.warning, size: 40)
+                    Text("本周期未分配额度")
+                        .font(.headline)
+                    Text("请联系团队管理员分配周期预算，完成后点击下方「刷新」。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if store.configured {
+                    ProgressView().controlSize(.regular)
+                    Text("正在同步团队额度…")
+                        .font(.headline)
+                    if let host = URL(string: store.origin)?.host, !host.isEmpty {
+                        Text(host)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    MacHeroIconBadge(systemName: "person.crop.circle.badge.checkmark", color: AtelierTheme.accentControl, size: 42)
+                    Text("登录 Switchbox 成员账号")
+                        .font(.headline)
+                    Text("连接团队站点后，即可在菜单栏实时查看周期额度并一键启动团队 Codex。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 22)
+            .padding(.horizontal, 6)
+        }
     }
 
     private func ledgerCell(_ label: String, value: String, tint: Color? = nil) -> some View {
@@ -298,6 +360,10 @@ struct QuotaDetail: View {
         .padding(.vertical, 3.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.04))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
@@ -318,17 +384,18 @@ struct QuotaDetail: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(tone?.text ?? AtelierTheme.neutral)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 2.5)
         .background(tone?.fill ?? Color(nsColor: AtelierTheme.dynamicNSColor(light: 0xEFEFEA, dark: 0x232825)))
         .clipShape(Capsule())
     }
+
     private func quotaRow(_ title: String, window: QuotaWindow, account: QuotaAccount) -> some View {
         let usable = account.usable && account.supported == true && account.cacheStatus != "error"
         let tintColor = window.remainingPercent.map { AtelierTheme.quotaColor(percent: $0, usable: usable) } ?? AtelierTheme.neutral
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(title).font(.subheadline)
+                Text(title).font(.subheadline.weight(.medium))
                 Spacer()
                 Text(window.percent)
                     .monospacedDigit()
@@ -339,11 +406,11 @@ struct QuotaDetail: View {
                 GeometryReader { geo in
                     let fillW = max(0, geo.size.width * CGFloat(value) / 100.0)
                     ZStack(alignment: .leading) {
-                        Capsule().fill(AtelierTheme.cardBorder)
+                        Capsule().fill(Color.primary.opacity(0.09))
                         Capsule().fill(tintColor).frame(width: fillW)
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 6.5)
                 .accessibilityLabel(title).accessibilityValue(window.percent)
             }
             Text("\(localTime(window.resetAt)) 重置").font(.caption).foregroundStyle(.secondary)
@@ -425,115 +492,220 @@ struct SettingsView: View {
     @State private var noteName = ""
     @State private var feedback = ""
 
-    private var appVersionLabel: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.16"
-        return "macOS \(short)-beta · 未签名测试构建"
+    private var appVersionNumber: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.17"
+    }
+
+    static func previewLogin(store: QuotaStore) -> SettingsView {
+        var view = SettingsView(store: store, closeSettings: {})
+        view._server = State(initialValue: store.origin)
+        view._email = State(initialValue: "member@team.example")
+        return view
+    }
+
+    static func previewVerification(store: QuotaStore) -> SettingsView {
+        var view = SettingsView(store: store, closeSettings: {})
+        view._server = State(initialValue: store.origin)
+        view._verification = State(initialValue: true)
+        return view
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                SwitchboxBrandMark(size: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Switchbox 额度助手").font(.title3.weight(.semibold))
-                    Text(appVersionLabel).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                SwitchboxBrandMark(size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("Switchbox 额度助手")
+                            .font(.title3.weight(.semibold))
+                        Text("v\(appVersionNumber) Beta")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06))
+                            .clipShape(Capsule())
+                    }
+                    Text("macOS 原生测试构建 · 未签名")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            .padding(.top, 12)
-            .padding(.horizontal, 20)
+            .padding(.top, 26)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 14)
+
+            MacHairlineDivider()
+
             Form {
-                Section("账号") {
-                    Picker("服务类型", selection: $member) {
-                        Text("Switchbox 成员").tag(true)
-                        Text("CPA API Key").tag(false)
-                    }.pickerStyle(.segmented).labelsHidden().disabled(store.memberSigningIn || verification)
+                Section("账号与连接") {
+                    HStack(spacing: 10) {
+                        MacSettingsIconBadge(systemName: "person.2.fill", color: AtelierTheme.accentControl)
+                        Text("服务类型")
+                        Spacer()
+                        Picker("服务类型", selection: $member) {
+                            Text("Switchbox 成员").tag(true)
+                            Text("CPA API Key").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 224)
+                        .disabled(store.memberSigningIn || verification)
+                    }
                     if member {
                         memberSettings
                     } else {
-                        TextField("HTTPS 服务根地址", text: $server).textFieldStyle(.roundedBorder)
-                        SecureField("CPA API Key", text: $key).textFieldStyle(.roundedBorder)
-                        Text("密钥仅存于本机钥匙串。同一服务留空保留密钥；更换服务必须重新输入。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        HStack {
+                        LabeledContent("服务地址") {
+                            TextField("https://sub2.ecanda.top", text: $server)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        LabeledContent("CPA API Key") {
+                            SecureField("输入 CPA API Key", text: $key)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("密钥仅存于本机钥匙串。同一服务留空保留密钥；更换服务需重新输入。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 8) {
+                            Button("删除密钥") {
+                                do { try store.forgetKey(); key = ""; feedback = "已删除。" }
+                                catch { feedback = error.localizedDescription }
+                            }
+                            .disabled(!store.configured)
+                            Spacer()
                             Button("保存并连接") {
                                 do { try store.configure(server: server, replacementKey: key); key = ""; server = store.origin; feedback = "已保存。" }
                                 catch { feedback = error.localizedDescription }
                             }
                             .buttonStyle(AtelierPrimaryButton())
                             .keyboardShortcut(.defaultAction)
-                            Button("删除当前服务密钥") {
-                                do { try store.forgetKey(); key = ""; feedback = "已删除。" }
-                                catch { feedback = error.localizedDescription }
-                            }.disabled(!store.configured)
                         }
                     }
                 }
+
                 Section("偏好设置") {
-                    Toggle("始终显示菜单栏额度", isOn: $store.alwaysShow)
-                    if !store.alwaysShow {
-                        Text("仅在 Codex 运行时显示。隐藏后可从访达重新打开设置。")
-                            .font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .center, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "menubar.rectangle", color: Color(nsColor: .systemBlue))
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("始终显示菜单栏额度")
+                            Text(store.alwaysShow ? "在菜单栏常驻显示当前周期剩余比例" : "仅在 Codex 运行时显示；隐藏后可从访达打开设置")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("始终显示菜单栏额度", isOn: $store.alwaysShow)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
                     }
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 2) {
+
+                    HStack(alignment: .center, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "power", color: Color(nsColor: .systemGreen))
+                        VStack(alignment: .leading, spacing: 1.5) {
                             Text("随登录启动")
-                            Text(store.loginStatus).font(.caption).foregroundStyle(.secondary)
+                            Text(store.loginStatus)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                         HStack(spacing: 6) {
                             Button("启用") { changeLogin(true) }
                             Button("停用") { changeLogin(false) }
-                        }.controlSize(.small)
+                        }
+                        .controlSize(.small)
                     }
                     if store.loginStatus.contains("批准") {
-                        Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
+                        Button {
+                            SMAppService.openSystemSettingsLoginItems()
+                        } label: {
+                            Label("打开系统登录项设置", systemImage: "arrow.up.right.square")
+                                .font(.callout)
+                        }
                     }
-                    Toggle("打开个人 Codex 或关闭已有 Codex 窗口前确认", isOn: $confirmCodexLaunch)
+
+                    HStack(alignment: .center, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "checkmark.shield.fill", color: Color(nsColor: .systemOrange))
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("启动或切换 Codex 前确认")
+                            Text("打开个人 Codex 或关闭已有窗口前提醒保存工作")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("打开个人 Codex 或关闭已有 Codex 窗口前确认", isOn: $confirmCodexLaunch)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
                 }
-                Section {
-                    if let account = store.account {
+
+                if !member, let account = store.account {
+                    Section("账号显示与备注") {
                         Picker("主显示账号", selection: Binding(get: { account.alias }, set: { store.select($0); editNote($0) })) {
                             ForEach(store.result?.accounts ?? []) { Text(store.label($0)).tag($0.alias) }
                         }
                         Text("此选择仅切换显示。优先调用及恢复自动排序请在菜单栏详情中操作。")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("备注对象：" + noteName).font(.caption).lineLimit(2)
-                        if noteAlias != account.alias {
-                            Button("改为编辑当前显示账号") { editNote(account.alias) }.controlSize(.small)
+                        LabeledContent("备注对象") {
+                            HStack(spacing: 8) {
+                                Text(noteName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                if noteAlias != account.alias {
+                                    Button("切换至当前") { editNote(account.alias) }.controlSize(.small)
+                                }
+                            }
                         }
-                        TextField("本地备注（最多40字）", text: $note).textFieldStyle(.roundedBorder).onSubmit(saveNote)
-                        Button("保存备注", action: saveNote)
-                            .disabled(!store.canSaveNote(alias: noteAlias, origin: noteOrigin))
+                        LabeledContent("本地备注") {
+                            HStack(spacing: 8) {
+                                TextField("最多 40 字", text: $note)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit(saveNote)
+                                Button("保存", action: saveNote)
+                                    .disabled(!store.canSaveNote(alias: noteAlias, origin: noteOrigin))
+                            }
+                        }
                     }
                 }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+
             let notice = feedback.isEmpty || (member && store.memberMode && store.connectionFailed) ? store.message : feedback
             if !notice.isEmpty && (!member || memberError.isEmpty) {
                 let isErr = store.connectionFailed || notice.contains("失败") || notice.contains("无法") || notice.contains("无效") || notice.contains("不可用")
                 AtelierBanner(text: notice, tone: isErr ? .danger : .info)
                     .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
             }
-            Divider().opacity(0.6)
+
+            MacHairlineDivider()
+
             HStack {
-                Button("退出程序") { NSApp.terminate(nil) }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(MacHoverMenuButtonStyle())
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    Label("退出程序", systemImage: "power")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(MacHoverMenuButtonStyle())
                 Spacer()
-                Button("关闭设置", action: closeSettings).keyboardShortcut(.cancelAction)
+                Button("关闭设置", action: closeSettings)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 14)
+            .padding(.vertical, 12)
         }
-        .padding(.top, 10)
         .frame(width: 500, height: 600)
         .background(NativeMacSurface(material: .windowBackground))
         .tint(AtelierTheme.accentControl)
         .onAppear {
-            server = store.origin.isEmpty ? QuotaStore.defaultHostedOrigin : store.origin
+            if server.isEmpty {
+                server = store.origin.isEmpty ? QuotaStore.defaultHostedOrigin : store.origin
+            }
             member = store.memberMode
             editNote(store.account?.alias ?? "")
         }
@@ -543,55 +715,123 @@ struct SettingsView: View {
             if noteAlias.isEmpty, let alias { editNote(alias) }
         }
     }
+
     @ViewBuilder private var memberSettings: some View {
         if store.showsMemberSummary {
-            LabeledContent("服务地址", value: store.origin)
-            if store.connectionFailed {
-                Text("额度读取失败，请在额度面板查看详情。")
-            } else if store.memberLoaded {
-                if let percent = store.memberBalance?.remainingPercent {
-                    Text("已登录 Switchbox · 本周期剩余 \(percent)%")
-                } else {
-                    Text("已登录 Switchbox · 本周期未分配额度")
+            HStack(spacing: 12) {
+                MacSettingsIconBadge(systemName: "checkmark.seal.fill", color: AtelierTheme.accentControl, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已登录 Switchbox 成员")
+                        .font(.headline)
+                    Text(URL(string: store.origin)?.host ?? store.origin)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                Text("正在同步成员额度…")
+                Spacer()
+                if store.connectionFailed {
+                    AtelierStatusBadge(text: "读取失败", tone: .danger)
+                } else if store.memberLoaded {
+                    if let percent = store.memberBalance?.remainingPercent {
+                        AtelierStatusBadge(text: "剩余 \(percent)%", tone: percent <= 20 ? .danger : (percent <= 50 ? .warning : .info))
+                    } else {
+                        AtelierStatusBadge(text: "未分配额度", tone: .warning)
+                    }
+                } else {
+                    AtelierStatusBadge(text: "同步中…", tone: nil)
+                }
             }
-            HStack {
-                if store.shouldShow {
-                    Button("查看额度") { closeSettings(); openQuota() }
-                        .buttonStyle(AtelierPrimaryButton())
-                } else {
-                    Text("菜单栏已隐藏，开启下方「始终显示」即可查看额度。").font(.caption)
+            .padding(.vertical, 2)
+
+            LabeledContent("服务地址") {
+                Text(store.origin)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            HStack(spacing: 8) {
+                if !store.shouldShow {
+                    Text("菜单栏已隐藏，开启下方「始终显示」即可查看。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Button("退出 Switchbox") {
+                Spacer()
+                Button("退出登录") {
                     Task {
                         do { try await store.signOutMember(); feedback = "已退出 Switchbox。" }
                         catch { feedback = "退出操作未能完成，请检查网络和本机钥匙串。" }
                     }
-                }.disabled(store.memberSigningIn || store.busy)
+                }
+                .disabled(store.memberSigningIn || store.busy)
+                if store.shouldShow {
+                    Button("查看额度") { closeSettings(); openQuota() }
+                        .buttonStyle(AtelierPrimaryButton())
+                }
             }
         } else {
-            TextField("服务地址", text: $server).disabled(verification || store.memberSigningIn)
             if verification {
-                Text("请输入验证器生成的 6 位验证码。")
+                HStack(spacing: 10) {
+                    MacSettingsIconBadge(systemName: "lock.shield.fill", color: Color(nsColor: .systemBlue), size: 28)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("双重身份验证")
+                            .font(.headline)
+                        Text("请输入身份验证器生成的 6 位动态验证码")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+                LabeledContent("服务地址") {
+                    Text(server)
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("动态验证码") {
+                    SecureField("6 位数字验证码", text: $secret)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .disabled(store.memberSigningIn)
+                }
             } else {
-                TextField("成员邮箱", text: $email).disabled(store.memberSigningIn)
+                LabeledContent("服务地址") {
+                    TextField("https://sub2.ecanda.top", text: $server)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(store.memberSigningIn)
+                }
+                LabeledContent("成员邮箱") {
+                    TextField("name@example.com", text: $email)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(store.memberSigningIn)
+                }
+                LabeledContent("成员密码") {
+                    SecureField("输入成员密码", text: $secret)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(store.memberSigningIn)
+                }
             }
-            SecureField(verification ? "验证器验证码" : "成员密码", text: $secret).disabled(store.memberSigningIn)
-            HStack {
-                Button(store.memberSigningIn ? "处理中…" : verification ? "验证" : "登录成员账号", action: connectMember)
-                    .buttonStyle(AtelierPrimaryButton())
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
+            HStack(spacing: 8) {
                 if verification {
                     Button("返回登录") {
                         store.cancelMemberChallenge()
                         verification = false
                         secret = ""
                         memberError = ""
-                    }.disabled(store.memberSigningIn)
+                    }
+                    .disabled(store.memberSigningIn)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("凭据仅保存于本机钥匙串")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                Spacer()
+                Button(store.memberSigningIn ? "处理中…" : verification ? "验证并登录" : "登录成员账号", action: connectMember)
+                    .buttonStyle(AtelierPrimaryButton())
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
             }
             if !memberError.isEmpty {
                 AtelierBanner(text: memberError, tone: .danger)

@@ -213,48 +213,188 @@ struct AtelierCard<Content: View>: View {
 
     var body: some View {
         let fill = colorScheme == .dark
-            ? Color.white.opacity(0.065)
-            : Color.white.opacity(0.76)
+            ? Color.white.opacity(0.068)
+            : Color.white.opacity(0.78)
         let stroke = colorScheme == .dark
-            ? Color.white.opacity(accented ? 0.13 : 0.09)
-            : Color.black.opacity(accented ? 0.08 : 0.06)
+            ? Color.white.opacity(accented ? 0.14 : 0.095)
+            : Color.black.opacity(accented ? 0.085 : 0.06)
         VStack(alignment: .leading, spacing: spacing, content: content)
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(fill)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .stroke(stroke, lineWidth: 0.75)
             )
             .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.045),
+                color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.045),
                 radius: colorScheme == .dark ? 4 : 3,
                 y: 1
             )
     }
 }
 
+struct MacHairlineDivider: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09))
+            .frame(height: 0.75)
+    }
+}
+
+/// Apple System Settings-style rounded-square SF Symbol badge.
+struct MacSettingsIconBadge: View {
+    let systemName: String
+    let color: Color
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [color.opacity(0.92), color],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+                .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.52, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: color.opacity(0.24), radius: 2, y: 1)
+    }
+}
+
+/// Larger macOS-native icon badge for empty, onboarding, and verification states.
+struct MacHeroIconBadge: View {
+    let systemName: String
+    let color: Color
+    var size: CGFloat = 38
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(color.opacity(0.14))
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .stroke(color.opacity(0.24), lineWidth: 0.75)
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Native macOS Finder/Spotlight-style rounded search field.
+struct MacSearchField: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let placeholder: String
+    @Binding var text: String
+    var disabled: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .disabled(disabled)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
+        )
+    }
+}
+
+/// Native macOS hover/selection-highlighted row container for inset lists.
+struct MacSelectableRow<Content: View>: View {
+    let selected: Bool
+    let disabled: Bool
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    selected
+                        ? AtelierTheme.accent.opacity(0.11)
+                        : (hovering && !disabled ? Color.primary.opacity(0.045) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovering = $0 }
+    }
+}
+
 struct AtelierBanner: View {
     let text: String
     let tone: AtelierTheme.BannerTone
+    var compact: Bool = false
+
+    private var symbolName: String {
+        switch tone {
+        case .info: return "info.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .danger: return "exclamationmark.circle.fill"
+        }
+    }
 
     var body: some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(tone.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 10)
-            .padding(.trailing, 8)
-            .padding(.vertical, 4.5)
-            .background(tone.fill)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(tone.border)
-                    .frame(width: 2.5)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: symbolName)
+                .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                .foregroundStyle(tone.border)
+                .padding(.top, 1.5)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(tone.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 9)
+        .padding(.trailing, 8)
+        .padding(.vertical, compact ? 4 : 6)
+        .background(tone.fill)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(tone.border)
+                .frame(width: 2.5)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
     }
 }
 
@@ -266,8 +406,8 @@ struct AtelierStatusBadge: View {
         Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(tone?.text ?? AtelierTheme.neutral)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 2.5)
             .background(tone?.fill ?? Color.primary.opacity(0.06))
             .clipShape(Capsule())
     }

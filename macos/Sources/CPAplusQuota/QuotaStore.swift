@@ -134,6 +134,12 @@ final class QuotaStore: ObservableObject {
         self.message = message
         self.connectionFailed = connectionFailed
     }
+    init(previewSignedOutOrigin: String) {
+        self.defaults = UserDefaults(suiteName: "CPAplusQuota.preview." + UUID().uuidString) ?? .standard
+        self.origin = previewSignedOutOrigin
+        self.memberMode = true
+        self.memberLoaded = false
+    }
     func loadPreferences() {
         selected = defaults.string(forKey: "primary:" + origin) ?? ""
         notes = defaults.dictionary(forKey: "notes:" + origin) as? [String: String] ?? [:]

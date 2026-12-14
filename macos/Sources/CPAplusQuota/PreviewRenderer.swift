@@ -32,6 +32,8 @@ enum PreviewRenderer {
             connectionFailed: true
         )
 
+        let signedOutStore = QuotaStore(previewSignedOutOrigin: "https://sub2.ecanda.top")
+
         let cpaJSON = """
         {"accounts":[{"alias":"账号 plus-a","displayName":"团队 Plus 主号","supported":true,"frozen":false,"disabled":false,"available":true,"availabilityKnown":true,"cacheStatus":"fresh","stale":false,"lastSuccessAt":"2026-12-09T02:00:00Z","fiveHour":{"remainingPercent":74,"resetAt":"2026-12-09T07:00:00Z"},"weekly":{"remainingPercent":36,"resetAt":"2026-12-14T00:00:00Z"}}],"serverTime":"2026-12-09T02:01:00Z","staleAfterSeconds":300,"selection":{"mode":"auto"}}
         """
@@ -53,6 +55,12 @@ enum PreviewRenderer {
                 isDark: isDark,
                 to: directory.appendingPathComponent("quota-exhausted-\(suffix).png")
             )
+            snapshot(
+                QuotaDetail(store: signedOutStore, openSettings: {}),
+                size: NSSize(width: 350, height: 440),
+                isDark: isDark,
+                to: directory.appendingPathComponent("quota-signedout-\(suffix).png")
+            )
             if let cpaStore {
                 snapshot(
                     QuotaDetail(store: cpaStore, openSettings: {}),
@@ -68,10 +76,40 @@ enum PreviewRenderer {
                 to: directory.appendingPathComponent("settings-\(suffix).png")
             )
             snapshot(
+                SettingsView.previewLogin(store: signedOutStore),
+                size: NSSize(width: 500, height: 600),
+                isDark: isDark,
+                to: directory.appendingPathComponent("settings-login-\(suffix).png")
+            )
+            snapshot(
+                SettingsView.previewVerification(store: signedOutStore),
+                size: NSSize(width: 500, height: 600),
+                isDark: isDark,
+                to: directory.appendingPathComponent("settings-2fa-\(suffix).png")
+            )
+            snapshot(
                 CodexView.preview(store: healthyStore),
-                size: NSSize(width: 480, height: 356),
+                size: NSSize(width: 492, height: 0),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-\(suffix).png")
+            )
+            snapshot(
+                CodexView.previewBusy(store: healthyStore),
+                size: NSSize(width: 492, height: 0),
+                isDark: isDark,
+                to: directory.appendingPathComponent("codex-busy-\(suffix).png")
+            )
+            snapshot(
+                CodexView.previewHistory(store: healthyStore),
+                size: NSSize(width: 492, height: 0),
+                isDark: isDark,
+                to: directory.appendingPathComponent("codex-history-\(suffix).png")
+            )
+            snapshot(
+                CodexView.previewMissingDesktop(store: healthyStore),
+                size: NSSize(width: 492, height: 0),
+                isDark: isDark,
+                to: directory.appendingPathComponent("codex-missing-\(suffix).png")
             )
         }
 
@@ -81,8 +119,19 @@ enum PreviewRenderer {
 
     private static func snapshot<V: View>(_ view: V, size: NSSize, isDark: Bool, to url: URL) {
         let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, isDark ? .dark : .light)))
+        host.appearance = appearance
+        let resolvedHeight: CGFloat
+        if size.height > 0 {
+            resolvedHeight = size.height
+        } else {
+            host.frame = NSRect(x: 0, y: 0, width: size.width, height: 800)
+            host.layoutSubtreeIfNeeded()
+            resolvedHeight = max(220, ceil(host.fittingSize.height))
+        }
+        let finalSize = NSSize(width: size.width, height: resolvedHeight)
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
+            contentRect: NSRect(origin: .zero, size: finalSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -91,9 +140,7 @@ enum PreviewRenderer {
         window.backgroundColor = isDark
             ? NSColor(srgbRed: 17.0 / 255.0, green: 19.0 / 255.0, blue: 18.0 / 255.0, alpha: 1)
             : NSColor(srgbRed: 247.0 / 255.0, green: 247.0 / 255.0, blue: 245.0 / 255.0, alpha: 1)
-        let host = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, isDark ? .dark : .light)))
-        host.frame = NSRect(origin: .zero, size: size)
-        host.appearance = appearance
+        host.frame = NSRect(origin: .zero, size: finalSize)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()

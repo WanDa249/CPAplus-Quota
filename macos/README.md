@@ -2,7 +2,7 @@
 
 原生 Swift / SwiftUI / AppKit 客户端，macOS 13 及以上。独立于 Windows 客户端，使用相同 CPAplus 用户额度接口。当前为 **未签名测试构建**（只有本地 ad-hoc 签名，无 Developer ID、无公证），未通过实体 Mac 交互验收，不是正式 Release。
 
-## 0.1.16-beta 首次启动
+## 0.1.17-beta 首次启动
 
 请先将官方 Codex 桌面应用拖入「应用程序」。助手会检查应用标识、OpenAI 签名和应用内的 Codex 组件，兼容旧版单文件和新版 codex-cli 目录。检测失败时，按提示处理后点「重新检测」。无需创建个人聊天。
 
@@ -64,7 +64,7 @@
 请从 [Switchbox Mac 下载页](https://sub2.ecanda.top/mac) 获取内测包，也可从 [macOS Native Beta 工作流](https://github.com/WanDa249/CPAplus-Quota/actions/workflows/macos-beta.yml?query=branch%3Amacos%2Fnative-beta) 获取测试产物。最低部署目标 macOS 13，macOS 13/14 实际运行仍待测试。
 
 1. 在仓库 Actions 中打开成功的 **macOS Native Beta** 运行，在 Artifacts 下载 `CPAplusQuota-macOS-UNSIGNED-universal-built-on-arm64`。内含 Universal ZIP，支持 Apple Silicon 和 Intel。需要登录 GitHub；测试产物保留30天，可手动重新运行工作流。
-2. 下载 `CPAplusQuota-0.1.16-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
+2. 下载 `CPAplusQuota-0.1.17-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
 3. 将 `CPAplusQuota.app` 移入“应用程序”，双击启动。系统可能因缺少 Developer ID 与公证阻止启动。仅在明确核实来源、遵守设备或单位政策的受控测试中，按 macOS“隐私与安全性”提供的单次打开流程处理。不要关闭 Gatekeeper、移除隔离属性或关闭系统安全功能。系统拒绝或提示损坏时先停止并反馈。
 4. 首次打开默认选中「Switchbox 成员」。核对服务地址，使用成员邮箱和密码登录。只有使用 CPA 兼容服务时才选「CPA API Key」。
 

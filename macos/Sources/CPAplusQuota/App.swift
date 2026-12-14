@@ -252,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codex?.close()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 340),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 492, height: 360),
                               styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Switchbox"
         window.titlebarAppearsTransparent = true

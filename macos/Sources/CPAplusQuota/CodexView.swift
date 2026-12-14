@@ -61,11 +61,56 @@ struct CodexView: View {
     }
 
     static func preview(store: QuotaStore) -> CodexView {
-        var view = CodexView(origin: "https://team.example.invalid", store: store, close: {})
+        var view = CodexView(origin: "https://sub2.ecanda.top", store: store, close: {})
         view._checkingDesktop = State(initialValue: false)
-        view._deviceOptions = State(initialValue: [.init(id: 1, name: "MacBook Pro", createsDevice: false)])
+        view._deviceOptions = State(initialValue: [.init(id: 1, name: "MacBook Pro #15", createsDevice: false)])
         view._selectedOptionID = State(initialValue: 1)
         return view
+    }
+
+    static func previewBusy(store: QuotaStore) -> CodexView {
+        var view = CodexView(origin: "https://sub2.ecanda.top", store: store, close: {})
+        view._checkingDesktop = State(initialValue: false)
+        view._busy = State(initialValue: true)
+        view._steps = State(initialValue: [
+            PipelineStep(id: "desktop", title: "检查桌面应用", state: .done, detail: "官方 OpenAI 签名已验证"),
+            PipelineStep(id: "key", title: "连接团队设备并获取模型", state: .done, detail: "设备密钥与模型目录已校验"),
+            PipelineStep(id: "quit", title: "检查已有 Codex 窗口", state: .active, detail: "等待运行中的旧 Codex 正常退出…"),
+            PipelineStep(id: "config", title: "写入团队配置", state: .pending),
+            PipelineStep(id: "launch", title: "启动团队 Codex Desktop", state: .pending)
+        ])
+        return view
+    }
+
+    static func previewHistory(store: QuotaStore) -> CodexView {
+        let firstID = UUID(uuidString: "11111111-2222-3333-4444-555555555555") ?? UUID()
+        let secondID = UUID(uuidString: "66666666-7777-8888-9999-aaaaaaaaaaaa") ?? UUID()
+        let thirdID = UUID(uuidString: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff") ?? UUID()
+        let now = Date()
+        var view = CodexView(origin: "https://sub2.ecanda.top", store: store, close: {})
+        view._checkingDesktop = State(initialValue: false)
+        view._deviceOptions = State(initialValue: [.init(id: 1, name: "MacBook Pro #15", createsDevice: false)])
+        view._selectedOptionID = State(initialValue: 1)
+        view._showHistory = State(initialValue: true)
+        view._loaded = State(initialValue: true)
+        view._chats = State(initialValue: [
+            CodexHistory.Chat(id: firstID, title: "重构 macOS 额度助手界面布局", path: URL(fileURLWithPath: "/tmp/1"), project: "/Users/dev/Projects/sub2-plus", updatedAt: now.addingTimeInterval(-900)),
+            CodexHistory.Chat(id: secondID, title: "排查 OpenAI 5 小时限额 429 返回文案", path: URL(fileURLWithPath: "/tmp/2"), project: "/Users/dev/Projects/sub2-backend", updatedAt: now.addingTimeInterval(-7200)),
+            CodexHistory.Chat(id: thirdID, title: "编写 SwiftUI 原生组件单元测试", path: URL(fileURLWithPath: "/tmp/3"), project: "/Users/dev/Projects/CPAplus-Quota", updatedAt: now.addingTimeInterval(-86400))
+        ])
+        view._selected = State(initialValue: [firstID])
+        return view
+    }
+
+    static func previewMissingDesktop(store: QuotaStore) -> CodexView {
+        var view = CodexView(origin: "https://sub2.ecanda.top", store: store, close: {})
+        view._checkingDesktop = State(initialValue: false)
+        view._desktopIssue = State(initialValue: .missing)
+        return view
+    }
+
+    private var completedStepCount: Int {
+        steps.filter { $0.state == .done }.count
     }
 
     var body: some View {
@@ -73,47 +118,19 @@ struct CodexView: View {
             HStack(alignment: .center, spacing: 12) {
                 SwitchboxBrandMark(size: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("团队 Codex").font(.title3.bold())
+                    Text("团队 Codex").font(.title3.weight(.semibold))
                     Text(URL(string: origin)?.host ?? origin).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !checkingDesktop && desktopIssue == nil && !busy {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.seal.fill")
-                        Text("桌面应用已验证")
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(AtelierTheme.BannerTone.info.text)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(AtelierTheme.BannerTone.info.fill)
-                    .clipShape(Capsule())
-                }
+                headerStatusBadge
             }
 
             if checkingDesktop {
-                AtelierCard(accented: false) {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在检查桌面应用…").font(.callout).foregroundStyle(.secondary)
-                    }
-                }
+                checkingDesktopCard
             } else if let issue = desktopIssue {
-                AtelierCard(accented: false) {
-                    Label(issue == .missing ? "请先安装桌面应用" : "需要检查桌面应用", systemImage: "macwindow")
-                        .font(.headline)
-                    Text(issue.localizedDescription).fixedSize(horizontal: false, vertical: true)
-                    Link("查看官方下载页面", destination: URL(string: "https://developers.openai.com/codex/app/")!)
-                }
+                desktopIssueCard(issue)
             } else if busy {
-                AtelierCard(accented: true) {
-                    ForEach(steps) { step in
-                        HStack(spacing: 10) {
-                            stepIcon(step.state)
-                            Text(step.title).foregroundStyle(step.state == .pending ? Color.secondary : Color.primary)
-                        }
-                    }
-                }
+                pipelineCard
             } else {
                 devicePicker
                 historyPicker
@@ -121,13 +138,14 @@ struct CodexView: View {
                     AtelierBanner(text: status, tone: failedStep != nil ? .danger : .info)
                 }
             }
-            Divider().opacity(0.6)
+
+            MacHairlineDivider()
             actions
         }
-        .padding(.top, 26)
+        .padding(.top, 28)
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
-        .frame(width: 480)
+        .frame(width: 492)
         .fixedSize(horizontal: false, vertical: true)
         .background(NativeMacSurface(material: .windowBackground))
         .tint(AtelierTheme.accentControl)
@@ -135,16 +153,164 @@ struct CodexView: View {
         .onDisappear { activeTask?.cancel() }
     }
 
+    @ViewBuilder
+    private var headerStatusBadge: some View {
+        if checkingDesktop {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini).scaleEffect(0.85)
+                Text("正在检测")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+        } else if desktopIssue != nil {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text("需要处理")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(AtelierTheme.BannerTone.warning.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(AtelierTheme.BannerTone.warning.fill)
+            .clipShape(Capsule())
+        } else if busy {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini).scaleEffect(0.85)
+                Text("切换中")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(AtelierTheme.BannerTone.info.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(AtelierTheme.BannerTone.info.fill)
+            .clipShape(Capsule())
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.seal.fill")
+                Text("桌面应用已验证")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(AtelierTheme.BannerTone.info.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(AtelierTheme.BannerTone.info.fill)
+            .clipShape(Capsule())
+        }
+    }
+
+    private var checkingDesktopCard: some View {
+        AtelierCard(accented: false, spacing: 10, padding: 24) {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.regular)
+                Text("正在检查官方 Codex 桌面应用…")
+                    .font(.headline)
+                Text("校验应用标识、OpenAI 代码签名与内置 CLI 组件")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func desktopIssueCard(_ issue: CodexIdentity.DesktopFailure) -> some View {
+        AtelierCard(accented: false, spacing: 12, padding: 18) {
+            HStack(alignment: .top, spacing: 14) {
+                MacHeroIconBadge(
+                    systemName: issue == .missing ? "arrow.down.app.fill" : "exclamationmark.shield.fill",
+                    color: issue == .missing ? Color(nsColor: .systemBlue) : AtelierTheme.warning,
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(issue == .missing ? "请先安装官方 Codex 桌面应用" : "需要检查官方 Codex 桌面应用")
+                        .font(.headline)
+                    Text(issue.localizedDescription)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Link(destination: URL(string: "https://developers.openai.com/codex/app/")!) {
+                        Label("前往 OpenAI 官方下载页面", systemImage: "arrow.up.right.square")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(AtelierTheme.accent)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+    }
+
+    private var pipelineCard: some View {
+        AtelierCard(accented: true, spacing: 0, padding: 16) {
+            HStack(spacing: 10) {
+                MacSettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: AtelierTheme.accentControl, size: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("正在切换到团队 Codex")
+                        .font(.subheadline.weight(.semibold))
+                    Text("请勿强制关闭窗口，完成后将自动拉起桌面应用")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(completedStepCount)/\(max(1, steps.count))")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(AtelierTheme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AtelierTheme.BannerTone.info.fill)
+                    .clipShape(Capsule())
+            }
+            MacHairlineDivider()
+                .padding(.vertical, 12)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                    let isLast = index == steps.count - 1
+                    HStack(alignment: .top, spacing: 11) {
+                        VStack(spacing: 0) {
+                            stepTimelineNode(step.state)
+                            if !isLast {
+                                Rectangle()
+                                    .fill(step.state == .done ? AtelierTheme.accent.opacity(0.45) : Color.primary.opacity(0.12))
+                                    .frame(width: 1.5)
+                                    .frame(minHeight: step.detail.isEmpty ? 14 : 24)
+                            }
+                        }
+                        .frame(width: 20)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(step.title)
+                                .font(.callout.weight(step.state == .active ? .semibold : .regular))
+                                .foregroundStyle(step.state == .pending ? Color.secondary : Color.primary)
+                            if !step.detail.isEmpty {
+                                Text(step.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(step.state == .failed ? AtelierTheme.danger : Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.top, 1)
+                        .padding(.bottom, isLast ? 0 : 10)
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var devicePicker: some View {
         if store?.memberMode == true {
-            AtelierCard(accented: true) {
+            AtelierCard(accented: true, spacing: 10, padding: 14) {
                 if loadingDevices {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        MacSettingsIconBadge(systemName: "laptopcomputer", color: AtelierTheme.accentControl)
                         ProgressView().controlSize(.small)
-                        Text("正在查找团队设备…").font(.caption).foregroundStyle(.secondary)
+                        Text("正在查找团队设备…").font(.callout).foregroundStyle(.secondary)
                     }
                 } else if !deviceOptions.isEmpty {
-                    HStack(alignment: .center, spacing: 12) {
+                    HStack(alignment: .center, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "laptopcomputer", color: AtelierTheme.accentControl)
                         Text("团队设备")
                             .font(.subheadline.weight(.medium))
                         Spacer(minLength: 8)
@@ -158,49 +324,68 @@ struct CodexView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(minWidth: 190, maxWidth: 250)
+                        .frame(minWidth: 196, maxWidth: 256)
                         .disabled(!key.isEmpty)
                     }
                 } else {
-                    Text("未发现可用的自动绑定设备，可在下方手动粘贴 GPT 分组密钥，或刷新重试。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "laptopcomputer", color: AtelierTheme.neutral)
+                        Text("未发现可用的自动绑定设备，可在下方手动粘贴 GPT 分组密钥，或点击刷新重试。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                Divider()
-                DisclosureGroup("手动输入密钥", isExpanded: $manualKeyExpanded) {
-                    VStack(alignment: .leading, spacing: 6) {
+                MacHairlineDivider()
+                DisclosureGroup(isExpanded: $manualKeyExpanded) {
+                    VStack(alignment: .leading, spacing: 7) {
                         SecureField("团队 GPT 分组密钥（留空则自动使用上方绑定）", text: $key)
                             .textFieldStyle(.roundedBorder)
                             .disabled(busy)
                         if let address = URL(string: origin + "/keys") {
-                            Link("在团队网页查看 API 密钥", destination: address)
-                                .font(.caption)
-                                .foregroundStyle(AtelierTheme.accent)
+                            Link(destination: address) {
+                                Label("在团队网页查看 API 密钥", systemImage: "arrow.up.right")
+                                    .font(.caption)
+                                    .foregroundStyle(AtelierTheme.accent)
+                            }
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 6)
+                } label: {
+                    Label("手动输入密钥", systemImage: "key.horizontal")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
                 .onChange(of: manualKeyExpanded) { expanded in
                     if !expanded { key = "" }
                 }
             }
         } else {
-            AtelierCard(accented: true) {
-                SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder).disabled(busy)
+            AtelierCard(accented: true, spacing: 8, padding: 14) {
+                HStack(spacing: 10) {
+                    MacSettingsIconBadge(systemName: "key.fill", color: AtelierTheme.accentControl)
+                    Text("团队 GPT 分组密钥").font(.subheadline.weight(.medium))
+                }
+                SecureField("粘贴团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder).disabled(busy)
                 if let address = URL(string: origin + "/keys") {
-                    Link("在团队网页查看 API 密钥", destination: address)
-                        .font(.caption)
-                        .foregroundStyle(AtelierTheme.accent)
+                    Link(destination: address) {
+                        Label("在团队网页查看 API 密钥", systemImage: "arrow.up.right")
+                            .font(.caption)
+                            .foregroundStyle(AtelierTheme.accent)
+                    }
                 }
             }
         }
     }
 
     private var historyPicker: some View {
-        AtelierCard(accented: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
+        AtelierCard(accented: false, spacing: 12, padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 10) {
+                    MacSettingsIconBadge(
+                        systemName: showHistory ? "clock.arrow.circlepath" : "sparkles",
+                        color: showHistory ? Color(nsColor: .systemIndigo) : AtelierTheme.accentControl
+                    )
                     Text("启动方式").font(.subheadline.weight(.medium))
                     Spacer(minLength: 8)
                     Picker("启动方式", selection: $showHistory) {
@@ -209,78 +394,147 @@ struct CodexView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 210)
+                    .frame(width: 214)
                 }
                 if showHistory {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 9) {
                         if scanning {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text("正在读取本机聊天…").font(.caption).foregroundStyle(.secondary)
+                                Text("正在扫描本机 Codex 聊天记录…").font(.callout).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 18)
                         } else if !scanError.isEmpty || chats.isEmpty {
-                            Text(scanError.isEmpty ? "这台 Mac 暂无可导入的聊天，可以直接新建对话。" : scanError)
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 10) {
+                                Image(systemName: scanError.isEmpty ? "tray" : "exclamationmark.triangle")
+                                    .font(.title3)
+                                    .foregroundStyle(scanError.isEmpty ? Color.secondary : AtelierTheme.warning)
+                                Text(scanError.isEmpty ? "这台 Mac 暂无可导入的聊天，可以直接新建对话。" : scanError)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.035))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         } else {
-                            TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder).disabled(busy)
-                            HStack {
-                                Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").font(.caption).foregroundStyle(.secondary)
+                            MacSearchField(placeholder: "搜索聊天标题或项目目录", text: $search, disabled: busy)
+                            HStack(spacing: 8) {
+                                Text("已选 \(selected.count) / \(visible.count)")
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(selected.isEmpty ? Color.secondary : AtelierTheme.accent)
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 2.5)
+                                    .background(selected.isEmpty ? Color.primary.opacity(0.055) : AtelierTheme.BannerTone.info.fill)
+                                    .clipShape(Capsule())
                                 Spacer()
-                                Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty || busy)
-                                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || busy)
-                            }.controlSize(.small)
+                                Button("全选结果") { selected.formUnion(visible.map(\.id)) }
+                                    .font(.caption)
+                                    .buttonStyle(MacHoverMenuButtonStyle())
+                                    .disabled(visible.isEmpty || busy)
+                                Button("清空") { selected.removeAll() }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .buttonStyle(MacHoverMenuButtonStyle())
+                                    .disabled(selected.isEmpty || busy)
+                            }
 
-                            List(visible) { chat in
-                                Toggle(isOn: Binding(
-                                    get: { selected.contains(chat.id) },
-                                    set: { checked in
-                                        if checked { selected.insert(chat.id) } else { selected.remove(chat.id) }
-                                    }
-                                )) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack {
-                                            Text(chat.title).lineLimit(1)
-                                            Spacer()
-                                            if let updatedAt = chat.updatedAt {
-                                                Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
+                            ScrollView(.vertical, showsIndicators: true) {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, chat in
+                                        let isSelected = selected.contains(chat.id)
+                                        MacSelectableRow(selected: isSelected, disabled: busy) {
+                                            if isSelected { selected.remove(chat.id) } else { selected.insert(chat.id) }
+                                        } content: {
+                                            HStack(alignment: .top, spacing: 9) {
+                                                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                                    .font(.system(size: 14, weight: .medium))
+                                                    .foregroundStyle(isSelected ? AtelierTheme.accentControl : Color.secondary.opacity(0.65))
+                                                    .padding(.top, 1)
+                                                VStack(alignment: .leading, spacing: 2.5) {
+                                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                                        Text(chat.title)
+                                                            .font(.callout.weight(isSelected ? .medium : .regular))
+                                                            .foregroundStyle(.primary)
+                                                            .lineLimit(1)
+                                                        Spacer(minLength: 4)
+                                                        if let updatedAt = chat.updatedAt {
+                                                            Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
+                                                                .font(.caption2.monospacedDigit())
+                                                                .foregroundStyle(.secondary)
+                                                        }
+                                                    }
+                                                    if !chat.project.isEmpty {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: "folder")
+                                                                .font(.system(size: 10))
+                                                                .foregroundStyle(.secondary)
+                                                            Text(chat.project)
+                                                                .font(.caption2)
+                                                                .foregroundStyle(.secondary)
+                                                                .lineLimit(1)
+                                                                .truncationMode(.middle)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
-                                        if !chat.project.isEmpty {
-                                            Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        if index < visible.count - 1 {
+                                            MacHairlineDivider().padding(.leading, 32)
                                         }
                                     }
                                 }
-                                .toggleStyle(.checkbox)
-                                .disabled(busy)
-                            }.frame(height: 134)
-                            Text("续聊时，所选聊天记录会随请求发送给团队服务。")
-                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(height: 152)
+                            .background(Color.primary.opacity(0.025))
+                            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
+                            )
+
+                            HStack(spacing: 5) {
+                                Image(systemName: "info.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text("续聊时，所选聊天记录会随请求发送给团队服务。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .task { if !loaded { await scan() } }
                 } else {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .font(.subheadline)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(AtelierTheme.accent)
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 2) {
+                            .padding(.top, 1.5)
+                        VStack(alignment: .leading, spacing: 2.5) {
                             Text("独立团队空间").font(.callout.weight(.medium))
                             Text("启动全新团队会话，不读取也不修改本机个人聊天记录。")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.035))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 if !legacyHomes.isEmpty {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 4) {
+                    MacHairlineDivider()
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("旧版团队聊天仍在本机。旧版目录未记录成员归属，当前向导使用此账号的独立目录。")
                             .font(.caption).foregroundStyle(.secondary)
-                        Button("在访达中查看旧版团队目录") {
+                        Button {
                             NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
+                        } label: {
+                            Label("在访达中查看旧版团队目录", systemImage: "folder")
                         }
                         .controlSize(.small)
                     }
@@ -301,8 +555,8 @@ struct CodexView: View {
                 Button("取消切换") { activeTask?.cancel() }.keyboardShortcut(.cancelAction)
             } else {
                 if failedStep != nil {
-                    Button(copied ? "已复制" : "复制诊断") {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.16"
+                    Button {
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.17"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,
@@ -314,9 +568,19 @@ struct CodexView: View {
                         )
                         NSPasteboard.general.clearContents()
                         copied = NSPasteboard.general.setString(report, forType: .string)
+                    } label: {
+                        Label(copied ? "已复制诊断" : "复制诊断", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
                 } else if !checkingDesktop && desktopIssue == nil {
-                    Button("刷新") { Task { await initialLoad() } }.disabled(loadingDevices || scanning)
+                    Button {
+                        Task { await initialLoad() }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(MacHoverMenuButtonStyle())
+                    .disabled(loadingDevices || scanning)
                 }
                 Spacer()
                 if imported != nil || canReopenOfficial {
@@ -349,19 +613,35 @@ struct CodexView: View {
     }
 
     @ViewBuilder
-    private func stepIcon(_ state: StepState) -> some View {
-        switch state {
-        case .pending:
-            Image(systemName: "circle").foregroundStyle(.secondary).font(.caption)
-        case .active:
-            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
-        case .done:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(AtelierTheme.accent).font(.caption)
-        case .failed:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(AtelierTheme.danger).font(.caption)
-        case .cancelled:
-            Image(systemName: "minus.circle.fill").foregroundStyle(AtelierTheme.warning).font(.caption)
+    private func stepTimelineNode(_ state: StepState) -> some View {
+        ZStack {
+            switch state {
+            case .pending:
+                Circle()
+                    .stroke(Color.primary.opacity(0.22), lineWidth: 1.5)
+                    .frame(width: 15, height: 15)
+            case .active:
+                Circle()
+                    .fill(AtelierTheme.BannerTone.info.fill)
+                    .frame(width: 20, height: 20)
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.85)
+            case .done:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AtelierTheme.accent)
+            case .failed:
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AtelierTheme.danger)
+            case .cancelled:
+                Image(systemName: "minus.circle.fill")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AtelierTheme.warning)
+            }
         }
+        .frame(width: 20, height: 20)
     }
 
     private func stepLabel(_ state: StepState) -> String {
