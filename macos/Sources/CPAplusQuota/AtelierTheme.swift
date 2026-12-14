@@ -113,6 +113,23 @@ enum AtelierTheme {
     }
 }
 
+// Menu bar windows can be inactive even while visible. Keep label and fill paired.
+struct AtelierPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var size
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, size == .large ? 9 : 6)
+            .foregroundStyle(.white)
+            .background(enabled ? AtelierTheme.accentControl : Color(nsColor: .darkGray))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(configuration.isPressed ? 0.8 : enabled ? 1 : 0.65)
+    }
+}
+
 struct AtelierCard<Content: View>: View {
     var accented: Bool = true
     @ViewBuilder let content: () -> Content

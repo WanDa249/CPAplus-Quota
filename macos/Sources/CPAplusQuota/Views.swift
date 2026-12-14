@@ -165,8 +165,7 @@ struct QuotaDetail: View {
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(AtelierTheme.accentControl)
+                .buttonStyle(AtelierPrimaryButton())
                 .disabled(store.memberSigningIn)
             }
             HStack {
@@ -180,7 +179,7 @@ struct QuotaDetail: View {
                 }
                 if Date() < store.gate.refreshAfter { Text("冷却中").font(.caption).foregroundStyle(.secondary) }
                 Button("退出") { NSApp.terminate(nil) }
-            }.controlSize(.small).buttonStyle(.borderless)
+            }.controlSize(.small).buttonStyle(.borderless).tint(AtelierTheme.accent)
         }
         .padding(18)
         .frame(width: 350, height: 440)
@@ -317,8 +316,7 @@ struct SettingsView: View {
                                 do { try store.configure(server: server, replacementKey: key); key = ""; server = store.origin; feedback = "已保存。" }
                                 catch { feedback = error.localizedDescription }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(AtelierTheme.accentControl)
+                            .buttonStyle(AtelierPrimaryButton())
                             .keyboardShortcut(.defaultAction)
                             Button("删除当前服务密钥") {
                                 do { try store.forgetKey(); key = ""; feedback = "已删除。" }
@@ -367,7 +365,7 @@ struct SettingsView: View {
                 AtelierBanner(text: notice, tone: isErr ? .danger : .info)
             }
             HStack {
-                Button("退出程序") { NSApp.terminate(nil) }.buttonStyle(.borderless)
+                Button("退出程序") { NSApp.terminate(nil) }.buttonStyle(.borderless).tint(AtelierTheme.accent)
                 Spacer()
                 Button("关闭设置", action: closeSettings).keyboardShortcut(.cancelAction)
             }
@@ -404,7 +402,7 @@ struct SettingsView: View {
             HStack {
                 if store.shouldShow {
                     Button("查看额度") { closeSettings(); openQuota() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AtelierPrimaryButton())
                 } else {
                     Text("菜单栏已隐藏，开启下方「始终显示」即可查看额度。").font(.caption)
                 }
@@ -425,8 +423,7 @@ struct SettingsView: View {
             SecureField(verification ? "验证器验证码" : "成员密码", text: $secret).disabled(store.memberSigningIn)
             HStack {
                 Button(store.memberSigningIn ? "处理中…" : verification ? "验证" : "登录成员账号", action: connectMember)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AtelierTheme.accentControl)
+                    .buttonStyle(AtelierPrimaryButton())
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
                 if verification {

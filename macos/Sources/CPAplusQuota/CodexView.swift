@@ -287,12 +287,12 @@ struct CodexView: View {
                 Button("关闭", action: close).keyboardShortcut(.cancelAction)
                 if desktopIssue != nil {
                     Button("重新检测") { Task { await initialLoad() } }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .buttonStyle(AtelierPrimaryButton()).keyboardShortcut(.defaultAction)
                 } else {
                     Button(selected.isEmpty ? "新建团队对话" : "导入并续聊（\(selected.count) 条）") {
                         activeTask = Task { await open() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AtelierPrimaryButton())
                     .keyboardShortcut(.defaultAction)
                     .disabled(checkingDesktop || !hasKeyOrDevice || loadingDevices)
                 }
