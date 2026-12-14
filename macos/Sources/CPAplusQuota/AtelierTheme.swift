@@ -132,11 +132,13 @@ struct AtelierPrimaryButton: ButtonStyle {
 
 struct AtelierCard<Content: View>: View {
     var accented: Bool = true
+    var spacing: CGFloat = 10
+    var padding: CGFloat = 14
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .padding(14)
+        VStack(alignment: .leading, spacing: spacing, content: content)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AtelierTheme.card)
             .overlay(alignment: .top) {

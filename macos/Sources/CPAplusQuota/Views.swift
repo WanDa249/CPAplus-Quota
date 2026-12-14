@@ -13,7 +13,7 @@ struct QuotaDetail: View {
     var openCodex: () -> Void = {}
     var openOfficialCodex: () -> Void = {}
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 SwitchboxBrandMark(size: 20)
                 VStack(alignment: .leading, spacing: 0) {
@@ -32,9 +32,9 @@ struct QuotaDetail: View {
                     .help("设置")
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     if store.memberMode {
-                        AtelierCard(accented: true) {
+                        AtelierCard(accented: true, spacing: 7, padding: 11) {
                             if let balance = store.memberBalance, let percent = balance.remainingPercent {
                                 HStack(alignment: .center) {
                                     Text("团队周期额度")
@@ -46,7 +46,7 @@ struct QuotaDetail: View {
                                 HStack(alignment: .bottom) {
                                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                                         Text("\(percent)%")
-                                            .font(.system(size: 30, weight: .bold))
+                                            .font(.system(size: 26, weight: .bold))
                                             .monospacedDigit()
                                             .foregroundStyle(AtelierTheme.memberColor(balance: balance))
                                         Text("本周期剩余")
@@ -93,50 +93,48 @@ struct QuotaDetail: View {
                                             .help(account.label)
                                     }
                                 }
+                                Divider()
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 8) {
+                                        ledgerCell("本周期总额", value: balance.limit.formatted(.number))
+                                        ledgerCell("已用", value: balance.effectiveUsed.formatted(.number))
+                                    }
+                                    HStack(spacing: 8) {
+                                        ledgerCell(
+                                            balance.inflight.map { "在途预占（\($0) 笔）" } ?? "在途预占",
+                                            value: balance.reserved.formatted(.number),
+                                            tint: balance.reserved > 0 ? AtelierTheme.accent : nil
+                                        )
+                                        ledgerCell(
+                                            "冻结待核对",
+                                            value: balance.frozen.formatted(.number),
+                                            tint: balance.frozen > 0 ? AtelierTheme.warning : nil
+                                        )
+                                    }
+                                    if balance.available > 0 && balance.frozen == 0 && balance.reserved == 0 {
+                                        Text("团队 token 预算 · 已用按输入与输出计量")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                                 if balance.available <= 0 {
                                     AtelierBanner(
                                         text: balance.frozen > 0
-                                            ? "本周期可用额度不足，含 \(balance.frozen.formatted(.number)) 待核对冻结。请联系团队管理员。"
+                                            ? "本周期可用额度不足，含 \(balance.frozen.formatted(.number)) 待核对冻结。请联系管理员。"
                                             : "本周期可用额度不足，请联系团队管理员。",
                                         tone: .danger
                                     )
                                 } else if balance.frozen > 0 {
                                     AtelierBanner(
-                                        text: "有 \(balance.frozen.formatted(.number)) 内部额度单位冻结待核对。",
+                                        text: "有 \(balance.frozen.formatted(.number)) 单位冻结待核对。",
                                         tone: .warning
                                     )
                                 }
                                 if balance.reserved > 0 {
                                     AtelierBanner(
-                                        text: "有请求正在结算（在途预占 \(balance.reserved.formatted(.number))）。",
+                                        text: "有请求结算中（在途预占 \(balance.reserved.formatted(.number))）。",
                                         tone: .info
                                     )
-                                }
-                                Divider()
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("账本明细")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .padding(.bottom, 1)
-                                    ledgerRow("本周期总额", value: balance.limit.formatted(.number))
-                                    ledgerRow("已用", value: balance.effectiveUsed.formatted(.number))
-                                    ledgerRow(
-                                        balance.inflight.map { "在途预占（\($0) 笔）" } ?? "在途预占",
-                                        value: balance.reserved.formatted(.number)
-                                    )
-                                    ledgerRow("冻结（待核对）", value: balance.frozen.formatted(.number))
-                                    Divider().padding(.vertical, 1)
-                                    HStack {
-                                        Text("当前可用").font(.caption.weight(.semibold))
-                                        Spacer()
-                                        Text(balance.available.formatted(.number))
-                                            .font(.caption.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(AtelierTheme.memberColor(balance: balance))
-                                    }
-                                    Text("团队 token 预算 · 已用按输入与输出计量")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 1)
                                 }
                             } else {
                                 if !store.connectionFailed {
@@ -258,18 +256,25 @@ struct QuotaDetail: View {
                 Button("退出") { NSApp.terminate(nil) }
             }.controlSize(.small).buttonStyle(.borderless).tint(AtelierTheme.accent)
         }
-        .padding(16)
+        .padding(14)
         .frame(width: 350, height: 440)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
     }
 
-    private func ledgerRow(_ label: String, value: String) -> some View {
-        HStack {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.caption.monospacedDigit()).foregroundStyle(.primary)
+    private func ledgerCell(_ label: String, value: String, tint: Color? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Text(value)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(tint ?? Color.primary)
+                .lineLimit(1)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AtelierTheme.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func memberStatusPill(_ balance: MemberBalance) -> some View {
