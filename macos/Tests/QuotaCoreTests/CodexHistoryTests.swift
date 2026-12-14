@@ -174,6 +174,20 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.clean.appendingPathComponent("sessions").path))
     }
 
+    func testRenderedConfigAlwaysIncludesLocalModelCatalogForModernCodexCLI() throws {
+        let home = URL(fileURLWithPath: "/tmp/switchbox-test/clean", isDirectory: true)
+        let rendered = String(decoding: try CodexHistory.renderConfig(
+            home: home,
+            origin: "https://team.example.invalid",
+            defaultModel: "gpt-6.3-astra"
+        ), as: UTF8.self)
+        XCTAssertTrue(rendered.contains("model = \"gpt-6.3-astra\""))
+        XCTAssertTrue(rendered.contains("model_catalog_json = \"/tmp/switchbox-test/clean/switchbox-models.json\""))
+        XCTAssertFalse(rendered.contains("model_catalog_url"))
+        XCTAssertTrue(rendered.contains("base_url = \"https://team.example.invalid/v1\""))
+        XCTAssertTrue(rendered.contains("requires_openai_auth = false"))
+    }
+
     private func writeChat(_ id: String, title: String, root: URL) throws -> URL {
         let timestamp = "2024-09-13T09:00:00.000Z"
         let folder = root.appendingPathComponent("sessions/2024/09/13")

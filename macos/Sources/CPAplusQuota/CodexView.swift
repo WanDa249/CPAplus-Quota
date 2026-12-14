@@ -69,22 +69,35 @@ struct CodexView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                SwitchboxBrandMark(size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("团队 Codex").font(.title2.bold())
-                    Text(URL(string: origin)?.host ?? origin).font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                SwitchboxBrandMark(size: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("团队 Codex").font(.title3.bold())
+                    Text(URL(string: origin)?.host ?? origin).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if !checkingDesktop && desktopIssue == nil && !busy {
-                    Label("桌面应用已验证", systemImage: "checkmark.seal.fill")
-                        .font(.caption).foregroundStyle(AtelierTheme.accent)
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.seal.fill")
+                        Text("桌面应用已验证")
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(AtelierTheme.BannerTone.info.text)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(AtelierTheme.BannerTone.info.fill)
+                    .clipShape(Capsule())
                 }
             }
 
             if checkingDesktop {
-                HStack { ProgressView().controlSize(.small); Text("正在检查桌面应用…") }
+                AtelierCard(accented: false) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在检查桌面应用…").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             } else if let issue = desktopIssue {
                 AtelierCard(accented: false) {
                     Label(issue == .missing ? "请先安装桌面应用" : "需要检查桌面应用", systemImage: "macwindow")
@@ -111,7 +124,7 @@ struct CodexView: View {
             Divider()
             actions
         }
-        .padding(20)
+        .padding(18)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         .background(AtelierTheme.canvas)
@@ -122,27 +135,35 @@ struct CodexView: View {
 
     @ViewBuilder private var devicePicker: some View {
         if store?.memberMode == true {
-            AtelierCard(accented: false) {
+            AtelierCard(accented: true) {
                 if loadingDevices {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("正在查找团队设备…").font(.caption).foregroundStyle(.secondary)
                     }
                 } else if !deviceOptions.isEmpty {
-                    Picker("团队设备", selection: Binding(
-                        get: { selectedOption?.id ?? 0 },
-                        set: { selectedOptionID = $0 }
-                    )) {
-                        Text("请选择此 Mac 的设备").tag(0)
-                        ForEach(deviceOptions) { opt in
-                            Text(opt.createsDevice ? "新建设备 · \(opt.name)" : opt.name).tag(opt.id)
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("团队设备")
+                            .font(.subheadline.weight(.medium))
+                        Spacer(minLength: 8)
+                        Picker("团队设备", selection: Binding(
+                            get: { selectedOption?.id ?? 0 },
+                            set: { selectedOptionID = $0 }
+                        )) {
+                            Text("请选择此 Mac 的设备").tag(0)
+                            ForEach(deviceOptions) { opt in
+                                Text(opt.createsDevice ? "新建设备 · \(opt.name)" : opt.name).tag(opt.id)
+                            }
                         }
+                        .labelsHidden()
+                        .frame(minWidth: 190, maxWidth: 250)
+                        .disabled(!key.isEmpty)
                     }
-                    .disabled(!key.isEmpty)
                 } else {
                     Text("未发现可用的自动绑定设备，可在下方手动粘贴 GPT 分组密钥，或刷新重试。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Divider()
                 DisclosureGroup("手动输入密钥", isExpanded: $manualKeyExpanded) {
                     VStack(alignment: .leading, spacing: 6) {
                         SecureField("团队 GPT 分组密钥（留空则自动使用上方绑定）", text: $key)
@@ -157,86 +178,110 @@ struct CodexView: View {
                     .padding(.top, 4)
                 }
                 .font(.caption)
+                .foregroundStyle(.secondary)
                 .onChange(of: manualKeyExpanded) { expanded in
                     if !expanded { key = "" }
                 }
             }
         } else {
-            SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder).disabled(busy)
-            if let address = URL(string: origin + "/keys") {
-                Link("在团队网页查看 API 密钥", destination: address)
-                    .font(.caption)
-                    .foregroundStyle(AtelierTheme.accent)
+            AtelierCard(accented: true) {
+                SecureField("团队 GPT 分组密钥", text: $key).textFieldStyle(.roundedBorder).disabled(busy)
+                if let address = URL(string: origin + "/keys") {
+                    Link("在团队网页查看 API 密钥", destination: address)
+                        .font(.caption)
+                        .foregroundStyle(AtelierTheme.accent)
+                }
             }
         }
     }
 
     private var historyPicker: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("启动方式", selection: $showHistory) {
-                Text("新建对话").tag(false)
-                Text("导入旧聊天").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            if showHistory {
-                VStack(alignment: .leading, spacing: 8) {
-                    if scanning {
-                        HStack { ProgressView().controlSize(.small); Text("正在读取本机聊天…") }
-                    } else if !scanError.isEmpty || chats.isEmpty {
-                        Text(scanError.isEmpty ? "这台 Mac 暂无可导入的聊天，可以直接新建对话。" : scanError)
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder).disabled(busy)
-                        HStack {
-                            Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty || busy)
-                            Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || busy)
-                        }.controlSize(.small)
+        AtelierCard(accented: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("启动方式").font(.subheadline.weight(.medium))
+                    Spacer(minLength: 8)
+                    Picker("启动方式", selection: $showHistory) {
+                        Text("新建对话").tag(false)
+                        Text("导入旧聊天").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+                if showHistory {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if scanning {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("正在读取本机聊天…").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else if !scanError.isEmpty || chats.isEmpty {
+                            Text(scanError.isEmpty ? "这台 Mac 暂无可导入的聊天，可以直接新建对话。" : scanError)
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            TextField("搜索聊天标题或项目目录", text: $search).textFieldStyle(.roundedBorder).disabled(busy)
+                            HStack {
+                                Text("当前 \(visible.count) 条 · 已选 \(selected.count) 条").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("全选结果") { selected.formUnion(visible.map(\.id)) }.disabled(visible.isEmpty || busy)
+                                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || busy)
+                            }.controlSize(.small)
 
-                        List(visible) { chat in
-                            Toggle(isOn: Binding(
-                                get: { selected.contains(chat.id) },
-                                set: { checked in
-                                    if checked { selected.insert(chat.id) } else { selected.remove(chat.id) }
-                                }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(chat.title).lineLimit(1)
-                                        Spacer()
-                                        if let updatedAt = chat.updatedAt {
-                                            Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                            List(visible) { chat in
+                                Toggle(isOn: Binding(
+                                    get: { selected.contains(chat.id) },
+                                    set: { checked in
+                                        if checked { selected.insert(chat.id) } else { selected.remove(chat.id) }
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack {
+                                            Text(chat.title).lineLimit(1)
+                                            Spacer()
+                                            if let updatedAt = chat.updatedAt {
+                                                Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        if !chat.project.isEmpty {
+                                            Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                     }
-                                    if !chat.project.isEmpty {
-                                        Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }
                                 }
-                            }
-                            .toggleStyle(.checkbox)
-                            .disabled(busy)
-                        }.frame(height: 134)
-                        Text("续聊时，所选聊天记录会随请求发送给团队服务。")
-                            .font(.caption).foregroundStyle(.secondary)
+                                .toggleStyle(.checkbox)
+                                .disabled(busy)
+                            }.frame(height: 134)
+                            Text("续聊时，所选聊天记录会随请求发送给团队服务。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .task { if !loaded { await scan() } }
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.subheadline)
+                            .foregroundStyle(AtelierTheme.accent)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("独立团队空间").font(.callout.weight(.medium))
+                            Text("启动全新团队会话，不读取也不修改本机个人聊天记录。")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                .task { if !loaded { await scan() } }
-            } else {
-                Text("使用独立的团队空间，不读取个人聊天。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            if !legacyHomes.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("旧版团队聊天仍在本机。旧版目录未记录成员归属，当前向导使用此账号的独立目录。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("在访达中查看旧版团队目录") {
-                        NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
+                if !legacyHomes.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("旧版团队聊天仍在本机。旧版目录未记录成员归属，当前向导使用此账号的独立目录。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("在访达中查看旧版团队目录") {
+                            NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
                 }
             }
         }
@@ -255,7 +300,7 @@ struct CodexView: View {
             } else {
                 if failedStep != nil {
                     Button(copied ? "已复制" : "复制诊断") {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.13"
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.14"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,

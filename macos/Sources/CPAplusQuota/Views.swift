@@ -168,7 +168,8 @@ struct QuotaDetail: View {
                 .buttonStyle(AtelierPrimaryButton())
                 .disabled(store.memberSigningIn)
             }
-            HStack {
+            Divider()
+            HStack(spacing: 12) {
                 Button("个人 Codex", action: openOfficialCodex)
                     .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
                 Spacer()
@@ -191,7 +192,7 @@ struct QuotaDetail: View {
         let tintColor = window.remainingPercent.map { AtelierTheme.quotaColor(percent: $0, usable: usable) } ?? AtelierTheme.neutral
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(title)
+                Text(title).font(.subheadline)
                 Spacer()
                 Text(window.percent)
                     .monospacedDigit()
@@ -199,9 +200,15 @@ struct QuotaDetail: View {
                     .foregroundStyle(tintColor)
             }
             if let value = window.remainingPercent, value.isFinite, (0...100).contains(value) {
-                ProgressView(value: value, total: 100)
-                    .tint(tintColor)
-                    .accessibilityLabel(title).accessibilityValue(window.percent)
+                GeometryReader { geo in
+                    let fillW = max(0, geo.size.width * CGFloat(value) / 100.0)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(AtelierTheme.cardBorder)
+                        Capsule().fill(tintColor).frame(width: fillW)
+                    }
+                }
+                .frame(height: 6)
+                .accessibilityLabel(title).accessibilityValue(window.percent)
             }
             Text("\(localTime(window.resetAt)) 重置").font(.caption).foregroundStyle(.secondary)
         }
@@ -285,7 +292,7 @@ struct SettingsView: View {
     @State private var feedback = ""
 
     private var appVersionLabel: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.13"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.14"
         return "macOS \(short)-beta · 未签名测试构建"
     }
 
@@ -331,11 +338,16 @@ struct SettingsView: View {
                         Text("仅在 Codex 运行时显示。隐藏后可从访达重新打开设置。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    HStack {
-                        Text("随登录启动 · \(store.loginStatus)")
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("随登录启动")
+                            Text(store.loginStatus).font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button("启用") { changeLogin(true) }
-                        Button("停用") { changeLogin(false) }
+                        HStack(spacing: 6) {
+                            Button("启用") { changeLogin(true) }
+                            Button("停用") { changeLogin(false) }
+                        }.controlSize(.small)
                     }
                     if store.loginStatus.contains("批准") {
                         Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
@@ -370,7 +382,7 @@ struct SettingsView: View {
                 Button("关闭设置", action: closeSettings).keyboardShortcut(.cancelAction)
             }
         }
-        .padding(24)
+        .padding(20)
         .frame(width: 500, height: 600)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)

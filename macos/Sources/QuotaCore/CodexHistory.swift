@@ -321,26 +321,31 @@ public struct CodexHistory {
         }
         guard let defaultModel = available.first else { throw Failure.catalog }
         try Task.checkCancellation()
+        let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel)
+        return PreparedConfiguration(home: home, catalog: catalog, config: config)
+    }
+
+    public static func renderConfig(home: URL, origin: String, defaultModel: String) throws -> Data {
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
         let catalogPath = String(decoding: try JSONEncoder().encode(catalogURL.path), as: UTF8.self)
-        let version = versionText[range].split(separator: ".").compactMap { Int($0) }
-        let remoteCatalog = !version.lexicographicallyPrecedes([0, 173, 0])
+        // Always point custom providers at the local switchbox-models.json snapshot written on
+        // launch; Codex CLI >= 0.173 returns an empty model/list when only model_catalog_url is
+        // set with requires_openai_auth = false.
         let config = """
         model_provider = "switchbox-team"
         model = "\(defaultModel)"
-        \(remoteCatalog ? "" : "model_catalog_json = \(catalogPath)")
+        model_catalog_json = \(catalogPath)
         cli_auth_credentials_store = "ephemeral"
 
         [model_providers.switchbox-team]
         name = "Switchbox Team"
         base_url = "\(origin)/v1"
-        \(remoteCatalog ? "model_catalog_url = \"\(origin)/v1/models\"" : "")
         env_key = "SWITCHBOX_MODEL_KEY"
         wire_api = "responses"
         supports_websockets = false
         requires_openai_auth = false
         """
-        return PreparedConfiguration(home: home, catalog: catalog, config: Data(config.utf8))
+        return Data(config.utf8)
     }
 
     public func configure(home: URL, origin: String, key: String) async throws {
