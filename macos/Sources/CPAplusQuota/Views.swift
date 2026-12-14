@@ -335,7 +335,7 @@ struct QuotaDetail: View {
                     MacHeroIconBadge(systemName: "person.crop.circle.badge.checkmark", color: AtelierTheme.accentControl, size: 42)
                     Text("登录 Switchbox 成员账号")
                         .font(.headline)
-                    Text("连接团队站点后，即可在菜单栏实时查看周期额度并一键启动团队 Codex。")
+                    Text("连接团队站点后，即可实时查看周期额度，并一键启动团队 Codex。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -532,9 +532,9 @@ struct SettingsView: View {
                 }
                 Spacer()
             }
-            .padding(.top, 26)
+            .padding(.top, 24)
             .padding(.horizontal, 22)
-            .padding(.bottom, 14)
+            .padding(.bottom, 12)
 
             MacHairlineDivider()
 
@@ -556,14 +556,10 @@ struct SettingsView: View {
                     if member {
                         memberSettings
                     } else {
-                        LabeledContent("服务地址") {
-                            TextField("https://sub2.ecanda.top", text: $server)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        LabeledContent("CPA API Key") {
-                            SecureField("输入 CPA API Key", text: $key)
-                                .textFieldStyle(.roundedBorder)
-                        }
+                        TextField("服务地址", text: $server, prompt: Text(verbatim: "https://sub2.ecanda.top"))
+                            .textFieldStyle(.roundedBorder)
+                        SecureField("CPA API Key", text: $key, prompt: Text("输入 CPA API Key"))
+                            .textFieldStyle(.roundedBorder)
                         HStack(spacing: 6) {
                             Image(systemName: "lock.fill")
                                 .font(.caption2)
@@ -660,7 +656,8 @@ struct SettingsView: View {
                         }
                         LabeledContent("本地备注") {
                             HStack(spacing: 8) {
-                                TextField("最多 40 字", text: $note)
+                                TextField("", text: $note, prompt: Text("最多 40 字"))
+                                    .labelsHidden()
                                     .textFieldStyle(.roundedBorder)
                                     .onSubmit(saveNote)
                                 Button("保存", action: saveNote)
@@ -699,7 +696,7 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 500, height: 600)
+        .frame(width: 500, height: 628)
         .background(NativeMacSurface(material: .windowBackground))
         .tint(AtelierTheme.accentControl)
         .onAppear {
@@ -771,8 +768,8 @@ struct SettingsView: View {
         } else {
             if verification {
                 HStack(spacing: 10) {
-                    MacSettingsIconBadge(systemName: "lock.shield.fill", color: Color(nsColor: .systemBlue), size: 28)
-                    VStack(alignment: .leading, spacing: 1.5) {
+                    MacSettingsIconBadge(systemName: "lock.shield.fill", color: Color(nsColor: .systemBlue), size: 26)
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("双重身份验证")
                             .font(.headline)
                         Text("请输入身份验证器生成的 6 位动态验证码")
@@ -780,33 +777,25 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 1)
                 LabeledContent("服务地址") {
-                    Text(server)
+                    Text(verbatim: server)
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("动态验证码") {
-                    SecureField("6 位数字验证码", text: $secret)
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .disabled(store.memberSigningIn)
-                }
+                SecureField("动态验证码", text: $secret, prompt: Text("6 位数字验证码"))
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .disabled(store.memberSigningIn)
             } else {
-                LabeledContent("服务地址") {
-                    TextField("https://sub2.ecanda.top", text: $server)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(store.memberSigningIn)
-                }
-                LabeledContent("成员邮箱") {
-                    TextField("name@example.com", text: $email)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(store.memberSigningIn)
-                }
-                LabeledContent("成员密码") {
-                    SecureField("输入成员密码", text: $secret)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(store.memberSigningIn)
-                }
+                TextField("服务地址", text: $server, prompt: Text(verbatim: "https://sub2.ecanda.top"))
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(store.memberSigningIn)
+                TextField("成员邮箱", text: $email, prompt: Text(verbatim: "name@example.com"))
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(store.memberSigningIn)
+                SecureField("成员密码", text: $secret, prompt: Text("输入成员密码"))
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(store.memberSigningIn)
             }
             HStack(spacing: 8) {
                 if verification {

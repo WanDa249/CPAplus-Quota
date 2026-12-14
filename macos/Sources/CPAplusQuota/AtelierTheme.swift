@@ -240,7 +240,7 @@ struct MacHairlineDivider: View {
 
     var body: some View {
         Rectangle()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09))
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.11))
             .frame(height: 0.75)
     }
 }

@@ -71,19 +71,19 @@ enum PreviewRenderer {
             }
             snapshot(
                 SettingsView(store: healthyStore, closeSettings: {}),
-                size: NSSize(width: 500, height: 600),
+                size: NSSize(width: 500, height: 628),
                 isDark: isDark,
                 to: directory.appendingPathComponent("settings-\(suffix).png")
             )
             snapshot(
                 SettingsView.previewLogin(store: signedOutStore),
-                size: NSSize(width: 500, height: 600),
+                size: NSSize(width: 500, height: 628),
                 isDark: isDark,
                 to: directory.appendingPathComponent("settings-login-\(suffix).png")
             )
             snapshot(
                 SettingsView.previewVerification(store: signedOutStore),
-                size: NSSize(width: 500, height: 600),
+                size: NSSize(width: 500, height: 628),
                 isDark: isDark,
                 to: directory.appendingPathComponent("settings-2fa-\(suffix).png")
             )

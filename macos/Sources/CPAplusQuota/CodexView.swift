@@ -623,6 +623,10 @@ struct CodexView: View {
             case .active:
                 Circle()
                     .fill(AtelierTheme.BannerTone.info.fill)
+                    .overlay(
+                        Circle()
+                            .stroke(AtelierTheme.accent.opacity(0.45), lineWidth: 1)
+                    )
                     .frame(width: 20, height: 20)
                 ProgressView()
                     .controlSize(.mini)

@@ -186,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showSettings() {
         popover.performClose(nil)
         if settings == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 628),
                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Switchbox 额度助手设置"
             window.titlebarAppearsTransparent = true
