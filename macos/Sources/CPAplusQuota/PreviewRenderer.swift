@@ -43,13 +43,13 @@ enum PreviewRenderer {
             let suffix = isDark ? "dark" : "light"
             snapshot(
                 QuotaDetail(store: healthyStore, openSettings: {}),
-                size: NSSize(width: 350, height: 370),
+                size: NSSize(width: 350, height: 440),
                 isDark: isDark,
                 to: directory.appendingPathComponent("quota-member-\(suffix).png")
             )
             snapshot(
                 QuotaDetail(store: overdrawnStore, openSettings: {}),
-                size: NSSize(width: 350, height: 370),
+                size: NSSize(width: 350, height: 440),
                 isDark: isDark,
                 to: directory.appendingPathComponent("quota-exhausted-\(suffix).png")
             )

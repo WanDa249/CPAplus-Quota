@@ -72,8 +72,14 @@ struct QuotaDetail: View {
                                 }
                             } else {
                                 if !store.connectionFailed {
-                                    Text(store.memberLoaded ? "本周期未分配额度。" : store.configured ? "等待额度更新。" : "请在设置中登录 Switchbox 成员账号。")
-                                        .foregroundStyle(.secondary)
+                                    if store.memberLoaded {
+                                        Label("本周期未分配额度", systemImage: "calendar.badge.clock").font(.headline)
+                                        Text("请联系团队管理员分配额度，完成后点「刷新额度」。")
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text(store.configured ? "等待额度更新。" : "请在设置中登录 Switchbox 成员账号。")
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 if let balance = store.memberBalance {
                                     if balance.frozen > 0 {
@@ -150,8 +156,12 @@ struct QuotaDetail: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if store.memberMode {
-                Button(action: store.configured ? openCodex : openSettings) {
-                    Label(store.configured ? "打开团队 Codex" : "登录 Switchbox", systemImage: "arrow.up.right.square")
+                if store.showsMemberSummary {
+                    Label("默认新建对话。需要续聊时，可在下一步选择旧聊天。", systemImage: "bubble.left")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Button(action: store.showsMemberSummary ? openCodex : openSettings) {
+                    Label(store.showsMemberSummary ? "打开团队 Codex" : "登录 Switchbox", systemImage: "arrow.up.right.square")
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
@@ -173,7 +183,7 @@ struct QuotaDetail: View {
             }.controlSize(.small).buttonStyle(.borderless)
         }
         .padding(18)
-        .frame(width: 350, height: store.memberMode ? (store.memberBalance == nil ? 260 : 370) : 440)
+        .frame(width: 350, height: 440)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
     }
