@@ -13,10 +13,15 @@ struct QuotaDetail: View {
     var openCodex: () -> Void = {}
     var openOfficialCodex: () -> Void = {}
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 SwitchboxBrandMark(size: 20)
-                Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度").font(.headline)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度").font(.headline)
+                    if store.memberMode, let host = URL(string: store.origin)?.host, !host.isEmpty {
+                        Text(host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 Spacer()
                 let loading = store.memberMode ? store.busy : store.acting
                 ProgressView().controlSize(.small).frame(width: 16, height: 16)
@@ -27,30 +32,67 @@ struct QuotaDetail: View {
                     .help("设置")
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     if store.memberMode {
                         AtelierCard(accented: true) {
                             if let balance = store.memberBalance, let percent = balance.remainingPercent {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text("团队周期额度").font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text("\(balance.available.formatted(.number)) / \(balance.limit.formatted(.number))")
-                                        .font(.caption.monospacedDigit())
+                                HStack(alignment: .center) {
+                                    Text("团队周期额度")
+                                        .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
+                                    Spacer()
+                                    memberStatusPill(balance)
                                 }
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text("\(percent)%")
-                                        .font(.system(size: 30, weight: .bold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(AtelierTheme.memberColor(balance: balance))
-                                    Text("本周期剩余")
+                                HStack(alignment: .bottom) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                        Text("\(percent)%")
+                                            .font(.system(size: 30, weight: .bold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(AtelierTheme.memberColor(balance: balance))
+                                        Text("本周期剩余")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 6)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text("当前可用 token")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        Text(balance.available.formatted(.number))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(AtelierTheme.memberColor(balance: balance))
+                                    }
+                                }
+                                AtelierMemberQuotaRail(balance: balance)
+                                HStack(spacing: 5) {
+                                    Image(systemName: "clock")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text("下次重置 " + localTime(balance.endsAt))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                AtelierMemberQuotaRail(balance: balance)
-                                Text("下次重置 " + localTime(balance.endsAt))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                if !store.connectionFailed, let account = balance.lastUpstreamAccount {
+                                    HStack(spacing: 6) {
+                                        Text("最近一次请求使用的账号")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer(minLength: 4)
+                                        Text(account.label)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(AtelierTheme.canvas)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    .stroke(AtelierTheme.cardBorder, lineWidth: 0.75)
+                                            )
+                                            .help(account.label)
+                                    }
+                                }
                                 if balance.available <= 0 {
                                     AtelierBanner(
                                         text: balance.frozen > 0
@@ -69,6 +111,32 @@ struct QuotaDetail: View {
                                         text: "有请求正在结算（在途预占 \(balance.reserved.formatted(.number))）。",
                                         tone: .info
                                     )
+                                }
+                                Divider()
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("账本明细")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.bottom, 1)
+                                    ledgerRow("本周期总额", value: balance.limit.formatted(.number))
+                                    ledgerRow("已用", value: balance.effectiveUsed.formatted(.number))
+                                    ledgerRow(
+                                        balance.inflight.map { "在途预占（\($0) 笔）" } ?? "在途预占",
+                                        value: balance.reserved.formatted(.number)
+                                    )
+                                    ledgerRow("冻结（待核对）", value: balance.frozen.formatted(.number))
+                                    Divider().padding(.vertical, 1)
+                                    HStack {
+                                        Text("当前可用").font(.caption.weight(.semibold))
+                                        Spacer()
+                                        Text(balance.available.formatted(.number))
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(AtelierTheme.memberColor(balance: balance))
+                                    }
+                                    Text("团队 token 预算 · 已用按输入与输出计量")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.top, 1)
                                 }
                             } else {
                                 if !store.connectionFailed {
@@ -89,12 +157,6 @@ struct QuotaDetail: View {
                                         AtelierBanner(text: "有请求正在结算。", tone: .info)
                                     }
                                 }
-                            }
-                            if !store.connectionFailed, let account = store.memberBalance?.lastUpstreamAccount {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("最近一次请求使用的账号").foregroundStyle(.secondary)
-                                    Text(account.label).lineLimit(1).truncationMode(.tail).help(account.label)
-                                }.font(.caption)
                             }
                         }
                     } else if let account = store.account {
@@ -157,8 +219,24 @@ struct QuotaDetail: View {
             }
             if store.memberMode {
                 if store.showsMemberSummary {
-                    Label("默认新建对话。需要续聊时，可在下一步选择旧聊天。", systemImage: "bubble.left")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.connectionFailed ? AtelierTheme.danger : AtelierTheme.accent)
+                            .frame(width: 6, height: 6)
+                        if let updated = store.memberUpdatedAt {
+                            Text("额度更新于 " + updated.formatted(date: .omitted, time: .shortened))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(store.busy ? "正在同步额度…" : "点击右侧刷新额度")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("刷新额度") { store.read(force: true) }
+                            .controlSize(.small)
+                            .disabled(!store.configured || store.busy || store.memberSigningIn)
+                    }
                 }
                 Button(action: store.showsMemberSummary ? openCodex : openSettings) {
                     Label(store.showsMemberSummary ? "打开团队 Codex" : "登录 Switchbox", systemImage: "arrow.up.right.square")
@@ -173,19 +251,48 @@ struct QuotaDetail: View {
                 Button("个人 Codex", action: openOfficialCodex)
                     .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
                 Spacer()
-                if store.memberMode {
-                    Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
-                } else {
+                if !store.memberMode {
                     Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }.disabled(!store.canRefresh)
                 }
                 if Date() < store.gate.refreshAfter { Text("冷却中").font(.caption).foregroundStyle(.secondary) }
                 Button("退出") { NSApp.terminate(nil) }
             }.controlSize(.small).buttonStyle(.borderless).tint(AtelierTheme.accent)
         }
-        .padding(18)
+        .padding(16)
         .frame(width: 350, height: 440)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
+    }
+
+    private func ledgerRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.caption.monospacedDigit()).foregroundStyle(.primary)
+        }
+    }
+
+    private func memberStatusPill(_ balance: MemberBalance) -> some View {
+        let tone: AtelierTheme.BannerTone? = {
+            guard balance.limit > 0 else { return nil }
+            if balance.available <= 0 { return .danger }
+            let pct = balance.remainingPercent ?? 0
+            if pct <= 20 { return .danger }
+            if pct <= 50 { return .warning }
+            return .info
+        }()
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(tone?.border ?? AtelierTheme.neutral)
+                .frame(width: 5.5, height: 5.5)
+            Text(balance.statusLabel)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(tone?.text ?? AtelierTheme.neutral)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(tone?.fill ?? Color(nsColor: AtelierTheme.dynamicNSColor(light: 0xEFEFEA, dark: 0x232825)))
+        .clipShape(Capsule())
     }
     private func quotaRow(_ title: String, window: QuotaWindow, account: QuotaAccount) -> some View {
         let usable = account.usable && account.supported == true && account.cacheStatus != "error"
@@ -252,16 +359,14 @@ struct AtelierMemberQuotaRail: View {
             .accessibilityLabel("团队周期额度")
             .accessibilityValue("\(avail)%")
 
-            if reserved > 0 || frozen > 0 || used > 0 {
-                HStack(spacing: 10) {
-                    legendDot(color: availColor, text: "可用 \(avail)%")
-                    if reserved > 0 { legendDot(color: AtelierTheme.accent.opacity(0.42), text: "预占 \(reserved)%") }
-                    if frozen > 0 { legendDot(color: AtelierTheme.warning, text: "待核对 \(frozen)%") }
-                    if used > 0 { legendDot(color: AtelierTheme.cardBorder, text: "已用 \(used)%") }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                legendDot(color: availColor, text: "可用 \(avail)%")
+                if reserved > 0 { legendDot(color: AtelierTheme.accent.opacity(0.42), text: "预占 \(reserved)%") }
+                if frozen > 0 { legendDot(color: AtelierTheme.warning, text: "待核对 \(frozen)%") }
+                legendDot(color: AtelierTheme.cardBorder, text: "已用 \(used)%")
             }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -292,7 +397,7 @@ struct SettingsView: View {
     @State private var feedback = ""
 
     private var appVersionLabel: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.14"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.15"
         return "macOS \(short)-beta · 未签名测试构建"
     }
 

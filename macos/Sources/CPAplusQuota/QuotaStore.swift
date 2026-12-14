@@ -13,6 +13,7 @@ final class QuotaStore: ObservableObject {
     }()
     @Published private(set) var memberBalance: MemberBalance?
     @Published private(set) var memberLoaded = false
+    @Published private(set) var memberUpdatedAt: Date?
     @Published private(set) var memberSigningIn = false
     private var memberAPI: MemberAPI?
     @Published private(set) var codexSessionID = UUID()
@@ -120,6 +121,7 @@ final class QuotaStore: ObservableObject {
         self.memberMode = true
         self.memberBalance = previewMemberBalance
         self.memberLoaded = true
+        self.memberUpdatedAt = previewMemberBalance != nil ? Date() : nil
         self.message = message
         self.connectionFailed = connectionFailed
     }
@@ -390,6 +392,7 @@ final class QuotaStore: ObservableObject {
                     guard !Task.isCancelled, version == self.generation else { return }
                     self.memberBalance = balance
                     self.memberLoaded = true
+                    self.memberUpdatedAt = Date()
                     self.message = ""
                     self.connectionFailed = false
                     self.gate.success()

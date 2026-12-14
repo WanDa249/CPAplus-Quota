@@ -2,6 +2,8 @@ import Foundation
 
 public struct MemberBalance: Decodable {
     public let limit: Int64
+    public let used: Int64?
+    public let inflight: Int64?
     public let available: Int64
     public let reserved: Int64
     public let frozen: Int64
@@ -20,14 +22,29 @@ public struct MemberBalance: Decodable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case limit, available, reserved, frozen; case endsAt = "ends_at" }
+    enum CodingKeys: String, CodingKey { case limit, used, inflight, available, reserved, frozen; case endsAt = "ends_at" }
 
-    public init(limit: Int64, available: Int64, reserved: Int64, frozen: Int64, endsAt: String) {
+    public init(limit: Int64, available: Int64, reserved: Int64, frozen: Int64, endsAt: String, used: Int64? = nil, inflight: Int64? = nil) {
         self.limit = limit
+        self.used = used
+        self.inflight = inflight
         self.available = available
         self.reserved = reserved
         self.frozen = frozen
         self.endsAt = endsAt
+    }
+
+    public var effectiveUsed: Int64 {
+        max(0, used ?? (limit - max(0, available) - max(0, reserved) - max(0, frozen)))
+    }
+
+    public var statusLabel: String {
+        guard limit > 0 else { return "未分配" }
+        if available <= 0 { return "已用尽" }
+        let pct = remainingPercent ?? 0
+        if pct <= 20 { return "偏低" }
+        if pct <= 50 { return "注意" }
+        return "正常"
     }
 
     public var remainingPercent: Int? {
