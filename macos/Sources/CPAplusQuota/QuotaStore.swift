@@ -49,6 +49,7 @@ final class QuotaStore: ObservableObject {
 
     var account: QuotaAccount? { result?.accounts.first { $0.alias == selected } ?? result?.accounts.first }
     var configured: Bool { memberMode ? memberAPI != nil : api != nil && key != nil }
+    var showsMemberSummary: Bool { memberMode && (configured || memberLoaded) }
     var busy: Bool { activity != nil }
     var acting: Bool { activity == .refreshing || activity == .selecting }
     static func initialAlwaysShow(_ defaults: UserDefaults) -> Bool {
@@ -72,8 +73,12 @@ final class QuotaStore: ObservableObject {
     var expired: Bool { account?.expired(at: serverNow, staleAfter: result?.staleAfterSeconds) ?? false }
     var title: String {
         if memberMode {
-            let label = memberBalance?.remainingPercent.map { "Switchbox · \($0)%" } ?? "Switchbox · —"
-            return connectionFailed ? label + " !" : label
+            guard showsMemberSummary else { return "Switchbox · 请登录" }
+            if let percent = memberBalance?.remainingPercent {
+                return "Switchbox · \(percent)%" + (connectionFailed ? " !" : "")
+            }
+            if connectionFailed { return "Switchbox · 读取失败" }
+            return memberLoaded ? "Switchbox · 未分配" : "Switchbox · 同步中"
         }
         let title = account?.menuTitle(expired: expired) ?? (configured ? "CPA · —" : "CPA · 设置")
         return connectionFailed && !title.hasSuffix(" !") ? title + " !" : title
@@ -189,6 +194,7 @@ final class QuotaStore: ObservableObject {
         memberBalance = nil
         memberLoaded = false
         result = nil
+        message = ""
         connectionFailed = false
         gate = RequestGate()
         origin = next.origin
@@ -218,6 +224,7 @@ final class QuotaStore: ObservableObject {
         codexSessionID = UUID()
         memberBalance = nil
         memberLoaded = false
+        message = ""
         connectionFailed = false
         lastMemberPollAt = Date.distantPast
         if let refresh {

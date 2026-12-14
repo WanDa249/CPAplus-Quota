@@ -5,6 +5,69 @@ import QuotaCore
 
 final class MemberTests: XCTestCase {
     @MainActor
+    func testRejectedMemberLoginDoesNotReportAKeyError() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { HeldProtocol.handler = nil; session.invalidateAndCancel() }
+        let api = try MemberAPI(origin: "https://team.example.invalid", session: session)
+        HeldProtocol.handler = { pending in
+            XCTAssertEqual(pending.request.url?.path, "/api/v1/auth/login")
+            pending.finish(401, data: Data())
+        }
+        do {
+            _ = try await api.signIn(email: "test@example.invalid", password: "wrong-fixture")
+            XCTFail("A rejected password must not complete login")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .unauthorized)
+            XCTAssertTrue(SettingsView.loginError(error, verification: false).contains("邮箱或密码"))
+            XCTAssertTrue(SettingsView.loginError(error, verification: true).contains("验证码"))
+        }
+        XCTAssertTrue(SettingsView.loginError(APIError.http(400, 0), verification: true).contains("验证码"))
+        XCTAssertTrue(SettingsView.loginError(APIError.http(429, 30), verification: false).contains("稍后"))
+    }
+
+    @MainActor
+    func testPasswordLoginWithNoAssignedQuotaStillShowsSummary() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { HeldProtocol.handler = nil; session.invalidateAndCancel() }
+        let api = try MemberAPI(origin: "https://team.example.invalid", session: session)
+        HeldProtocol.handler = { pending in
+            switch pending.request.url?.path {
+            case "/api/v1/auth/login":
+                pending.finish(data: Data(#"{"code":0,"data":{"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_in":3600}}"#.utf8))
+            case "/api/v1/team-budget/balance", "/api/v1/team-budget":
+                XCTAssertEqual(pending.request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-access")
+                pending.finish(404, data: Data())
+            default:
+                XCTFail("Unexpected request")
+                pending.finish(500, data: Data())
+            }
+        }
+        let login = try await api.signIn(email: "test@example.invalid", password: "fixture")
+        XCTAssertNil(login.challenge)
+        XCTAssertEqual(login.refresh, "fixture-refresh")
+        let balance = try await api.read(load: { nil }, save: { _ in XCTFail("Unexpected refresh") })
+        XCTAssertNil(balance)
+        let store = QuotaStore(previewMemberBalance: balance, origin: api.origin)
+        XCTAssertTrue(store.showsMemberSummary)
+        XCTAssertEqual(store.title, "Switchbox · 未分配")
+    }
+
+    @MainActor
+    func testMemberMenuDistinguishesUnallocatedFromUnavailable() {
+        let store = QuotaStore(previewMemberBalance: nil, origin: "https://team.example.invalid")
+        XCTAssertEqual(store.title, "Switchbox · 未分配")
+        store.connectionFailed = true
+        XCTAssertEqual(store.title, "Switchbox · 读取失败")
+        let balance = MemberBalance(limit: 10, available: 0, reserved: 0, frozen: 0, endsAt: "")
+        let empty = QuotaStore(previewMemberBalance: balance, origin: "https://team.example.invalid")
+        XCTAssertEqual(empty.title, "Switchbox · 0%")
+    }
+
+    @MainActor
     func testMenuVisibilityPreferenceDefaultsOnAndPreservesOff() throws {
         let name = "Switchbox.visibility." + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: name))

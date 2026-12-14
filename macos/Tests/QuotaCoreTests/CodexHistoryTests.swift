@@ -3,6 +3,46 @@ import XCTest
 @testable import QuotaCore
 
 final class CodexHistoryTests: XCTestCase {
+    func testBundledCLILayoutsAndEscapingSymlinks() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let app = root.appendingPathComponent("Codex.app")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        let outside = root.appendingPathComponent("external")
+        XCTAssertTrue(files.createFile(atPath: outside.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        let legacy = resources.appendingPathComponent("codex")
+        try files.createSymbolicLink(at: legacy, withDestinationURL: outside)
+        XCTAssertThrowsError(try CodexIdentity.bundledCLI(in: app)) { error in
+            XCTAssertEqual(error as? CodexIdentity.DesktopFailure, .missingCLI)
+        }
+        try files.removeItem(at: legacy)
+        for path in ["codex", "codex-cli/bin/codex", "codex-cli/CodexCLI.app/Contents/MacOS/codex"] {
+            let file = resources.appendingPathComponent(path)
+            try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            XCTAssertTrue(files.createFile(atPath: file.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+            XCTAssertEqual(try CodexIdentity.bundledCLI(in: app).path, file.resolvingSymlinksInPath().path)
+            try files.removeItem(at: file)
+        }
+    }
+
+    func testFreshMacWithoutPersonalHomeOrHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: root.appendingPathComponent("must-not-run"),
+                                   origin: "https://team.example.invalid", memberID: 7)
+        XCTAssertTrue(try history.chats().isEmpty)
+        let result = try history.importChats([], key: "synthetic")
+        XCTAssertTrue(result.imported.isEmpty && result.failed.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        let config = CodexHistory.PreparedConfiguration(home: history.clean, catalog: Data("{}".utf8), config: Data())
+        let backup = try config.install()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: history.clean.appendingPathComponent("config.toml").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: history.team.path))
+        try backup.restore()
+    }
+
     func testSavedChatIndexRecognizesForkFromFileHead() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

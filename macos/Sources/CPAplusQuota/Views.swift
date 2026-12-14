@@ -18,8 +18,9 @@ struct QuotaDetail: View {
                 SwitchboxBrandMark(size: 20)
                 Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度").font(.headline)
                 Spacer()
+                let loading = store.memberMode ? store.busy : store.acting
                 ProgressView().controlSize(.small).frame(width: 16, height: 16)
-                    .opacity(store.acting ? 1 : 0).accessibilityHidden(!store.acting)
+                    .opacity(loading ? 1 : 0).accessibilityHidden(!loading)
                 Button(action: openSettings) { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
@@ -70,8 +71,10 @@ struct QuotaDetail: View {
                                     )
                                 }
                             } else {
-                                Text(store.memberLoaded ? "本周期未分配额度。" : store.configured ? "等待额度更新。" : "请在设置中登录 Switchbox 成员账号。")
-                                    .foregroundStyle(.secondary)
+                                if !store.connectionFailed {
+                                    Text(store.memberLoaded ? "本周期未分配额度。" : store.configured ? "等待额度更新。" : "请在设置中登录 Switchbox 成员账号。")
+                                        .foregroundStyle(.secondary)
+                                }
                                 if let balance = store.memberBalance {
                                     if balance.frozen > 0 {
                                         AtelierBanner(text: "部分额度待核对（\(balance.frozen.formatted(.number))）。", tone: .warning)
@@ -146,26 +149,31 @@ struct QuotaDetail: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button("用 ChatGPT 登录官方 Codex", action: openOfficialCodex)
-                .help("打开个人 Codex。已登录时直接进入。")
+            if store.memberMode {
+                Button(action: store.configured ? openCodex : openSettings) {
+                    Label(store.configured ? "打开团队 Codex" : "登录 Switchbox", systemImage: "arrow.up.right.square")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .buttonStyle(.borderedProminent)
+                .tint(AtelierTheme.accentControl)
+                .disabled(store.memberSigningIn)
+            }
             HStack {
+                Button("个人 Codex", action: openOfficialCodex)
+                    .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
+                Spacer()
                 if store.memberMode {
                     Button("刷新额度") { store.read(force: true) }.disabled(!store.configured || store.busy || store.memberSigningIn)
-                    Button("打开团队 Codex", action: openCodex)
-                        .buttonStyle(.borderedProminent)
-                        .tint(AtelierTheme.accentControl)
-                        .disabled(!store.configured)
                 } else {
                     Button(store.activity == .refreshing ? "查询中…" : "刷新额度") { store.refresh() }.disabled(!store.canRefresh)
                 }
                 if Date() < store.gate.refreshAfter { Text("冷却中").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
                 Button("退出") { NSApp.terminate(nil) }
-            }.controlSize(.small)
+            }.controlSize(.small).buttonStyle(.borderless)
         }
-        // Stable viewport keeps controls in place during cache updates; AppKit anchors it to the menu bar.
         .padding(18)
-        .frame(width: 350, height: 440)
+        .frame(width: 350, height: store.memberMode ? (store.memberBalance == nil ? 260 : 370) : 440)
         .background(AtelierTheme.canvas)
         .tint(AtelierTheme.accentControl)
     }
@@ -252,6 +260,7 @@ struct AtelierMemberQuotaRail: View {
 struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let closeSettings: () -> Void
+    var openQuota: () -> Void = {}
     @AppStorage("confirmCodexLaunch") private var confirmCodexLaunch = true
     @State private var server = ""
     @State private var key = ""
@@ -259,6 +268,7 @@ struct SettingsView: View {
     @State private var email = ""
     @State private var secret = ""
     @State private var verification = false
+    @State private var memberError = ""
     @State private var note = ""
     @State private var noteAlias = ""
     @State private var noteOrigin = ""
@@ -266,7 +276,7 @@ struct SettingsView: View {
     @State private var feedback = ""
 
     private var appVersionLabel: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.11"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.13"
         return "macOS \(short)-beta · 未签名测试构建"
     }
 
@@ -279,36 +289,14 @@ struct SettingsView: View {
                     Text(appVersionLabel).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            ScrollView {
-                Form {
+            Form {
+                Section("账号") {
                     Picker("服务类型", selection: $member) {
-                        Text("CPA API Key").tag(false)
                         Text("Switchbox 成员").tag(true)
-                    }.disabled(store.memberSigningIn || verification)
+                        Text("CPA API Key").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().disabled(store.memberSigningIn || verification)
                     if member {
-                        TextField("HTTPS 服务根地址", text: $server).disabled(verification || store.memberSigningIn)
-                        if !verification { TextField("成员邮箱", text: $email).disabled(store.memberSigningIn) }
-                        SecureField(verification ? "验证器验证码" : "成员密码", text: $secret).disabled(store.memberSigningIn)
-                        HStack {
-                            Button(verification ? "验证" : "登录成员账号", action: connectMember)
-                                .buttonStyle(.borderedProminent)
-                                .tint(AtelierTheme.accentControl)
-                                .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
-                            if verification {
-                                Button("返回登录") {
-                                    store.cancelMemberChallenge()
-                                    verification = false
-                                    secret = ""
-                                }.disabled(store.memberSigningIn)
-                            } else if store.memberMode && store.configured {
-                                Button("退出 Switchbox") {
-                                    Task {
-                                        do { try await store.signOutMember(); feedback = "已退出 Switchbox。" }
-                                        catch { feedback = "退出操作未能完成，请检查网络和本机钥匙串。" }
-                                    }
-                                }.disabled(store.memberSigningIn || store.busy)
-                            }
-                        }
+                        memberSettings
                     } else {
                         TextField("HTTPS 服务根地址", text: $server).textFieldStyle(.roundedBorder)
                         SecureField("CPA API Key", text: $key).textFieldStyle(.roundedBorder)
@@ -328,21 +316,25 @@ struct SettingsView: View {
                             }.disabled(!store.configured)
                         }
                     }
-                    Divider()
+                }
+                Section("偏好设置") {
                     Toggle("始终显示菜单栏额度", isOn: $store.alwaysShow)
-                    Text("关闭时，仅在已验证身份的 Codex 桌面应用运行期间显示。不检测窗口、不需要辅助功能或屏幕录制权限。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if !store.alwaysShow {
+                        Text("仅在 Codex 运行时显示。隐藏后可从访达重新打开设置。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack {
                         Text("随登录启动 · \(store.loginStatus)")
                         Spacer()
-                        Button("开启") { changeLogin(true) }
-                        Button("关闭") { changeLogin(false) }
+                        Button("启用") { changeLogin(true) }
+                        Button("停用") { changeLogin(false) }
                     }
                     if store.loginStatus.contains("批准") {
                         Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
                     }
-                    Divider()
-                    Toggle("打开官方或团队 Codex 前确认", isOn: $confirmCodexLaunch)
+                    Toggle("打开个人 Codex 或关闭已有 Codex 窗口前确认", isOn: $confirmCodexLaunch)
+                }
+                Section {
                     if let account = store.account {
                         Picker("主显示账号", selection: Binding(get: { account.alias }, set: { store.select($0); editNote($0) })) {
                             ForEach(store.result?.accounts ?? []) { Text(store.label($0)).tag($0.alias) }
@@ -357,20 +349,17 @@ struct SettingsView: View {
                         Button("保存备注", action: saveNote)
                             .disabled(!store.canSaveNote(alias: noteAlias, origin: noteOrigin))
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            let notice = feedback.isEmpty ? store.message : feedback
-            if !notice.isEmpty {
+                }
+            }.formStyle(.grouped)
+            let notice = feedback.isEmpty || (member && store.memberMode && store.connectionFailed) ? store.message : feedback
+            if !notice.isEmpty && (!member || memberError.isEmpty) {
                 let isErr = store.connectionFailed || notice.contains("失败") || notice.contains("无法") || notice.contains("无效") || notice.contains("不可用")
                 AtelierBanner(text: notice, tone: isErr ? .danger : .info)
             }
-            Spacer(minLength: 0)
-            Text("Switchbox 成员模式在打开面板或运行 Codex 时自动同步，空闲时自动降低刷新频率；CPA 模式每 15 秒读取服务端缓存。菜单栏隐藏后，可从 Finder 再次打开本 App 进入设置。")
-                .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("关闭", action: closeSettings).keyboardShortcut(.cancelAction)
+                Button("退出程序") { NSApp.terminate(nil) }.buttonStyle(.borderless)
                 Spacer()
-                Button("退出程序") { NSApp.terminate(nil) }
+                Button("关闭设置", action: closeSettings).keyboardShortcut(.cancelAction)
             }
         }
         .padding(24)
@@ -388,17 +377,88 @@ struct SettingsView: View {
             if noteAlias.isEmpty, let alias { editNote(alias) }
         }
     }
+    @ViewBuilder private var memberSettings: some View {
+        if store.showsMemberSummary {
+            LabeledContent("服务地址", value: store.origin)
+            if store.connectionFailed {
+                Text("额度读取失败，请在额度面板查看详情。")
+            } else if store.memberLoaded {
+                if let percent = store.memberBalance?.remainingPercent {
+                    Text("已登录 Switchbox · 本周期剩余 \(percent)%")
+                } else {
+                    Text("已登录 Switchbox · 本周期未分配额度")
+                }
+            } else {
+                Text("正在同步成员额度…")
+            }
+            HStack {
+                if store.shouldShow {
+                    Button("查看额度") { closeSettings(); openQuota() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Text("菜单栏已隐藏，开启下方「始终显示」即可查看额度。").font(.caption)
+                }
+                Button("退出 Switchbox") {
+                    Task {
+                        do { try await store.signOutMember(); feedback = "已退出 Switchbox。" }
+                        catch { feedback = "退出操作未能完成，请检查网络和本机钥匙串。" }
+                    }
+                }.disabled(store.memberSigningIn || store.busy)
+            }
+        } else {
+            TextField("服务地址", text: $server).disabled(verification || store.memberSigningIn)
+            if verification {
+                Text("请输入验证器生成的 6 位验证码。")
+            } else {
+                TextField("成员邮箱", text: $email).disabled(store.memberSigningIn)
+            }
+            SecureField(verification ? "验证器验证码" : "成员密码", text: $secret).disabled(store.memberSigningIn)
+            HStack {
+                Button(store.memberSigningIn ? "处理中…" : verification ? "验证" : "登录成员账号", action: connectMember)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AtelierTheme.accentControl)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(store.memberSigningIn || store.busy || secret.isEmpty || (!verification && email.isEmpty))
+                if verification {
+                    Button("返回登录") {
+                        store.cancelMemberChallenge()
+                        verification = false
+                        secret = ""
+                        memberError = ""
+                    }.disabled(store.memberSigningIn)
+                }
+            }
+            if !memberError.isEmpty {
+                AtelierBanner(text: memberError, tone: .danger)
+            }
+        }
+    }
+    static func loginError(_ error: Error, verification: Bool) -> String {
+        if let keychain = error as? KeychainError { return keychain.localizedDescription }
+        guard let api = error as? APIError else { return "无法连接，请检查 HTTPS 地址和网络。" }
+        switch api {
+        case .unauthorized, .http(400, _):
+            if verification { return "验证码错误或已过期，请重试或返回登录。" }
+            return api == .unauthorized ? "成员邮箱或密码错误，请重新输入。" : "登录请求无效，请检查邮箱和服务地址。"
+        case .forbidden: return "服务拒绝登录，请联系管理员。"
+        case .http(429, _): return "登录过于频繁，请稍后重试。"
+        case .http(let code, _): return "登录失败（HTTP \(code)），请稍后重试。"
+        case .invalidEndpoint, .redirect: return api.localizedDescription
+        case .invalidKey, .invalidResponse: return "登录响应无效，请核对服务地址。"
+        }
+    }
     private func connectMember() {
         let value = secret
         secret = ""
+        feedback = ""
+        memberError = ""
         Task {
             do {
                 let complete = try await store.signInMember(server: server, email: email, secret: value, verification: verification)
                 verification = !complete
                 if complete { server = store.origin }
-                feedback = complete ? "已登录 Switchbox。" : "请输入验证器生成的 6 位验证码。"
             } catch {
-                feedback = (error as? APIError)?.localizedDescription ?? "无法连接，请检查 HTTPS 地址、网络和钥匙串。"
+                memberError = Self.loginError(error, verification: verification)
             }
         }
     }

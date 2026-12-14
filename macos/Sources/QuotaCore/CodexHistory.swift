@@ -290,18 +290,21 @@ public struct CodexHistory {
             process.arguments = ["--version"]
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
-            try process.run()
+            do { try process.run() }
+            catch { throw CodexIdentity.DesktopFailure.version }
             let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
             defer { timeout.cancel() }
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw Failure.catalog }
+            guard process.terminationStatus == 0 else { throw CodexIdentity.DesktopFailure.version }
             return String(decoding: data, as: UTF8.self)
         }.value
         try Task.checkCancellation()
-        guard let range = versionText.range(of: #"[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression),
-              let url = URL(string: origin + "/v1/models?client_version=" + String(versionText[range])) else { throw Failure.catalog }
+        guard let range = versionText.range(of: #"[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression) else {
+            throw CodexIdentity.DesktopFailure.version
+        }
+        guard let url = URL(string: origin + "/v1/models?client_version=" + String(versionText[range])) else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var query = URLRequest(url: url, timeoutInterval: 12)

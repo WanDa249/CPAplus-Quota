@@ -170,17 +170,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !visible { popover.performClose(nil) }
     }
     @objc private func togglePopover() {
-        if let settings, settings.isVisible {
+        if let settings, settings.isVisible, !store.showsMemberSummary {
             NSApp.activate(ignoringOtherApps: true)
             settings.makeKeyAndOrderFront(nil)
             return
         }
-        guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil) }
-        else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            store.read(force: false, popoverVisible: true)
-        }
+        else { showQuota() }
+    }
+    private func showQuota() {
+        guard let button = item.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        store.read(force: false, popoverVisible: true)
     }
     private func showSettings() {
         popover.performClose(nil)
@@ -189,7 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "Switchbox 额度助手设置"
             window.isReleasedWhenClosed = false
-            window.contentViewController = NSHostingController(rootView: SettingsView(store: store, closeSettings: { [weak window] in window?.performClose(nil) }))
+            window.contentViewController = NSHostingController(rootView: SettingsView(
+                store: store, closeSettings: { [weak window] in window?.performClose(nil) },
+                openQuota: { [weak self] in self?.showQuota() }))
             window.center()
             settings = window
         }
@@ -218,8 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard confirmLaunch(title: "打开官方 Codex？", detail: "将使用个人 Codex 环境。") else { return }
         Task {
             do {
-                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexIdentity.bundleID),
-                      await CodexIdentity.verifiedBundleAsync(at: app) else { throw CodexHistory.Failure.history }
+                let app = try await CodexIdentity.verifiedDesktop()
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true
                 let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
@@ -231,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "无法打开官方 Codex"
-                alert.informativeText = "请确认已安装官方桌面应用，然后重试。"
+                alert.informativeText = error.localizedDescription
                 NSApp.activate(ignoringOtherApps: true)
                 alert.runModal()
             }
@@ -246,11 +248,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        guard confirmLaunch(title: "打开团队 Codex？", detail: "将自动校验团队设备密钥，并可选择新窗口或勾选要带入的聊天。") else { return }
         codex?.close()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 520),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "打开团队 Codex"
+        window.title = "Switchbox"
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: CodexView(
             origin: store.origin,
@@ -258,6 +259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sessionID: store.codexSessionID,
             openOfficial: { [weak self] in self?.openOfficialCodex() },
             preselectedDeviceID: preselectedDeviceID,
+            confirmQuit: { [weak self] in
+                self?.confirmLaunch(title: "切换到团队 Codex？", detail: "将关闭当前 Codex 窗口。请先保存正在进行的工作。") ?? false
+            },
             close: { [weak window] in window?.performClose(nil) }
         ))
         window.standardWindowButton(.closeButton)?.isHidden = true

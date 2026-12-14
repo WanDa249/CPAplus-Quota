@@ -43,13 +43,13 @@ enum PreviewRenderer {
             let suffix = isDark ? "dark" : "light"
             snapshot(
                 QuotaDetail(store: healthyStore, openSettings: {}),
-                size: NSSize(width: 350, height: 440),
+                size: NSSize(width: 350, height: 370),
                 isDark: isDark,
                 to: directory.appendingPathComponent("quota-member-\(suffix).png")
             )
             snapshot(
                 QuotaDetail(store: overdrawnStore, openSettings: {}),
-                size: NSSize(width: 350, height: 440),
+                size: NSSize(width: 350, height: 370),
                 isDark: isDark,
                 to: directory.appendingPathComponent("quota-exhausted-\(suffix).png")
             )
@@ -68,8 +68,8 @@ enum PreviewRenderer {
                 to: directory.appendingPathComponent("settings-\(suffix).png")
             )
             snapshot(
-                CodexView(origin: "https://sub2.ecanda.top", store: healthyStore, close: {}),
-                size: NSSize(width: 500, height: 520),
+                CodexView.preview(store: healthyStore),
+                size: NSSize(width: 480, height: 332),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-\(suffix).png")
             )
