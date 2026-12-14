@@ -69,7 +69,7 @@ enum PreviewRenderer {
             )
             snapshot(
                 CodexView.preview(store: healthyStore),
-                size: NSSize(width: 480, height: 332),
+                size: NSSize(width: 480, height: 356),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-\(suffix).png")
             )

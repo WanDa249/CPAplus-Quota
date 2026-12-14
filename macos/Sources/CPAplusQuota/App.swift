@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.imagePosition = .imageLeading
         item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         popover.behavior = .transient
-        popover.animates = false
+        popover.animates = true
         popover.contentViewController = NSHostingController(rootView: QuotaDetail(
             store: store, openSettings: { [weak self] in self?.showSettings() },
             openCodex: { [weak self] in self?.showCodex() },
@@ -187,8 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.performClose(nil)
         if settings == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
-                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+                                  styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Switchbox 额度助手设置"
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: SettingsView(
                 store: store, closeSettings: { [weak window] in window?.performClose(nil) },
@@ -249,9 +252,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codex?.close()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 340),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Switchbox"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: CodexView(
             origin: store.origin,
@@ -264,7 +270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             close: { [weak window] in window?.performClose(nil) }
         ))
-        window.standardWindowButton(.closeButton)?.isHidden = true
         window.center()
         codex = window
         codexWindowSession = store.codexSessionID

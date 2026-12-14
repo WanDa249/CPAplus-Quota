@@ -113,45 +113,124 @@ enum AtelierTheme {
     }
 }
 
-// Menu bar windows can be inactive even while visible. Keep label and fill paired.
+// Native macOS NSVisualEffectView wrapper for authentic popover & window vibrancy.
+struct NativeMacSurface: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .popover
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+    }
+}
+
+// Menu bar windows can be inactive even while visible. Keep label and fill paired,
+// with macOS-native hover highlight, subtle top sheen, and continuous squircle corners.
 struct AtelierPrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.controlSize) private var size
+    @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, size == .large ? 9 : 6)
+            .font(.callout.weight(.semibold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, size == .large ? 8 : 5.5)
             .foregroundStyle(.white)
-            .background(enabled ? AtelierTheme.accentControl : Color(nsColor: .darkGray))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .opacity(configuration.isPressed ? 0.8 : enabled ? 1 : 0.65)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(enabled ? AtelierTheme.accentControl : Color(nsColor: .darkGray))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(configuration.isPressed ? 0.0 : (hovering && enabled ? 0.09 : 0.03)))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.28), Color.white.opacity(0.04)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.75
+                        )
+                }
+            )
+            .shadow(color: Color.black.opacity(enabled ? 0.10 : 0), radius: 2, y: 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : enabled ? 1 : 0.6)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+struct MacHoverMenuButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovering && enabled ? Color.primary.opacity(0.08) : Color.clear)
+            )
+            .opacity(configuration.isPressed ? 0.7 : enabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
+    }
+}
+
+struct MacIconButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: 24, height: 24)
+            .background(
+                Circle()
+                    .fill(hovering && enabled ? Color.primary.opacity(0.09) : Color.clear)
+            )
+            .opacity(configuration.isPressed ? 0.7 : enabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
     }
 }
 
 struct AtelierCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     var accented: Bool = true
     var spacing: CGFloat = 10
     var padding: CGFloat = 14
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let fill = colorScheme == .dark
+            ? Color.white.opacity(0.065)
+            : Color.white.opacity(0.76)
+        let stroke = colorScheme == .dark
+            ? Color.white.opacity(accented ? 0.13 : 0.09)
+            : Color.black.opacity(accented ? 0.08 : 0.06)
         VStack(alignment: .leading, spacing: spacing, content: content)
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AtelierTheme.card)
-            .overlay(alignment: .top) {
-                if accented {
-                    Rectangle()
-                        .fill(AtelierTheme.accent)
-                        .frame(height: 2)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(fill)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(AtelierTheme.cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(stroke, lineWidth: 0.75)
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.045),
+                radius: colorScheme == .dark ? 4 : 3,
+                y: 1
             )
     }
 }
@@ -166,16 +245,16 @@ struct AtelierBanner: View {
             .foregroundStyle(tone.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 11)
-            .padding(.trailing, 9)
-            .padding(.vertical, 6)
+            .padding(.leading, 10)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4.5)
             .background(tone.fill)
             .overlay(alignment: .leading) {
                 Rectangle()
                     .fill(tone.border)
-                    .frame(width: 3)
+                    .frame(width: 2.5)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -189,7 +268,7 @@ struct AtelierStatusBadge: View {
             .foregroundStyle(tone?.text ?? AtelierTheme.neutral)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(tone?.fill ?? Color(nsColor: AtelierTheme.dynamicNSColor(light: 0xEFEFEA, dark: 0x232825)))
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(tone?.fill ?? Color.primary.opacity(0.06))
+            .clipShape(Capsule())
     }
 }

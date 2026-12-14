@@ -121,13 +121,15 @@ struct CodexView: View {
                     AtelierBanner(text: status, tone: failedStep != nil ? .danger : .info)
                 }
             }
-            Divider()
+            Divider().opacity(0.6)
             actions
         }
-        .padding(18)
+        .padding(.top, 26)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .background(AtelierTheme.canvas)
+        .background(NativeMacSurface(material: .windowBackground))
         .tint(AtelierTheme.accentControl)
         .task { if checkingDesktop { await initialLoad() } }
         .onDisappear { activeTask?.cancel() }
@@ -300,7 +302,7 @@ struct CodexView: View {
             } else {
                 if failedStep != nil {
                     Button(copied ? "已复制" : "复制诊断") {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.15"
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.16"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,
