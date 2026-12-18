@@ -11,7 +11,7 @@ internal sealed class CodexActions
     private CodexDesktop desktop;
     private readonly Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare;
     private readonly Func<List<CodexDesktop.Chat>> scanChats;
-    private readonly bool historyFirst;
+    private readonly bool historyFirst,useLocalHistory;
     private readonly HashSet<CodexDesktop.Chat> selected=new HashSet<CodexDesktop.Chat>();
     private List<CodexDesktop.Chat> source;
     private string firstImported;
@@ -22,15 +22,17 @@ internal sealed class CodexActions
     internal bool MakeTeamDefault {get{return desktop!=null && desktop.LastOpenedIsolated.HasValue && B<CheckBox>("MakeTeamDefault").IsChecked==true;}}
     internal event Action<bool?> Finished;
     internal event Action<Exception> PreparationFailed;
+    internal bool IsBusy {get{return busy;}}
 
     internal CodexActions(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
         Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=null,string origin=null,string binding=null,
-        Sub2QuotaApi.CodexOption[] options=null,Func<List<CodexDesktop.Chat>> scanChats=null)
+        Sub2QuotaApi.CodexOption[] options=null,Func<List<CodexDesktop.Chat>> scanChats=null,bool useLocalHistory=false)
     {
         this.desktop=desktop;
         this.prepare=prepare;
         this.scanChats=scanChats??new Func<List<CodexDesktop.Chat>>(desktop.Chats);
         this.historyFirst=historyFirst;
+        this.useLocalHistory=useLocalHistory;
         using(var stream=GetType().Assembly.GetManifestResourceStream("CodexActions.xaml"))
             View=(StackPanel)XamlReader.Load(stream);
         B<CheckBox>("MakeTeamDefault").Visibility=offerDefault?Visibility.Visible:Visibility.Collapsed;
@@ -52,11 +54,19 @@ internal sealed class CodexActions
             string label=options[0].CreatesDevice?"GPT 分组":"设备密钥";
             B<TextBlock>("TeamGroupLabel").Text=label;
             System.Windows.Automation.AutomationProperties.SetName(picker,label);
-            B<StackPanel>("TeamGroupRow").Visibility=options.Length>1?Visibility.Visible:Visibility.Collapsed;
+            B<StackPanel>("TeamGroupRow").Visibility=Visibility.Visible;
+        }
+        if(useLocalHistory) {
+            B<Button>("NewChat").Content="打开团队 Codex";
+            B<TextBlock>("NewTitle").Text="继续本机聊天";
+            B<TextBlock>("NewDescription").Text="使用同一份聊天记录。切换时会重开 Codex。";
         }
         B<Button>("CancelChoice").Click+=delegate { Finish(null); };
         B<Button>("NewChat").Click+=async delegate {
-            if(await PrepareDesktop("ChoiceStatus"))OpenNew("ChoiceStatus");
+            if(await PrepareDesktop("ChoiceStatus")) {
+                if(useLocalHistory)await OpenLocalHistory();
+                else OpenNew("ChoiceStatus");
+            }
         };
         B<Button>("RetryHistory").Click+=async delegate { await ShowHistory(); };
         B<Button>("Separate").Click+=delegate { OpenNew("ChoiceStatus"); };
@@ -115,6 +125,20 @@ internal sealed class CodexActions
         catch(SystemException) {
             Notice(status,"无法打开 Codex。请检查桌面应用是否已安装。");
         }
+    }
+
+    private async Task OpenLocalHistory()
+    {
+        SetBusy(true);
+        try {
+            await desktop.OpenWithLocalHistory(text=>Notice("ChoiceStatus",text));
+            SetBusy(false);
+            Finish(false);
+        } catch(CodexSetupException error) {
+            Notice("ChoiceStatus",error.Message);
+        } catch(SystemException) {
+            Notice("ChoiceStatus","无法切换本机聊天。请检查 Codex 已退出、聊天目录可写，再重试。");
+        } finally {SetBusy(false);}
     }
 
     private async Task OpenImported(string id)
@@ -177,6 +201,10 @@ internal sealed class CodexActions
             Notice("ListStatus","正在读取本机聊天…");
             SetBusy(true);
             try { SetHistory(await Task.Run(scanChats)); }
+            catch(CodexSetupException error) {
+                Notice("ListStatus",error.Message);
+                B<Button>("RetryHistory").Visibility=Visibility.Visible;
+            }
             catch(SystemException) {
                 Notice("ListStatus","暂时无法读取本机聊天。");
                 B<Button>("RetryHistory").Visibility=Visibility.Visible;

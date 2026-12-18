@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
@@ -24,6 +25,8 @@ internal static class DesktopFacts
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] internal static extern int GetWindowLong(IntPtr hwnd,int index);
     [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr hwnd,int command);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern int GetClassName(IntPtr hwnd,StringBuilder text,int size);
     [DllImport("user32.dll")] internal static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,WinEvent callback,uint pid,uint thread,uint flags);
@@ -33,6 +36,9 @@ internal static class DesktopFacts
     [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern int GetPackageFamilyName(IntPtr process,ref uint size,StringBuilder name);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder path,ref uint size);
+    private const string CodexFamily="OpenAI.Codex_2p2nqsd0c76g0";
+    private static readonly string WindowsAppsRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsApps");
 
     internal static string Class(IntPtr hwnd) { var s=new StringBuilder(256);GetClassName(hwnd,s,s.Capacity);return s.ToString(); }
     internal static bool Cloaked(IntPtr hwnd) { int value;return DwmGetWindowAttribute(hwnd,14,out value,4)==0 && value!=0; }
@@ -44,19 +50,72 @@ internal static class DesktopFacts
     internal static bool CodexProcess(uint pid)
     {
         IntPtr process=OpenProcess(0x1000,false,pid);if(process==IntPtr.Zero)return false;
-        try { uint length=0;GetPackageFamilyName(process,ref length,null);if(length==0)return false;var name=new StringBuilder((int)length);return GetPackageFamilyName(process,ref length,name)==0 && name.ToString()=="OpenAI.Codex_2p2nqsd0c76g0"; }
+        try { return HasCodexPackage(process); }
         finally { CloseHandle(process); }
+    }
+
+    private static bool HasCodexPackage(IntPtr process)
+    {
+        uint length=0;
+        GetPackageFamilyName(process,ref length,null);
+        if(length==0)return false;
+        var name=new StringBuilder((int)length);
+        return GetPackageFamilyName(process,ref length,name)==0&&String.Equals(name.ToString(),CodexFamily,StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsInstalledCodexImage(string path)
+    {
+        return IsInstalledCodexImage(path,WindowsAppsRoot);
+    }
+
+    internal static bool IsInstalledCodexImage(string path,string windowsApps)
+    {
+        if(String.IsNullOrEmpty(path)||!Path.IsPathRooted(path))return false;
+        string name=Path.GetFileName(path), app=Path.GetDirectoryName(path);
+        if(!String.Equals(name,"ChatGPT.exe",StringComparison.OrdinalIgnoreCase)&&!String.Equals(name,"Codex.exe",StringComparison.OrdinalIgnoreCase))return false;
+        if(!String.Equals(Path.GetFileName(app),"app",StringComparison.OrdinalIgnoreCase))return false;
+        string package=Path.GetDirectoryName(app);
+        if(!String.Equals(Path.GetDirectoryName(package),windowsApps,StringComparison.OrdinalIgnoreCase))return false;
+        var parts=Path.GetFileName(package).Split('_');
+        Version version;
+        return parts.Length==5&&String.Equals(parts[0],"OpenAI.Codex",StringComparison.OrdinalIgnoreCase)&&
+            Version.TryParse(parts[1],out version)&&parts[3]==""&&String.Equals(parts[4],"2p2nqsd0c76g0",StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool CodexDesktopProcess(uint pid)
+    {
+        IntPtr process=OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero)return false;
+        try {
+            if(HasCodexPackage(process))return true;
+            var path=new StringBuilder(1024);
+            uint size=(uint)path.Capacity;
+            return QueryFullProcessImageName(process,0,path,ref size)&&IsInstalledCodexImage(path.ToString(),WindowsAppsRoot);
+        } finally {CloseHandle(process);}
+    }
+
+    internal static bool IsCodexWindowCandidate(bool visible,bool minimized,int extended,Rectangle bounds)
+    {
+        return (visible||minimized)&&(extended&0x08000080)==0&&(minimized||(bounds.Width>=100&&bounds.Height>=80));
     }
 
     internal static List<CodexWindow> CodexWindows(out bool foreground)
     {
         var windows=new List<CodexWindow>();var pids=new HashSet<uint>();
+        var recognized=new Dictionary<uint,bool>();
         EnumWindows(delegate(IntPtr hwnd,IntPtr ignored){
-            if((!IsWindowVisible(hwnd)&&!IsIconic(hwnd))||!AppWindow(hwnd)||!Class(hwnd).StartsWith("Chrome_WidgetWin_1",StringComparison.Ordinal))return true;
-            uint pid;GetWindowThreadProcessId(hwnd,out pid);if(!CodexProcess(pid))return true;
-            pids.Add(pid);windows.Add(new CodexWindow { hwnd=hwnd.ToInt64(),pid=pid,minimized=IsIconic(hwnd),cloaked=Cloaked(hwnd),windowClass=Class(hwnd) });return true;
+            bool minimized=IsIconic(hwnd),visible=IsWindowVisible(hwnd);
+            if(!visible&&!minimized)return true;
+            Rect rect;
+            if(!GetWindowRect(hwnd,out rect)||!IsCodexWindowCandidate(visible,minimized,GetWindowLong(hwnd,-20),rect.Rectangle))return true;
+            uint pid;GetWindowThreadProcessId(hwnd,out pid);
+            bool codex;
+            if(!recognized.TryGetValue(pid,out codex))recognized[pid]=codex=CodexDesktopProcess(pid);
+            if(!codex)return true;
+            pids.Add(pid);windows.Add(new CodexWindow { hwnd=hwnd.ToInt64(),pid=pid,minimized=minimized,cloaked=Cloaked(hwnd),windowClass=Class(hwnd) });return true;
         },IntPtr.Zero);
-        uint frontPid;GetWindowThreadProcessId(GetForegroundWindow(),out frontPid);foreground=pids.Contains(frontPid);
+        IntPtr front=GetForegroundWindow();
+        uint frontPid;GetWindowThreadProcessId(front,out frontPid);foreground=pids.Contains(frontPid);
         return windows;
     }
 
@@ -73,10 +132,45 @@ internal static class DesktopFacts
         return buttons;
     }
 
+    internal static List<Rectangle> TaskbarRightObstacles(IntPtr taskbar,Rectangle bar,IntPtr ownHwnd)
+    {
+        var obstacles=new List<Rectangle>();
+        if(taskbar==IntPtr.Zero||bar.IsEmpty)return obstacles;
+        IntPtr rebar=FindWindowEx(taskbar,IntPtr.Zero,"ReBarWindow32",null);
+        IntPtr taskSw=rebar==IntPtr.Zero?IntPtr.Zero:FindWindowEx(rebar,IntPtr.Zero,"MSTaskSwWClass",null);
+        Rect taskSwRaw;
+        Rectangle taskSwRect=taskSw!=IntPtr.Zero&&IsWindowVisible(taskSw)&&GetWindowRect(taskSw,out taskSwRaw)?taskSwRaw.Rectangle:Rectangle.Empty;
+        int minLeft=taskSwRect.Width>0?taskSwRect.Right-4:bar.Left+bar.Width/2;
+        int rootMinLeft=Math.Min(minLeft,bar.Left+bar.Width/2);
+        int maxWidth=(int)(bar.Width*0.7);
+        Action<IntPtr,bool> scanParent=(parent,isTaskbarRoot)=>{
+            if(parent==IntPtr.Zero)return;
+            int threshold=isTaskbarRoot?rootMinLeft:minLeft;
+            IntPtr child=IntPtr.Zero;
+            while((child=FindWindowEx(parent,child,null,null))!=IntPtr.Zero) {
+                if(child==ownHwnd||child==rebar||child==taskSw||!IsWindowVisible(child))continue;
+                if(isTaskbarRoot) {
+                    string cls=Class(child);
+                    if(cls=="TrayNotifyWnd"||cls=="Start"||cls=="TrayShowDesktopButtonWClass"||
+                       cls=="Windows.UI.Composition.DesktopWindowContentBridge"||cls=="Windows.UI.Core.CoreWindow")continue;
+                }
+                Rect raw;
+                if(!GetWindowRect(child,out raw))continue;
+                var r=raw.Rectangle;
+                if(r.Width<=0||r.Height<=0||r.Width>=maxWidth)continue;
+                if(r.Bottom<=bar.Top||r.Top>=bar.Bottom)continue;
+                if(r.Left>=threshold&&r.Left<bar.Right)obstacles.Add(r);
+            }
+        };
+        scanParent(rebar,false);
+        scanParent(taskbar,true);
+        return obstacles;
+    }
+
     internal static object Diagnose()
     {
         IntPtr bar=FindWindow("Shell_TrayWnd",null),tray=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
         Rect br,tr;GetWindowRect(bar,out br);GetWindowRect(tray,out tr);bool foreground;
-        return new {taskbar=br.Rectangle,tray=tr.Rectangle,dpi=bar==IntPtr.Zero?0:GetDpiForWindow(bar),codexWindows=CodexWindows(out foreground),codexForeground=foreground,buttons=ButtonFacts(bar)};
+        return new {taskbar=br.Rectangle,tray=tr.Rectangle,rightObstacles=TaskbarRightObstacles(bar,br.Rectangle,IntPtr.Zero),dpi=bar==IntPtr.Zero?0:GetDpiForWindow(bar),codexWindows=CodexWindows(out foreground),codexForeground=foreground,buttons=ButtonFacts(bar)};
     }
 }

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -16,6 +17,8 @@ internal sealed class CodexDesktop
     private const int RolloutIdStart = 28; // "rollout-" and the 19-character timestamp, then a hyphen.
     private const int RolloutIdLength = 36;
     private readonly string home, cli, app, key;
+    private readonly string model,baseUrl;
+    private readonly bool remoteCatalog;
     private readonly string[] overrides;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
@@ -25,9 +28,12 @@ internal sealed class CodexDesktop
     internal CodexDesktop(string home, string cli, string app, string key, string model, string baseUrl,bool remoteCatalog)
     {
         this.home = Path.GetFullPath(home);
-        this.cli = Path.GetFullPath(cli);
+        this.cli = string.IsNullOrEmpty(cli) ? null : Path.GetFullPath(cli);
         this.app = Path.GetFullPath(app);
         this.key = key;
+        this.model=model;
+        this.baseUrl=baseUrl;
+        this.remoteCatalog=remoteCatalog;
         if (!File.Exists(this.app)) throw new FileNotFoundException("Codex Desktop is not installed.");
         overrides = new[] {
             "model_provider=" + json.Serialize(Provider), "model=" + json.Serialize(model),
@@ -42,35 +48,79 @@ internal sealed class CodexDesktop
         }.SelectMany(value => new[] { "-c", value }).ToArray();
     }
 
+    private static string cachedInstalledDesktop;
+
     internal static string AdjacentDesktop(string cli)
     {
+        if (string.IsNullOrEmpty(cli)) return null;
         var directory = Directory.GetParent(Path.GetDirectoryName(cli));
         if (directory == null || !String.Equals(directory.Name,"app",StringComparison.OrdinalIgnoreCase)) return null;
-        var candidate = Path.Combine(directory.FullName, "ChatGPT.exe");
-        return File.Exists(candidate) ? candidate : null;
+        foreach (string name in new[] { "ChatGPT.exe", "Codex.exe" })
+        {
+            var candidate = Path.Combine(directory.FullName, name);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private const string CodexPackageFamily = "OpenAI.Codex_2p2nqsd0c76g0";
+
+    internal static string DesktopAlias()
+    {
+        return DesktopAlias(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    }
+
+    internal static string DesktopAlias(string localAppData)
+    {
+        if (string.IsNullOrEmpty(localAppData)) return null;
+        string root = Path.Combine(localAppData, "Microsoft", "WindowsApps");
+        foreach (string candidate in new[] {
+            Path.Combine(root, CodexPackageFamily, "chatgpt-desktop.exe"),
+            Path.Combine(root, "chatgpt-desktop.exe")
+        }) {
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    internal static string LaunchExecutable(string app)
+    {
+        return LaunchExecutable(app, DesktopFacts.IsInstalledCodexImage(app), DesktopAlias());
+    }
+
+    internal static string LaunchExecutable(string app, bool isWindowsAppsImage, string alias)
+    {
+        if (isWindowsAppsImage && !string.IsNullOrEmpty(alias)) return alias;
+        return app;
     }
 
     internal static string InstalledDesktop()
     {
+        string cached = cachedInstalledDesktop;
+        if (!string.IsNullOrEmpty(cached) && File.Exists(cached)) return cached;
         string powershell=Path.Combine(Environment.SystemDirectory,
             "WindowsPowerShell","v1.0","powershell.exe");
         var start=new ProcessStartInfo(powershell,
             "-NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-AppxPackage -Name OpenAI.Codex).InstallLocation\"") {
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, StandardOutputEncoding=Encoding.UTF8
         };
+        string found = null;
         try {
             using(var process=Process.Start(start)) {
                 var output=process.StandardOutput.ReadToEndAsync();
                 if(!process.WaitForExit(6000)) {
                     process.Kill();
-                    return null;
+                } else if(process.ExitCode==0) {
+                    found = output.GetAwaiter().GetResult().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
+                        .Where(Path.IsPathRooted)
+                        .SelectMany(path=>new[]{Path.Combine(path,"app","ChatGPT.exe"),Path.Combine(path,"app","Codex.exe")})
+                        .FirstOrDefault(File.Exists);
                 }
-                if(process.ExitCode!=0)return null;
-                return output.GetAwaiter().GetResult().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
-                    .Where(Path.IsPathRooted).Select(path=>Path.Combine(path,"app","ChatGPT.exe"))
-                    .FirstOrDefault(File.Exists);
             }
-        } catch(System.ComponentModel.Win32Exception) { return null; }
+        } catch(System.ComponentModel.Win32Exception) { }
+        if (string.IsNullOrEmpty(found)) found = DesktopAlias();
+        if (!string.IsNullOrEmpty(found)) cachedInstalledDesktop = found;
+        return found;
     }
 
     internal static string BundledCli(string desktop)
@@ -158,7 +208,8 @@ internal sealed class CodexDesktop
 
     internal static ProcessStartInfo PersonalLaunch(string app,string personalHome)
     {
-        var start=new ProcessStartInfo(app) {UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(app)};
+        string workDir=Directory.Exists(personalHome)?personalHome:Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var start=new ProcessStartInfo(LaunchExecutable(app)) {UseShellExecute=false,WorkingDirectory=workDir};
         start.EnvironmentVariables["CODEX_HOME"]=personalHome;
         start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
         start.EnvironmentVariables.Remove("SWITCHBOX_MODEL_KEY");
@@ -172,24 +223,263 @@ internal sealed class CodexDesktop
         return start;
     }
 
+    internal static ProcessStartInfo ProfileDesktopLaunch(string app,string home)
+    {
+        string windowData=Path.Combine(home,"switchbox-profile.desktop");
+        EnsureLocalDirectory(windowData);
+        var start=PersonalLaunch(app,home);
+        start.Arguments=Arguments(new[]{"--user-data-dir="+windowData});
+        foreach(string name in new[]{"CODEX_CLI_PATH","CODEX_APP_RUNTIME_CLI_PATH","CODEX_ACCESS_TOKEN","CODEX_API_KEY",
+            "OPENAI_API_KEY","OPENAI_BASE_URL","OPENAI_IDENTITY_TOKEN_FILE","OPENAI_IDENTITY_TOKEN_SOURCE",
+            "CODEX_APP_SERVER_CHATGPT_BASE_URL","CODEX_APP_SERVER_LOGIN_ISSUER","CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+            "CODEX_REFRESH_TOKEN_URL_OVERRIDE","CODEX_REVOKE_TOKEN_URL_OVERRIDE"})
+            start.EnvironmentVariables.Remove(name);
+        start.EnvironmentVariables["CODEX_ELECTRON_USER_DATA_PATH"]=windowData;
+        return start;
+    }
+
+    internal static ProcessStartInfo OfficialDeviceLogin(string app,ProcessStartInfo desktop)
+    {
+        string cli=BundledCli(app);
+        if(cli==null)throw new CodexSetupException("未找到官方 Codex 登录组件，请更新官方 Codex。");
+        var login=new ProcessStartInfo(cli,"login --device-auth") {
+            UseShellExecute=false,WorkingDirectory=desktop.EnvironmentVariables["CODEX_HOME"]
+        };
+        login.EnvironmentVariables.Clear();
+        foreach(string name in desktop.EnvironmentVariables.Keys)
+            login.EnvironmentVariables[name]=desktop.EnvironmentVariables[name];
+        return login;
+    }
+
     internal bool? LastOpenedIsolated {get;private set;}
+
+    private static async Task RequestDesktopQuit(Process desktop,CancellationToken cancellation,Action onQuit)
+    {
+        try {
+            if(desktop.HasExited)return;
+            bool closeSent=false;
+            try { closeSent=desktop.CloseMainWindow(); }
+            catch(InvalidOperationException) { if(desktop.HasExited)return; }
+            if(closeSent){
+                onQuit();
+                var grace=Stopwatch.StartNew();
+                while(grace.ElapsedMilliseconds<1800){
+                    if(desktop.HasExited)return;
+                    await Task.Delay(120,cancellation);
+                }
+            }
+            IntPtr window=desktop.MainWindowHandle;
+            if(window==IntPtr.Zero||desktop.HasExited)return;
+            if(DesktopFacts.IsIconic(window))DesktopFacts.ShowWindowAsync(window,9);
+            for(int attempt=0;attempt<10;attempt++) {
+                cancellation.ThrowIfCancellationRequested();
+                DesktopFacts.SetForegroundWindow(window);
+                if(DesktopFacts.GetForegroundWindow()==window) {
+                    // Windows Codex registers Ctrl+Q for the native Quit action.
+                    SendKeys.SendWait("^q");
+                    if(!closeSent)onQuit();
+                    return;
+                }
+                await Task.Delay(100,cancellation);
+                if(desktop.HasExited)return;
+            }
+            if(!closeSent)
+                throw new CodexSetupException("Windows 未能切到 Codex 窗口。请打开 Codex 窗口后，再从助手重试切换。");
+        } catch(InvalidOperationException) {
+            if(!desktop.HasExited)throw;
+        }
+    }
+
+    private static bool SafeMatchesPid(Process process,int pid,int session,string app,long started)
+    {
+        try {
+            return process.Id==pid && !process.HasExited && process.SessionId==session &&
+                InstalledDesktopMatches(process,app) && process.StartTime.ToUniversalTime().Ticks==started;
+        } catch(System.ComponentModel.Win32Exception) { return false; }
+        catch(InvalidOperationException) { return false; }
+    }
+
+    private static bool SafeIsCandidate(Process process,int session,string app)
+    {
+        try {
+            return !process.HasExited && process.SessionId==session &&
+                process.MainWindowHandle!=IntPtr.Zero && InstalledDesktopMatches(process,app);
+        } catch(System.ComponentModel.Win32Exception) { return false; }
+        catch(InvalidOperationException) { return false; }
+    }
+
+    internal static async Task PrepareHistorySwitch(string app,string home,Action<string> progress,CancellationToken cancellation=default(CancellationToken))
+    {
+        cancellation.ThrowIfCancellationRequested();
+        int session;
+        using(var current=Process.GetCurrentProcess())session=current.SessionId;
+        string record=Path.Combine(home,"switchbox-history","desktop.pid");
+        long started=0;
+        int pid=0;
+        if(File.Exists(record)) {
+            var fields=File.ReadAllText(record).Split(' ');
+            if(fields.Length==2) {
+                Int32.TryParse(fields[0],out pid);
+                Int64.TryParse(fields[1],out started);
+            }
+        }
+        var processes=new[]{Path.GetFileNameWithoutExtension(app),"ChatGPT","Codex"}
+            .Where(name=>!String.IsNullOrEmpty(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(Process.GetProcessesByName)
+            .ToArray();
+        try {
+            var window=processes.FirstOrDefault(process=>SafeMatchesPid(process,pid,session,app,started));
+            if(window==null) {
+                var candidates=processes.Where(process=>SafeIsCandidate(process,session,app)).ToArray();
+                if(candidates.Length==0)return;
+                var matching=await Task.Run(()=>{
+                    var hits=new List<Process>();
+                    foreach(var candidate in candidates){
+                        cancellation.ThrowIfCancellationRequested();
+                        if(IsDefaultHistoryWindow(candidate,home))hits.Add(candidate);
+                    }
+                    return hits;
+                },cancellation);
+                if(matching.Count>1)
+                    throw new CodexSetupException("检测到多个使用默认聊天的 Codex 窗口，请先退出这些窗口再切换。");
+                if(matching.Count==0)return;
+                window=matching[0];
+            }
+            if(window.MainWindowHandle==IntPtr.Zero) {
+                bool busy=await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation);
+                if(busy)
+                    throw new CodexSetupException("这份聊天仍在后台写入。请结束当前会话后重试。");
+                return;
+            }
+            progress("正在准备让 Codex 正常退出…");
+            await RequestDesktopQuit(window,cancellation,()=>
+                progress("已请求 Codex 退出。取消将停止切换，已发出的退出请求仍可能生效。"));
+            var timer=Stopwatch.StartNew();
+            while(timer.ElapsedMilliseconds<15000) {
+                bool exited=false;
+                try { exited=window.HasExited; } catch(InvalidOperationException) { exited=true; }
+                if(exited&&!(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation)))return;
+                await Task.Delay(150,cancellation);
+            }
+            throw new CodexSetupException("Codex 尚未退出。请处理退出提示，或在 Codex 中按 Ctrl+Q，再点切换。");
+        } finally {
+            foreach(var process in processes)process.Dispose();
+        }
+    }
+
+    private static bool IsDefaultHistoryWindow(Process process,string home)
+    {
+        try {using(var query=new System.Management.ManagementObjectSearcher(
+            "SELECT CommandLine FROM Win32_Process WHERE ProcessId="+process.Id)) {
+            using(var result=query.Get()) {
+                foreach(System.Management.ManagementObject entry in result) {
+                    using(entry) {
+                        var command=entry["CommandLine"] as string;
+                        if(String.IsNullOrEmpty(command))return false;
+                        return UsesDefaultHistory(command,home,Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
+                    }
+                }
+            }
+        }}
+        catch(System.Management.ManagementException) {return false;}
+        catch(UnauthorizedAccessException) {return false;}
+        return false;
+    }
+
+    internal static bool UsesDefaultHistory(string command,string home,string defaultHome)
+    {
+        var userData=System.Text.RegularExpressions.Regex.Match(command,
+            @"(?:^|\s)""?--user-data-dir(?:=|\s+)(?:""([^""]+)""|([^""]+?)""(?=\s|$)|(\S+))",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if(!userData.Success)
+            return !System.Text.RegularExpressions.Regex.IsMatch(command,@"(?:^|\s)""?--user-data-dir",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)&&
+                String.Equals(Path.GetFullPath(home),Path.GetFullPath(defaultHome),StringComparison.OrdinalIgnoreCase);
+        string path=userData.Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1).First(group=>group.Success).Value;
+        return Path.IsPathRooted(path)&&new[]{"switchbox-profile.desktop","switchbox-chatgpt.desktop",
+            "sub2-team.shared.desktop","switchbox-native.desktop"}.Any(folder=>
+                String.Equals(Path.GetFullPath(path),Path.Combine(home,folder),StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static Process StartDesktopProcess(ProcessStartInfo start,string fallbackApp=null)
+    {
+        try { return Process.Start(start); }
+        catch(System.ComponentModel.Win32Exception error) {
+            string alternate=null;
+            if(!String.IsNullOrEmpty(fallbackApp)&&!String.Equals(start.FileName,fallbackApp,StringComparison.OrdinalIgnoreCase)&&File.Exists(fallbackApp))
+                alternate=fallbackApp;
+            else if(error.NativeErrorCode==5||error.NativeErrorCode==1920) {
+                string alias=DesktopAlias();
+                if(!String.IsNullOrEmpty(alias)&&!String.Equals(start.FileName,alias,StringComparison.OrdinalIgnoreCase))alternate=alias;
+            }
+            if(alternate==null)throw;
+            start.FileName=alternate;
+            return Process.Start(start);
+        }
+    }
+
+    internal static void StartHistoryDesktop(ProcessStartInfo start,string home,string fallbackApp=null)
+    {
+        using(var process=StartDesktopProcess(start,fallbackApp)) {
+            if(process==null||process.HasExited)return;
+            try {
+                File.WriteAllText(Path.Combine(home,"switchbox-history","desktop.pid"),
+                    process.Id+" "+process.StartTime.ToUniversalTime().Ticks);
+            } catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+            catch(InvalidOperationException) { }
+            catch(System.ComponentModel.Win32Exception) { }
+        }
+    }
+
+    private static bool InstalledDesktopMatches(Process process,string app)
+    {
+        if(DesktopFacts.CodexDesktopProcess((uint)process.Id))return true;
+        try {return String.Equals(process.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase);}
+        catch(System.ComponentModel.Win32Exception) {return false;}
+        catch(InvalidOperationException) {return false;}
+    }
+
+    internal async Task OpenWithLocalHistory(Action<string> progress,CancellationToken cancellation=default(CancellationToken),Action beginCommit=null)
+    {
+        await PrepareHistorySwitch(app,home,progress,cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        progress("正在备份并切换本机聊天…");
+        await Task.Run(()=> {
+            string origin=new Uri(baseUrl).GetLeftPart(UriPartial.Authority);
+            string helper=CodexDefaultProfile.CredentialHelperPath();
+            CodexHistorySwitch.SwitchProfileCancelable(home,true,false,config=>CodexDefaultProfile.Team(config,model,baseUrl,
+                remoteCatalog,Path.Combine(home,Provider+".models.json"),helper),cancellation,()=>{
+                    if(beginCommit!=null)beginCommit();
+                    CodexDefaultProfile.InstallCredentialHelper();
+                    CredentialStore.Save(CodexDefaultProfile.CredentialTarget(origin),key,"Switchbox Codex provider");
+                });
+        });
+        progress("正在启动团队 Codex 桌面窗口…");
+        var start=ProfileDesktopLaunch(app,home);
+        StartHistoryDesktop(start,home,app);
+        LastOpenedIsolated=false;
+    }
 
     internal void Open(string threadId = null,bool isolated=false,bool resumeWindow=false)
     {
-        Process.Start(DesktopLaunch(threadId,isolated,resumeWindow)).Dispose();
+        StartDesktopProcess(DesktopLaunch(threadId,isolated,resumeWindow),app).Dispose();
         LastOpenedIsolated=isolated;
     }
 
     internal ProcessStartInfo DesktopLaunch(string threadId,bool isolated,bool resumeWindow)
     {
         if (threadId != null) ParseId(threadId);
+        if (string.IsNullOrEmpty(cli)) throw new CodexSetupException("未找到可用的 Codex CLI 组件，请更新 Codex 或改用默认团队模式。");
         string runHome=isolated?Path.Combine(home,"sub2-team.clean"):TeamHome;
         EnsureLocalDirectory(runHome);
         string desktopData=Path.Combine(runHome,"sub2-team.desktop");
         EnsureLocalDirectory(desktopData);
         var args=new List<string> {"--user-data-dir="+desktopData};
         if(!resumeWindow)args.Add("codex://threads/"+(threadId??"new"));
-        var start=Start(app,args,runHome);
+        var start=Start(LaunchExecutable(app),args,runHome);
         start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
         start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
         start.EnvironmentVariables.Remove("OPENAI_API_KEY");
@@ -227,12 +517,71 @@ internal sealed class CodexDesktop
 
     internal List<Chat> Chats()
     {
-        return ScanChats(home,cli);
+        return ScanInstalledChats(home,app);
+    }
+
+    private static bool HasLocalHistory(string home)
+    {
+        try {
+            return Directory.EnumerateFileSystemEntries(home).Any(path=>{
+                string name=Path.GetFileName(path);
+                return String.Equals(name,"sessions",StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(name,"archived_sessions",StringComparison.OrdinalIgnoreCase) ||
+                    (name.StartsWith("state_",StringComparison.OrdinalIgnoreCase) && name.EndsWith(".sqlite",StringComparison.OrdinalIgnoreCase));
+            });
+        }
+        catch(DirectoryNotFoundException) { return false; }
+        catch(UnauthorizedAccessException) {
+            throw new CodexSetupException("当前 Windows 权限限制无法读取 Codex 历史目录。请检查目录访问权限，或使用默认团队模式。");
+        }
+    }
+
+    internal static List<Chat> ScanInstalledChats(string home,string desktop)
+    {
+        return ScanChatsWithCandidates(home,HistoryCliCandidates(desktop));
+    }
+
+    private static IEnumerable<string> HistoryCliCandidates(string desktop)
+    {
+        yield return BundledCli(desktop);
+        foreach(string candidate in CodexConnection.FindExecutables())yield return candidate;
+        // A newly installed standalone executable may have updated the persisted
+        // PATH while the quota assistant was already running.
+        foreach(var target in new[]{EnvironmentVariableTarget.User,EnvironmentVariableTarget.Machine}){
+            string path=Environment.GetEnvironmentVariable("Path",target);
+            foreach(string candidate in CodexConnection.FindExecutables(path))yield return candidate;
+        }
     }
 
     internal static List<Chat> ScanChats(string home,string cli)
     {
-        if(!Directory.Exists(home))return new List<Chat>();
+        return ScanChatsWithCandidates(home,new[]{cli});
+    }
+
+    internal static List<Chat> ScanChatsWithCandidates(string home,IEnumerable<string> candidates,Func<string,string,List<Chat>> scan=null)
+    {
+        if(!HasLocalHistory(home))return new List<Chat>();
+        scan=scan??ReadChats;
+        System.ComponentModel.Win32Exception denied=null;
+        var tried=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(string candidate in candidates){
+            if(String.IsNullOrEmpty(candidate))continue;
+            string cli=Path.GetFullPath(candidate);
+            if(!tried.Add(cli))continue;
+            try {return scan(home,cli);}
+            catch(System.ComponentModel.Win32Exception error) {
+                if(error.NativeErrorCode==5||error.NativeErrorCode==1920)denied=error;
+                // 2/3: the executable disappeared between discovery and launch.
+                else if(error.NativeErrorCode!=2&&error.NativeErrorCode!=3)throw;
+            }
+        }
+        if(denied!=null)
+            throw new CodexSetupException("当前 Windows 权限限制无法直接启动本机 Codex CLI 扫描历史聊天（系统错误 "+denied.NativeErrorCode+"）。请返回点击「打开团队 Codex」使用默认团队模式，或安装独立 Codex CLI 后再导入历史。");
+        throw new CodexSetupException("未检测到可用的 Codex CLI，无法扫描历史聊天。请安装独立 Codex CLI 后重试，或使用默认团队模式。");
+    }
+
+    private static List<Chat> ReadChats(string home,string cli)
+    {
         var start=new ProcessStartInfo(cli,Arguments(new[]{"-c","features.plugins=false","app-server"})) {
             UseShellExecute=false,WorkingDirectory=home
         };
@@ -240,35 +589,35 @@ internal sealed class CodexDesktop
         start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
         var serializer=new JavaScriptSerializer { MaxJsonLength=16*1024*1024 };
         return WithServer(start,serializer,call => {
-            var chats = new List<Chat>();
-            var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (bool archived in new[] { false, true }) {
-                string cursor = null;
-                do {
-                    var page = call("thread/list", new { modelProviders = new string[0], archived, cursor, limit = 50 });
-                    foreach (object item in (System.Collections.IEnumerable)page["data"]) {
-                        var thread = (Dictionary<string, object>)item;
-                        string provider = Value(thread, "modelProvider");
-                        string id = Value(thread, "id");
-                        Guid parsed;
-                        if (provider == Provider || !Guid.TryParseExact(id,"D",out parsed) || !ids.Add(id)) continue;
-                        string title = Value(thread,"name") ?? Value(thread,"preview") ?? "未命名聊天";
-                        title = title.Replace("\r"," ").Replace("\n"," ");
-                        if (title.Length > 100) title = title.Substring(0,100) + "…";
-                        object updated;
-                        long seconds;
-                        if(!thread.TryGetValue("updatedAt",out updated) ||
-                           !Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) ||
-                           seconds<0 || seconds>253402300799L)seconds=0;
-                        chats.Add(new Chat { Id=id, Title=title, LastUpdated=seconds,
-                            RolloutPath=Value(thread,"path"), OriginalName=Value(thread,"name"),
-                            Updated=seconds==0?null:DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm"),
-                            ProjectDirectory=Value(thread,"cwd") });
-                    }
-                    cursor = Value(page,"nextCursor");
-                } while (!String.IsNullOrEmpty(cursor));
-            }
-            return chats.OrderByDescending(chat=>chat.LastUpdated).ToList();
+                var chats = new List<Chat>();
+                var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (bool archived in new[] { false, true }) {
+                    string cursor = null;
+                    do {
+                        var page = call("thread/list", new { modelProviders = new string[0], archived, cursor, limit = 50 });
+                        foreach (object item in (System.Collections.IEnumerable)page["data"]) {
+                            var thread = (Dictionary<string, object>)item;
+                            string provider = Value(thread, "modelProvider");
+                            string id = Value(thread, "id");
+                            Guid parsed;
+                            if (provider == Provider || !Guid.TryParseExact(id,"D",out parsed) || !ids.Add(id)) continue;
+                            string title = Value(thread,"name") ?? Value(thread,"preview") ?? "未命名聊天";
+                            title = title.Replace("\r"," ").Replace("\n"," ");
+                            if (title.Length > 100) title = title.Substring(0,100) + "…";
+                            object updated;
+                            long seconds;
+                            if(!thread.TryGetValue("updatedAt",out updated) ||
+                               !Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) ||
+                               seconds<0 || seconds>253402300799L)seconds=0;
+                            chats.Add(new Chat { Id=id, Title=title, LastUpdated=seconds,
+                                RolloutPath=Value(thread,"path"), OriginalName=Value(thread,"name"),
+                                Updated=seconds==0?null:DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm"),
+                                ProjectDirectory=Value(thread,"cwd") });
+                        }
+                        cursor = Value(page,"nextCursor");
+                    } while (!String.IsNullOrEmpty(cursor));
+                }
+                return chats.OrderByDescending(chat=>chat.LastUpdated).ToList();
         });
     }
 

@@ -32,7 +32,19 @@ internal sealed class RolloutReader : IDisposable
         Directory.CreateDirectory(folder);
         var name=Path.GetFileName(path);
         output=Path.Combine(folder,name.Substring(0,name.Length-4));
-        var start=new ProcessStartInfo(decoder,"-d -q -o \""+output+"\" -- \""+path+"\"") {
+        Transcode("-d",path,output);
+        extracted.Add(path,output);
+        return output;
+    }
+
+    internal void Compress(string plain,string output)
+    {
+        Transcode("",plain,output);
+    }
+
+    private void Transcode(string mode,string path,string output)
+    {
+        var start=new ProcessStartInfo(decoder,mode+" -q -o \""+output+"\" -- \""+path+"\"") {
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=directory
         };
         try {
@@ -47,8 +59,6 @@ internal sealed class RolloutReader : IDisposable
         } catch(System.ComponentModel.Win32Exception error) {
             throw new IOException("Compressed rollout decoder could not start.",error);
         }
-        extracted.Add(path,output);
-        return output;
     }
 
     public void Dispose()

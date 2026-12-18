@@ -13,7 +13,11 @@ internal sealed class QuotaForm : Form
 {
     private QuotaPopup popup;
     private string status;
+    private string taskbarStatus;
     private bool statusError;
+    private string codexStatus;
+    private int codexStatusVersion;
+    private bool codexStatusError,codexBusy,codexCancelable,deviceRecovery,teamWelcome;
     internal bool PopupInitialized {get{return popup!=null;}}
     internal string ServerDraft {get{return popup==null?"":popup.ServerDraft;}}
     internal bool AllowClose;
@@ -23,14 +27,18 @@ internal sealed class QuotaForm : Form
     internal event Action<string> PreferAccountRequested;
     internal event Action<string,bool> KeySaveRequested;
     internal event Action<int,long> CodexSetupRequested;
-    internal event Action PersonalCodexRequested,Sub2CodexRequested,EnableBrowserConnectionRequested;
+    internal event Action PersonalCodexRequested,Sub2CodexRequested,CodexHistoryRequested,EnableBrowserConnectionRequested;
+    internal event Action OfficialDeviceLoginRequested,OpenLegacyHistoryRequested,OpenIndependentChatRequested,RecoverHistoryRequested,RebindDeviceRequested,OpenTeamCliRequested;
     internal event Action OpenDefaultCodexRequested,ConfigureCodexAddressRequested;
+    internal event Action CancelCodexRequested;
     internal event Action StartTeamSetupRequested;
     internal event Action<bool> DefaultCodexChanged;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
     internal event EventHandler PopupCreated;
+    internal event Action<bool> PopupVisibilityChanged;
     internal event Action<bool> StartupRequested;
+    internal event Action ProxySettingChanged;
     internal QuotaForm()
     {
         Text="CPAplusQuota.UIHost.20261019";ShowInTaskbar=false;
@@ -39,10 +47,18 @@ internal sealed class QuotaForm : Form
     {
         if(popup!=null)return;
         popup=new QuotaPopup();
+        popup.OpenLegacyHistoryRequested+=delegate {if(OpenLegacyHistoryRequested!=null)OpenLegacyHistoryRequested();};
+        popup.OpenIndependentChatRequested+=delegate {if(OpenIndependentChatRequested!=null)OpenIndependentChatRequested();};
+        popup.RecoverHistoryRequested+=delegate {if(RecoverHistoryRequested!=null)RecoverHistoryRequested();};
+        popup.RebindDeviceRequested+=delegate {if(RebindDeviceRequested!=null)RebindDeviceRequested();};
+        popup.OpenTeamCliRequested+=delegate {if(OpenTeamCliRequested!=null)OpenTeamCliRequested();};
         popup.PersonalCodexRequested+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
+        popup.OfficialDeviceLoginRequested+=delegate {if(OfficialDeviceLoginRequested!=null)OfficialDeviceLoginRequested();};
         popup.Sub2CodexRequested+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
+        popup.CodexHistoryRequested+=delegate {if(CodexHistoryRequested!=null)CodexHistoryRequested();};
         popup.EnableBrowserConnectionRequested+=delegate {if(EnableBrowserConnectionRequested!=null)EnableBrowserConnectionRequested();};
         popup.OpenDefaultCodexRequested+=delegate {if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();};
+        popup.CancelCodexRequested+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
         popup.DefaultCodexChanged+=delegate(bool team) {if(DefaultCodexChanged!=null)DefaultCodexChanged(team);};
         popup.ReuseSub2Session=ReuseSub2Session;
         popup.AuthenticateSub2=AuthenticateSub2;
@@ -55,33 +71,62 @@ internal sealed class QuotaForm : Form
         popup.PreferAccountRequested+=delegate(string alias){if(PreferAccountRequested!=null)PreferAccountRequested(alias);};
         popup.KeySaveRequested+=delegate(string value,bool sub2){if(KeySaveRequested!=null)KeySaveRequested(value,sub2);};
         popup.StartupRequested+=delegate(bool value){if(StartupRequested!=null)StartupRequested(value);};
+        popup.ProxySettingChanged+=delegate {if(ProxySettingChanged!=null)ProxySettingChanged();};
+        popup.IsVisibleChanged+=delegate {if(PopupVisibilityChanged!=null)PopupVisibilityChanged(popup!=null&&popup.IsVisible);};
         if(PopupCreated!=null)PopupCreated(this,EventArgs.Empty);
         if(status!=null)popup.SetStatus(status,statusError);
+        popup.SetTaskbarStatus(taskbarStatus);
+        popup.SetCodexStatus(codexStatus,codexStatusError);
+        popup.SetCodexBusy(codexBusy);
+        popup.SetCodexCancelable(codexCancelable);
+        popup.SetDeviceRecovery(deviceRecovery);
+        popup.SetTeamWelcome(teamWelcome);
     }
-    internal void ShowCodexProfiles(){EnsurePopup();popup.ShowCodexProfiles();}
+    internal void ShowSettings(){EnsurePopup();popup.ShowSettings();}
+    internal void ShowHistory(){EnsurePopup();popup.ShowHistory();}
+    internal void ShowSwitchCockpit(SwitchSession session){EnsurePopup();popup.ShowSwitchCockpit(session);}
+    internal void RequestConfirmedSwitch(string title,string subtitle,string[] bullets,Action onConfirm){EnsurePopup();popup.ShowPopup();popup.RequestConfirmedSwitch(title,subtitle,bullets,onConfirm);}
+    internal void RefreshVisibleHistory(){if(popup!=null&&popup.IsVisible)popup.RefreshVisibleHistory();}
     internal void ShowPopup(){EnsurePopup();popup.ShowPopup();}
     internal void TogglePopup(){EnsurePopup();popup.TogglePopup();}
     internal void SetPinned(bool value){if(popup!=null)popup.SetPinned(value);}
     internal void SetStatus(string text,bool error){status=text;statusError=error;if(popup!=null)popup.SetStatus(text,error);}
     internal void SetReadFeedback(string text){if(popup!=null)popup.SetReadFeedback(text);}
+    internal void SetCodexStatus(string text,bool error=false){codexStatusVersion++;codexStatus=text;codexStatusError=error;if(popup!=null)popup.SetCodexStatus(text,error);}
+    internal void SetCodexBusy(bool value){
+        codexBusy=value;
+        if(popup!=null)popup.SetCodexBusy(value);
+        if(!value&&!codexStatusError&&!String.IsNullOrEmpty(codexStatus))ExpireCodexStatus(codexStatusVersion);
+    }
+    private async void ExpireCodexStatus(int version){
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        if(!IsDisposed&&!codexBusy&&version==codexStatusVersion)SetCodexStatus(null);
+    }
+    internal void SetDeviceRecovery(bool value){deviceRecovery=value;if(popup!=null)popup.SetDeviceRecovery(value);}
+    internal void SetCodexCancelable(bool value){codexCancelable=value;if(popup!=null)popup.SetCodexCancelable(value);}
+    internal void SetTeamWelcome(bool value){teamWelcome=value;if(popup!=null)popup.SetTeamWelcome(value);}
     internal void SetBusy(bool value){if(popup!=null)popup.SetBusy(value);}
     internal void ClearAccounts(){status=null;if(popup!=null)popup.ClearData();}
     internal void ShowAccounts(QuotaResult data,string primaryAlias){status=null;if(popup!=null)popup.SetAccounts(data,primaryAlias);}
     internal void SetPrimaryAlias(string alias){if(popup!=null)popup.SetPrimary(alias);}
     internal void SetDisplayMode(int value){if(popup!=null)popup.SetMode(value);}
-    internal void SetSource(string sub2Server, bool signedIn, string key) { if(popup!=null)popup.SetSource(sub2Server,signedIn,key); }
+    internal void SetTaskbarStatus(string value){taskbarStatus=value;if(popup!=null)popup.SetTaskbarStatus(value);}
+    internal void SetSource(string sub2Server, bool signedIn, string key) {
+        if(sub2Server==null||!signedIn){SetDeviceRecovery(false);SetTeamWelcome(false);}
+        if(popup!=null)popup.SetSource(sub2Server,signedIn,key);
+    }
     internal void SetDefaultCodex(bool team){if(popup!=null)popup.SetDefaultCodex(team);}
     internal void SetKeyLabel(string key){if(popup!=null)popup.SetKeyLabel(key);}
     internal void SetPaused(bool value){if(popup!=null)popup.SetPaused(value);}
     internal void SetStartup(bool value){if(popup!=null)popup.SetStartup(value);}
     internal Task<bool?> ShowCodexEditor(CodexDesktop desktop,bool historyFirst,bool offerDefault=false,
         Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=null,string origin=null,string binding=null,Sub2QuotaApi.CodexOption[] options=null,
-        Func<System.Collections.Generic.List<CodexDesktop.Chat>> scanChats=null)
-    {EnsurePopup();return popup.ShowCodexEditor(desktop,historyFirst,offerDefault,prepare,origin,binding,options,scanChats);}
+        Func<System.Collections.Generic.List<CodexDesktop.Chat>> scanChats=null,bool selectAllHistory=false)
+    {EnsurePopup();return popup.ShowCodexEditor(desktop,historyFirst,offerDefault,prepare,origin,binding,options,scanChats,selectAllHistory);}
     internal void ShowKeyEditor(string current,string signInNotice=null,string teamOrigin=null){EnsurePopup();popup.ShowKeyEditor(current,signInNotice,teamOrigin);}
     internal void SetKeyError(string message){if(popup!=null)popup.SetKeyError(message);}
     internal void KeySaved(){if(popup!=null)popup.KeySaved();}
-    internal void SuspendPopup(){if(popup!=null){popup.Shutdown();popup=null;}}
+    internal void SuspendPopup(){if(popup!=null){popup.Shutdown();popup=null;if(PopupVisibilityChanged!=null)PopupVisibilityChanged(false);}}
     protected override void WndProc(ref Message message)
     {
         if((uint)message.Msg==Program.ExitMessage){if(ExitRequested!=null)ExitRequested(this,EventArgs.Empty);return;}

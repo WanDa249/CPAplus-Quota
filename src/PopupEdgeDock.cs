@@ -16,7 +16,8 @@ internal sealed class PopupEdgeDock : IDisposable
 {
     private readonly Window popup;
     private readonly Func<bool> holdOpen,pinned;
-    private readonly Brush accent;
+    private Brush accent;
+    private System.Windows.Controls.Border tabPill;
     private readonly DispatcherTimer timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(150)};
     private readonly Stopwatch clock=Stopwatch.StartNew();
     private Window tab;
@@ -34,9 +35,14 @@ internal sealed class PopupEdgeDock : IDisposable
     {
         popup=window;holdOpen=hold;pinned=isPinned;accent=color;
         Enabled=object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota","EdgeAutoHide",0),1);
-        timer.Tick+=delegate {Advance(System.Windows.Forms.Cursor.Position,clock.ElapsedMilliseconds,DesktopMonitor.Fullscreen(area));};
+        timer.Tick+=delegate {if(side==0)return;Advance(System.Windows.Forms.Cursor.Position,clock.ElapsedMilliseconds,DesktopMonitor.Fullscreen(area));};
         popup.IsVisibleChanged+=VisibilityChanged;
         SystemEvents.DisplaySettingsChanged+=DisplayChanged;
+    }
+    internal void UpdateAccent(Brush color)
+    {
+        accent=color;
+        if(tabPill!=null)tabPill.Background=color;
     }
     internal void SetEnabled(bool value)
     {
@@ -95,7 +101,11 @@ internal sealed class PopupEdgeDock : IDisposable
         popup.Top=Math.Max(area.Top*scale.M22+12,Math.Min(popup.Top,area.Bottom*scale.M22-popup.Height-12));
         popup.Topmost=true;ResetDelay();nextEnvironmentCheck=0;timer.Start();
     }
-    private Matrix Scale(){return HwndSource.FromHwnd(new WindowInteropHelper(popup).Handle).CompositionTarget.TransformFromDevice;}
+    private Matrix Scale()
+    {
+        var source=HwndSource.FromHwnd(new WindowInteropHelper(popup).Handle);
+        return source!=null&&source.CompositionTarget!=null?source.CompositionTarget.TransformFromDevice:Matrix.Identity;
+    }
     internal int ClampTop(int top,int height)
     {
         int margin=(int)Math.Ceiling(12/Scale().M22);
@@ -127,6 +137,7 @@ internal sealed class PopupEdgeDock : IDisposable
     }
     private void Animate(double target,Action completed)
     {
+        if(!SystemParameters.ClientAreaAnimation){popup.Left=target;completed();return;}
         moving=true;int version=++motionVersion;
         var animation=new DoubleAnimation(popup.Left,target,TimeSpan.FromMilliseconds(180)) {EasingFunction=new SineEase {EasingMode=EasingMode.EaseInOut}};
         animation.Completed+=delegate {if(disposed||version!=motionVersion)return;popup.Left=target;popup.BeginAnimation(Window.LeftProperty,null);moving=false;completed();};
@@ -136,8 +147,8 @@ internal sealed class PopupEdgeDock : IDisposable
     {
         var scale=Scale();
         if(tab==null){
-            var pill=new System.Windows.Controls.Border {Background=accent,Opacity=0.7,CornerRadius=new CornerRadius(4),Margin=new Thickness(2,8,2,8)};
-            var hit=new Grid {Background=Brushes.Transparent,ToolTip="额度 · 悬停展开"};hit.Children.Add(pill);
+            tabPill=new System.Windows.Controls.Border {Background=accent,Opacity=0.7,CornerRadius=new CornerRadius(4),Margin=new Thickness(2,8,2,8)};
+            var hit=new Grid {Background=Brushes.Transparent,ToolTip="额度 · 悬停展开"};hit.Children.Add(tabPill);
             tab=new Window {Title="Switchbox 额度 · 贴边",Width=10,Height=64,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Content=hit};
             tab.MouseLeftButtonDown+=delegate {Expand(true);};
         }
@@ -190,7 +201,7 @@ internal sealed class PopupEdgeDock : IDisposable
         DesktopFacts.Rect rect;
         bool inside=DesktopFacts.GetWindowRect(new WindowInteropHelper(popup).Handle,out rect)&&rect.Rectangle.Contains(cursor);
         DesktopFacts.Rect handleBounds;
-        if(!inside&&tab!=null&&DesktopFacts.GetWindowRect(new WindowInteropHelper(tab).Handle,out handleBounds))inside=Rectangle.Union(rect.Rectangle,handleBounds.Rectangle).Contains(cursor);
+        if(!inside&&tab!=null&&tab.IsVisible&&DesktopFacts.GetWindowRect(new WindowInteropHelper(tab).Handle,out handleBounds))inside=Rectangle.Union(rect.Rectangle,handleBounds.Rectangle).Contains(cursor);
         if(inside||holdOpen()||Mouse.LeftButton==MouseButtonState.Pressed){awaySince=-1;return;}
         if(awaySince<0)awaySince=now;
         else if(now-awaySince>=600)Stow(true);

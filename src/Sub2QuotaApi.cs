@@ -11,11 +11,16 @@ using System.Web.Script.Serialization;
 
 internal sealed class CodexMemberMismatchException : Exception {}
 internal sealed class CodexDeviceAllowanceException : Exception {}
+internal sealed class CodexDeviceUnavailableException : Exception {}
 
 internal sealed class Sub2QuotaApi : IDisposable
 {
     internal string Origin { get { return origin; } }
-    private readonly HttpClient client;
+    private readonly Func<HttpMessageHandler> createHandler;
+    private readonly object transportLock = new object();
+    private HttpClient client;
+    private bool transportDirty;
+    private bool disposed;
     private readonly string origin;
     private readonly Func<string> loadRefresh;
     private readonly Action<string> saveRefresh;
@@ -30,7 +35,7 @@ internal sealed class Sub2QuotaApi : IDisposable
     }
 
     internal Sub2QuotaApi(string origin) : this(
-        new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }, origin,
+        ServiceEndpoint.CreateHttpHandler, origin,
         () => CredentialStore.Load(CredentialTarget(origin)),
         value => {
             string target = CredentialTarget(origin);
@@ -40,7 +45,7 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     internal static Task<bool> DetectAsync(string origin, CancellationToken cancellation)
     {
-        return DetectAsync(origin, new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }, cancellation);
+        return DetectAsync(origin, ServiceEndpoint.CreateHttpHandler(), cancellation);
     }
 
     internal static async Task<bool> DetectAsync(string origin, HttpMessageHandler handler, CancellationToken cancellation)
@@ -89,11 +94,42 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     internal Sub2QuotaApi(HttpMessageHandler handler, string serverOrigin,
                           Func<string> loadRefresh, Action<string> saveRefresh)
+        : this(() => handler, serverOrigin, loadRefresh, saveRefresh) {}
+
+    internal Sub2QuotaApi(Func<HttpMessageHandler> createHandler, string serverOrigin,
+                          Func<string> loadRefresh, Action<string> saveRefresh)
     {
         origin = ServiceEndpoint.Normalize(serverOrigin);
         this.loadRefresh = loadRefresh;
         this.saveRefresh = saveRefresh;
-        client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        this.createHandler = createHandler;
+        client = CreateClient();
+    }
+
+    private HttpClient CreateClient()
+    {
+        return new HttpClient(createHandler()) { Timeout = TimeSpan.FromSeconds(10) };
+    }
+
+    internal void InvalidateTransport()
+    {
+        lock (transportLock) transportDirty = true;
+    }
+
+    // Every request on this instance holds the session gate. Replace the handler
+    // only between requests, keeping credentials and pending device IDs intact.
+    private HttpClient GetTransport()
+    {
+        lock (transportLock) {
+            if (disposed) throw new ObjectDisposedException("Sub2QuotaApi");
+            if (transportDirty) {
+                var previous = client;
+                client = CreateClient();
+                transportDirty = false;
+                previous.Dispose();
+            }
+            return client;
+        }
     }
 
     internal bool HasSession() { return !String.IsNullOrEmpty(loadRefresh()); }
@@ -107,9 +143,16 @@ internal sealed class Sub2QuotaApi : IDisposable
         public string temp_token { get; set; }
     }
 
+    public sealed class LastUpstreamAccount
+    {
+        public bool has_usage { get; set; }
+        public string public_alias { get; set; }
+    }
+
     public sealed class BudgetReply
     {
         public Balance balance { get; set; }
+        public LastUpstreamAccount last_upstream_account { get; set; }
     }
 
     public sealed class DeviceBudget
@@ -123,6 +166,8 @@ internal sealed class Sub2QuotaApi : IDisposable
     public sealed class Balance
     {
         public long? limit { get; set; }
+        public long? used { get; set; }
+        public long? inflight { get; set; }
         public long? available { get; set; }
         public long? reserved { get; set; }
         public long? frozen { get; set; }
@@ -148,6 +193,7 @@ internal sealed class Sub2QuotaApi : IDisposable
             }
             cancellation.ThrowIfCancellationRequested();
             Accept(reply);
+            pendingDevices.Clear();
             return null;
         } finally { session.Release(); }
     }
@@ -160,22 +206,26 @@ internal sealed class Sub2QuotaApi : IDisposable
                 new { temp_token = challenge, totp_code = code }, null, false, cancellation);
             cancellation.ThrowIfCancellationRequested();
             Accept(reply);
+            pendingDevices.Clear();
         } finally { session.Release(); }
     }
 
-    internal async Task ForgetAsync(CancellationToken cancellation)
+    internal async Task ForgetAsync(CancellationToken cancellation, Action clearBindings)
     {
         await session.WaitAsync(cancellation);
         try {
             var refresh = loadRefresh();
             saveRefresh(null);
             access = null;
+            pendingDevices.Clear();
+            clearBindings();
             if (!String.IsNullOrEmpty(refresh)) {
                 try { await Send<object>(HttpMethod.Post, "/auth/logout",
                     new { refresh_token = refresh }, null, true, cancellation); }
                 catch (HttpRequestException) {}
                 catch (QuotaAuthException) {}
                 catch (TaskCanceledException) {}
+                catch (ObjectDisposedException) {}
             }
         } finally { session.Release(); }
     }
@@ -254,7 +304,7 @@ internal sealed class Sub2QuotaApi : IDisposable
             if(expectedMember>0 && result.user_id!=expectedMember)throw new CodexMemberMismatchException();
             if(result.id!=id||result.status!="active"||result.group==null||
                result.group.status!="active"||result.group.platform!="openai"||!QuotaApi.IsValidKey(result.key))
-                throw new CodexSetupException("当前设备密钥已失效或 GPT 分组已停用。请联系管理员核对。");
+                throw new CodexDeviceUnavailableException();
             return result.key;
         } finally {session.Release();}
     }
@@ -343,12 +393,25 @@ internal sealed class Sub2QuotaApi : IDisposable
         refreshAt = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, reply.expires_in - 30));
     }
 
+    private bool legacyBudgetEndpoint;
+
     private async Task<QuotaResult> ReadBudgetAsync(CancellationToken cancellation)
     {
-        var reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget/balance", null, access, true, cancellation);
-        // Older servers expose only the full snapshot.
-        if(reply==null)reply=await Send<BudgetReply>(HttpMethod.Get,"/team-budget",null,access,true,cancellation);
-        return MakeQuota(reply == null ? null : reply.balance);
+        BudgetReply reply = null;
+        if (!legacyBudgetEndpoint)
+        {
+            reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget/balance", null, access, true, cancellation);
+            if (reply == null)
+            {
+                reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget", null, access, true, cancellation);
+                if (reply != null) legacyBudgetEndpoint = true;
+            }
+        }
+        else
+        {
+            reply = await Send<BudgetReply>(HttpMethod.Get, "/team-budget", null, access, true, cancellation);
+        }
+        return MakeQuotaWithUpstream(reply == null ? null : reply.balance, reply == null ? null : reply.last_upstream_account);
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, object body, string bearer,
@@ -361,9 +424,12 @@ internal sealed class Sub2QuotaApi : IDisposable
             if (bearer != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             if (operation != null) request.Headers.Add("Idempotency-Key",operation);
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
-            using (var response = await client.SendAsync(request, cancellation))
+            using (var response = await GetTransport().SendAsync(request, cancellation))
             {
                 if (optional && (path == "/team-budget" || path == "/team-budget/balance") && response.StatusCode == HttpStatusCode.NotFound) return null;
+                if (typeof(T)==typeof(CodexKey) && method==HttpMethod.Get && path.StartsWith("/keys/",StringComparison.Ordinal) &&
+                    (response.StatusCode==HttpStatusCode.NotFound||response.StatusCode==HttpStatusCode.Forbidden))
+                    throw new CodexDeviceUnavailableException();
                 if (path.StartsWith("/keys/",StringComparison.Ordinal) &&
                     (response.StatusCode == HttpStatusCode.Forbidden ||
                      (response.StatusCode == HttpStatusCode.NotFound && path != "/keys/codex-devices")))
@@ -383,10 +449,16 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     internal static QuotaResult MakeQuota(Balance balance)
     {
+        return MakeQuotaWithUpstream(balance, null);
+    }
+
+    internal static QuotaResult MakeQuotaWithUpstream(Balance balance, LastUpstreamAccount lastUpstream)
+    {
         string timestamp = DateTimeOffset.Now.ToString("o");
         var account = new QuotaAccount {
             alias = "sub2-personal-budget", displayName = "Switchbox 个人额度", supported = true,
-            availabilityKnown = true, available = true, lastSuccessAt = timestamp, personalQuota = true
+            availabilityKnown = true, available = true, lastSuccessAt = timestamp, personalQuota = true,
+            teamLastUpstream = lastUpstream
         };
         if (balance == null) {
             account.quotaNote = "尚未分配额度，请联系管理员。";
@@ -397,6 +469,7 @@ internal sealed class Sub2QuotaApi : IDisposable
                 !DateTimeOffset.TryParse(balance.starts_at, CultureInfo.InvariantCulture, DateTimeStyles.None, out start) ||
                 !DateTimeOffset.TryParse(balance.ends_at, CultureInfo.InvariantCulture, DateTimeStyles.None, out end) || start >= end)
                 throw new InvalidOperationException("Invalid Switchbox quota.");
+            account.teamBalance = balance;
             account.quotaPeriod = (end - start) == TimeSpan.FromDays(7) ? "个人周额度" : "个人周期额度";
             if (balance.limit > 0) {
                 account.weekly = new QuotaWindow {
@@ -407,13 +480,22 @@ internal sealed class Sub2QuotaApi : IDisposable
             }
             var notes = new List<string>();
             if (balance.limit == 0) notes.Add("本周期未分配额度");
-            if (balance.frozen > 0) notes.Add("部分额度待核对。");
-            if (balance.reserved > 0) notes.Add("有请求正在结算。");
-            if (balance.limit > 0 && balance.available <= 0 && notes.Count == 0) notes.Add("当前可用额度为零。");
+            if (balance.frozen > 0) notes.Add("部分额度待核对");
+            if (balance.reserved > 0) notes.Add("有请求正在结算");
+            if (balance.limit > 0 && balance.available <= 0) notes.Insert(0,"当前可用额度不足");
             account.quotaNote = String.Join(" · ", notes.ToArray());
         }
         return new QuotaResult { accounts = new List<QuotaAccount> { account }, refreshStatus = "success" };
     }
 
-    public void Dispose() { client.Dispose(); }
+    public void Dispose()
+    {
+        lock (transportLock) {
+            if (disposed) return;
+            disposed = true;
+            client.Dispose();
+        }
+        // Awaiters still release the gate while cancellation unwinds. It uses
+        // only managed state because no caller requests AvailableWaitHandle.
+    }
 }

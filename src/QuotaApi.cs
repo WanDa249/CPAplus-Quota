@@ -15,6 +15,8 @@ internal sealed class QuotaWindow
 
 internal sealed class QuotaAccount
 {
+    internal Sub2QuotaApi.Balance teamBalance;
+    internal Sub2QuotaApi.LastUpstreamAccount teamLastUpstream;
     public string alias { get; set; }
     public string displayName { get; set; }
     public bool supported { get; set; }
@@ -62,8 +64,8 @@ internal sealed class QuotaApi : IDisposable
 
     internal QuotaApi()
     {
-        // Keep credentials on the configured HTTPS origin; use normal Windows certificate validation.
-        client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+        // Keep credentials on the configured HTTPS origin; honor system proxy setting with normal TLS validation.
+        client = new HttpClient(ServiceEndpoint.CreateHttpHandler());
         client.Timeout = TimeSpan.FromSeconds(125);
     }
 

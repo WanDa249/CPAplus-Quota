@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -94,14 +95,25 @@ internal sealed class CodexConnection
 
     internal static string FindExecutable()
     {
-        foreach(string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)) {
-            string value = folder.Trim().Trim('"');
+        return FindExecutables().FirstOrDefault();
+    }
+
+    internal static IEnumerable<string> FindExecutables()
+    {
+        return FindExecutables(Environment.GetEnvironmentVariable("PATH"));
+    }
+
+    internal static IEnumerable<string> FindExecutables(string searchPath)
+    {
+        foreach(string folder in (searchPath ?? "").Split(Path.PathSeparator)) {
+            string value = Environment.ExpandEnvironmentVariables(folder.Trim().Trim('"'));
             if(value.Length==0 || !Path.IsPathRooted(value))continue;
             var exe=Path.Combine(value,"codex.exe");
-            if(File.Exists(exe))return exe;
+            if(File.Exists(exe))yield return exe;
         }
-        return null;
     }
+
+    internal const string FallbackClientVersion = "0.178.0";
 
     internal static string ReadVersion(string exe)
     {
@@ -119,22 +131,52 @@ internal sealed class CodexConnection
         }
     }
 
+    internal static string ReadVersionOrFallback(string exe, bool allowFallback, out bool usedFallback)
+    {
+        usedFallback = false;
+        if (String.IsNullOrEmpty(exe)) {
+            if (allowFallback) { usedFallback = true; return FallbackClientVersion; }
+            throw new InvalidOperationException("Codex CLI executable is required.");
+        }
+        try { return ReadVersion(exe); }
+        catch (System.ComponentModel.Win32Exception error) {
+            // Windows 10 MSIX conditional ACEs can deny direct CreateProcess on WindowsApps\...\codex.exe (Win32=5/1920).
+            if (allowFallback && (error.NativeErrorCode == 5 || error.NativeErrorCode == 1920)) {
+                usedFallback = true;
+                return FallbackClientVersion;
+            }
+            throw;
+        }
+    }
+
     public sealed class Manifest { public Model[] models {get;set;} }
     public sealed class Model { public string slug {get;set;} public string visibility {get;set;} }
     public sealed class CatalogError { public string code {get;set;} }
 
     internal static bool SupportsRemoteCatalog(string version)
     {
-        Version parsed;
-        return Version.TryParse(version,out parsed) && parsed>=new Version(0,173,0);
+        // Always use the verified local model_catalog_json file written at launch.
+        // Codex CLI >= 0.173 (including 0.177.4) returns an empty app-server model/list
+        // when requires_openai_auth = false and only model_catalog_url is configured.
+        return false;
     }
 
     internal Task<string> RefreshAsync(string key, string version, CancellationToken cancellation)
     {
-        return RefreshAsync(key,version,new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false},cancellation);
+        return RefreshAsync(key,version,ServiceEndpoint.CreateHttpHandler(),cancellation);
     }
 
     internal async Task<string> RefreshAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation)
+    {
+        return await FetchCatalogAsync(key,version,handler,cancellation,null);
+    }
+
+    internal Task<string> PrepareCatalogAsync(string key,string version,CancellationToken cancellation,Action<Action> deferWrite)
+    {
+        return FetchCatalogAsync(key,version,ServiceEndpoint.CreateHttpHandler(),cancellation,deferWrite);
+    }
+
+    private async Task<string> FetchCatalogAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation,Action<Action> deferWrite)
     {
         if(!QuotaApi.IsValidKey(key)||!Regex.IsMatch(version,@"\A[0-9]+\.[0-9]+\.[0-9]+\z"))
             throw new ArgumentException("Invalid Codex connection values.");
@@ -154,11 +196,18 @@ internal sealed class CodexConnection
         var model=models==null?null:models.FirstOrDefault(m=>m!=null&&m.slug!=null&&
             Regex.IsMatch(m.slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&(m.visibility==null||m.visibility=="list"));
         if(model==null)throw new CodexSetupException("团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+        if(deferWrite==null) SaveCatalog(json,model.slug,version);
+        else deferWrite(()=>SaveCatalog(json,model.slug,version));
+        return model.slug;
+    }
+
+    private void SaveCatalog(string json,string model,string version)
+    {
         CheckOwnership();
         Directory.CreateDirectory(home);
         var serializer=new JavaScriptSerializer();
         bool remoteCatalog=SupportsRemoteCatalog(version);
-        string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model.slug)+
+        string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model)+
             (remoteCatalog?"":"\nmodel_catalog_json = "+serializer.Serialize(catalog))+
             "\n\n[model_providers.sub2-team]\nname = \"Switchbox Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
             (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
@@ -175,10 +224,9 @@ internal sealed class CodexConnection
             else if(File.Exists(catalog))File.Delete(catalog);
             throw;
         }
-        return model.slug;
     }
 
-    private static CodexSetupException CatalogFailure(HttpStatusCode status,string body)
+    private static Exception CatalogFailure(HttpStatusCode status,string body)
     {
         string code=null;
         if(body.Length<=8192) {
@@ -193,12 +241,15 @@ internal sealed class CodexConnection
         case "API_KEY_EXPIRED":
         case "API_KEY_DISABLED":
         case "INVALID_API_KEY":
-            return new CodexSetupException("团队 Codex 设备密钥已失效。请联系管理员检查设备密钥。");
+            return new CodexDeviceUnavailableException();
         case "INSUFFICIENT_BALANCE":
         case "API_KEY_QUOTA_EXHAUSTED":
         case "INTERNAL_BUDGET_EXHAUSTED":
-        case "INTERNAL_KEY_BUDGET_EXHAUSTED":
             return new CodexSetupException("团队 Codex 当前可用额度不足。请查看额度明细。");
+        case "INTERNAL_KEY_BUDGET_EXHAUSTED":
+            return new CodexSetupException("本设备的团队额度不足。请联系团队管理员核对设备限额。");
+        case "INTERNAL_BUDGET_CONCURRENCY_LIMIT":
+            return new CodexSetupException("团队请求已达并发上限。请等当前请求完成后重试。");
         case "SUBSCRIPTION_NOT_FOUND":
         case "SUBSCRIPTION_INVALID":
         case "GROUP_NOT_ALLOWED":

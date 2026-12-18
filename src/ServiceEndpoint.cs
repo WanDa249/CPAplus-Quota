@@ -60,6 +60,38 @@ internal static class ServiceEndpoint
         }
     }
 
+    internal static bool SkipCodexSwitchConfirm
+    {
+        get {
+            using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath))
+                return key!=null && Equals(key.GetValue("SkipCodexSwitchConfirm"),1);
+        }
+        set {
+            using(var key=Registry.CurrentUser.CreateSubKey(SettingsPath))
+                key.SetValue("SkipCodexSwitchConfirm",value?1:0,RegistryValueKind.DWord);
+        }
+    }
+
+    internal static bool UseSystemProxy
+    {
+        get {
+            using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath)) {
+                if(key==null)return true;
+                var val=key.GetValue("UseSystemProxy");
+                return val==null || Equals(val,1);
+            }
+        }
+        set {
+            using(var key=Registry.CurrentUser.CreateSubKey(SettingsPath))
+                key.SetValue("UseSystemProxy",value?1:0,RegistryValueKind.DWord);
+        }
+    }
+
+    internal static System.Net.Http.HttpClientHandler CreateHttpHandler()
+    {
+        return new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false, UseProxy = UseSystemProxy };
+    }
+
     internal static string Normalize(string value)
     {
         Uri uri;

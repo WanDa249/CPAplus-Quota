@@ -1,59 +1,59 @@
 <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <StackPanel x:Name="TeamGroupRow" Visibility="Collapsed" Margin="0,0,0,12">
-    <TextBlock x:Name="TeamGroupLabel" FontWeight="Medium" Margin="0,0,0,5"/>
-    <ComboBox x:Name="TeamGroup" DisplayMemberPath="Name" MaxDropDownHeight="180"/>
+  <StackPanel x:Name="TeamGroupRow" Visibility="Collapsed" Margin="{DynamicResource CardGapMargin}">
+    <TextBlock x:Name="TeamGroupLabel" FontSize="{DynamicResource FontBody}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+    <ComboBox x:Name="TeamGroup" DisplayMemberPath="Name" MaxDropDownHeight="168"/>
   </StackPanel>
   <StackPanel x:Name="Choices">
-    <TextBlock x:Name="ChoiceHeading" Text="在 Codex 中使用 Switchbox" FontSize="17" FontWeight="Medium" Margin="0,0,0,5"/>
-    <Border x:Name="OriginCard" Visibility="Collapsed" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,3,0,9">
+    <TextBlock x:Name="ChoiceHeading" Text="在 Codex 中使用 Switchbox" FontSize="{DynamicResource FontHeading}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+    <Border x:Name="OriginCard" Visibility="Collapsed" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="6" Padding="{DynamicResource AlertPadding}" Margin="0,2,0,8">
       <DockPanel>
-        <TextBlock DockPanel.Dock="Left" Text="团队地址" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,1,10,0"/>
-        <TextBlock x:Name="TeamOrigin" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" FontWeight="Medium"/>
+        <TextBlock DockPanel.Dock="Left" Text="团队地址" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+        <TextBlock x:Name="TeamOrigin" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" FontWeight="Medium" VerticalAlignment="Center"/>
       </DockPanel>
     </Border>
-    <TextBlock x:Name="ChoiceSummary" Text="原有聊天和设置会保留。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,14"/>
-    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,0,0,8">
+    <TextBlock x:Name="ChoiceSummary" Text="原有聊天和设置会保留。" FontSize="{DynamicResource FontNote}" LineHeight="{DynamicResource LineHeightNote}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,9"/>
+    <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="{DynamicResource CardPadding}" Margin="0,0,0,6" RenderOptions.ClearTypeHint="Enabled">
       <DockPanel>
-        <Button x:Name="NewChat" BorderBrush="{DynamicResource Accent}" DockPanel.Dock="Right" Content="开新聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
-        <StackPanel>
-          <TextBlock x:Name="NewTitle" Text="开新聊天" FontWeight="Medium"/>
-          <TextBlock x:Name="NewDescription" Text="在独立窗口开始，个人聊天不会出现在这里。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,4,0,0"/>
+        <Button x:Name="NewChat" Tag="Tonal" BorderBrush="{DynamicResource TonalBorder}" DockPanel.Dock="Right" Content="开新聊天" Foreground="{DynamicResource TonalInk}" Background="{DynamicResource TonalBg}" FontWeight="Medium" MinWidth="{DynamicResource ButtonMinWidth}" MinHeight="{DynamicResource SmallButtonHeight}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="NewTitle" Text="开新聊天" FontSize="{DynamicResource FontSection}" FontWeight="SemiBold"/>
+          <TextBlock x:Name="NewDescription" Text="在独立窗口开始，个人聊天不会出现在这里。" TextWrapping="Wrap" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" Margin="0,3,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13">
+    <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="{DynamicResource CardPadding}" RenderOptions.ClearTypeHint="Enabled">
       <DockPanel>
-        <Button x:Name="ChooseOld" DockPanel.Dock="Right" Content="选择聊天" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
-        <StackPanel>
-          <TextBlock Text="带入旧聊天" FontWeight="Medium"/>
-          <TextBlock Text="只带入选中的聊天，个人 Codex 中的原记录保持不变。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        <Button x:Name="ChooseOld" Tag="Tonal" DockPanel.Dock="Right" Content="选择聊天" Foreground="{DynamicResource TonalInk}" Background="{DynamicResource TonalBg}" BorderBrush="{DynamicResource TonalBorder}" FontWeight="Medium" MinWidth="{DynamicResource ButtonMinWidth}" MinHeight="{DynamicResource SmallButtonHeight}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="带入旧聊天" FontSize="{DynamicResource FontSection}" FontWeight="SemiBold"/>
+          <TextBlock Text="只带入选中的聊天，个人 Codex 中的原记录保持不变。" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border x:Name="SeparateChoice" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="13" Margin="0,8,0,0">
+    <Border x:Name="SeparateChoice" Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="{DynamicResource CardPadding}" Margin="0,6,0,0" RenderOptions.ClearTypeHint="Enabled">
       <DockPanel>
-        <Button x:Name="Separate" DockPanel.Dock="Right" Content="独立打开" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" MinWidth="76" Height="32" Margin="8,0,0,0" VerticalAlignment="Center"/>
-        <StackPanel>
-          <TextBlock Text="独立使用 Switchbox" FontWeight="Medium"/>
-          <TextBlock Text="用单独的记录和配置，从空白环境开始。" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        <Button x:Name="Separate" Tag="Tonal" DockPanel.Dock="Right" Content="独立打开" Foreground="{DynamicResource TonalInk}" Background="{DynamicResource TonalBg}" BorderBrush="{DynamicResource TonalBorder}" FontWeight="Medium" MinWidth="{DynamicResource ButtonMinWidth}" MinHeight="{DynamicResource SmallButtonHeight}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="独立使用 Switchbox" FontSize="{DynamicResource FontSection}" FontWeight="SemiBold"/>
+          <TextBlock Text="用单独的记录和配置，从空白环境开始。" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Expander x:Name="BindingDetails" Header="连接详情" Visibility="Collapsed" Margin="0,10,0,0">
-      <TextBlock x:Name="Binding" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+    <Expander x:Name="BindingDetails" Header="连接详情" Visibility="Collapsed" Margin="0,8,0,0">
+      <TextBlock x:Name="Binding" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,4,2,0"/>
     </Expander>
-    <Button x:Name="CancelChoice" Content="取消" Visibility="Collapsed" HorizontalAlignment="Right" MinWidth="62" Height="32" Margin="0,6,0,0"/>
-    <TextBlock x:Name="ChoiceStatus" Visibility="Collapsed" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+    <Button x:Name="CancelChoice" Content="取消" Visibility="Collapsed" HorizontalAlignment="Right" MinWidth="{DynamicResource ButtonMinWidth}" MinHeight="{DynamicResource SmallButtonHeight}" Margin="0,6,0,0"/>
+    <TextBlock x:Name="ChoiceStatus" Visibility="Collapsed" FontSize="{DynamicResource FontNote}" LineHeight="{DynamicResource LineHeightNote}" Foreground="{DynamicResource Warning}" TextWrapping="Wrap" Margin="0,8,0,0"/>
   </StackPanel>
   <StackPanel x:Name="History" Visibility="Collapsed">
-    <TextBlock Text="导入旧聊天" FontSize="19" FontWeight="Medium" Margin="0,0,0,5"/>
-    <TextBlock Text="勾选旧聊天即可接着聊。留空会打开独立的新窗口。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="12">
+    <TextBlock Text="导入旧聊天" FontSize="{DynamicResource FontHeading}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+    <TextBlock Text="勾选旧聊天即可接着聊。留空会打开独立的新窗口。" FontSize="{DynamicResource FontNote}" LineHeight="{DynamicResource LineHeightNote}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="10" Padding="{DynamicResource CardPadding}">
       <StackPanel>
-        <Grid Margin="0,0,0,7">
-          <TextBox x:Name="Search" AutomationProperties.Name="按聊天标题或项目目录搜索" BorderBrush="{DynamicResource Muted}" MinHeight="33"/>
-          <TextBlock Text="搜索聊天标题或项目目录" IsHitTestVisible="False" Margin="10,0" VerticalAlignment="Center" Foreground="{DynamicResource Muted}">
+        <Grid Margin="0,0,0,6">
+          <TextBox x:Name="Search" AutomationProperties.Name="按聊天标题或项目目录搜索" BorderBrush="{DynamicResource Stroke}" MinHeight="{DynamicResource ControlMinHeight}"/>
+          <TextBlock Text="搜索聊天标题或项目目录" FontSize="{DynamicResource FontNote}" IsHitTestVisible="False" Margin="9,0" VerticalAlignment="Center" Foreground="{DynamicResource Muted}">
             <TextBlock.Style>
               <Style TargetType="TextBlock">
                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -64,13 +64,13 @@
             </TextBlock.Style>
           </TextBlock>
         </Grid>
-        <ComboBox x:Name="ProjectFilter" AutomationProperties.Name="按项目筛选" Margin="0,0,0,7" MaxDropDownHeight="180"/>
+        <ComboBox x:Name="ProjectFilter" AutomationProperties.Name="按项目筛选" Margin="0,0,0,6" MaxDropDownHeight="168"/>
         <WrapPanel Margin="0,0,0,5" VerticalAlignment="Center">
-          <TextBlock x:Name="SelectionCount" Text="当前 0 条 · 已选 0 条" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,4,6,4"/>
-          <Button x:Name="SelectAll" Content="全选结果" Foreground="{DynamicResource Accent}" MinHeight="28" Padding="5,2" IsEnabled="False"/>
-          <Button x:Name="ClearSelection" Content="取消全选" MinHeight="28" Padding="5,2" IsEnabled="False"/>
+          <TextBlock x:Name="SelectionCount" Text="当前 0 条 · 已选 0 条" FontSize="{DynamicResource FontCaption}" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,3,8,3"/>
+          <Button x:Name="SelectAll" Content="全选结果" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Accent}" MinHeight="26" Padding="7,2" IsEnabled="False"/>
+          <Button x:Name="ClearSelection" Content="取消全选" FontSize="{DynamicResource FontCaption}" MinHeight="26" Padding="7,2" IsEnabled="False"/>
         </WrapPanel>
-        <ListBox x:Name="Chats" SelectionMode="Multiple" AutomationProperties.Name="本机聊天" BorderThickness="0" Background="Transparent" MaxHeight="208" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <ListBox x:Name="Chats" SelectionMode="Multiple" AutomationProperties.Name="本机聊天" BorderThickness="0" Background="Transparent" MaxHeight="196" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
           <ListBox.ItemContainerStyle>
             <Style TargetType="ListBoxItem">
               <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -78,15 +78,19 @@
               <Setter Property="Template">
                 <Setter.Value>
                   <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Tile" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="7" Padding="8,6">
-                      <DockPanel>
-                        <TextBlock x:Name="SelectedMark" DockPanel.Dock="Left" Text="&#xE739;" FontFamily="Segoe Fluent Icons" FontSize="13" Foreground="{DynamicResource Muted}" Width="22" VerticalAlignment="Center"/>
-                        <ContentPresenter/>
-                      </DockPanel>
+                    <Border x:Name="Tile" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="5" Padding="7,5">
+                      <Grid>
+                        <Border x:Name="TileHover" Background="{DynamicResource Hover}" CornerRadius="4" Opacity="0" Margin="-7,-5" IsHitTestVisible="False"/>
+                        <DockPanel>
+                          <TextBlock x:Name="SelectedMark" DockPanel.Dock="Left" Text="&#xE739;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontBody}" Foreground="{DynamicResource Muted}" Width="20" VerticalAlignment="Center"/>
+                          <ContentPresenter/>
+                        </DockPanel>
+                      </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/>
+                        <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="TileHover" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.11"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                        <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="TileHover" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.13"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
                       </Trigger>
                       <Trigger Property="IsSelected" Value="True">
                         <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/>
@@ -106,28 +110,28 @@
           <ListBox.ItemTemplate>
             <DataTemplate>
               <StackPanel>
-                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" FontWeight="Medium"/>
+                <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontBody}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" FontWeight="Medium"/>
                 <DockPanel Margin="0,2,0,0">
-                  <TextBlock DockPanel.Dock="Right" Text="{Binding Updated}" FontSize="11" Foreground="{DynamicResource Muted}" Margin="6,0,0,0"/>
-                  <TextBlock Text="{Binding ProjectDirectory}" ToolTip="{Binding ProjectDirectory}" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="{DynamicResource Muted}"/>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Updated}" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}" Margin="8,0,0,0"/>
+                  <TextBlock Text="{Binding ProjectDirectory}" ToolTip="{Binding ProjectDirectory}" TextTrimming="CharacterEllipsis" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}"/>
                 </DockPanel>
               </StackPanel>
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
-        <TextBlock x:Name="ListStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,6,0,5" Visibility="Collapsed"/>
-        <Button x:Name="RetryHistory" Content="重新查找聊天" Visibility="Collapsed" HorizontalAlignment="Left" Height="32"/>
+        <TextBlock x:Name="ListStatus" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,5,0,4" Visibility="Collapsed"/>
+        <Button x:Name="RetryHistory" Content="重新查找聊天" Visibility="Collapsed" HorizontalAlignment="Left" MinHeight="{DynamicResource SmallButtonHeight}"/>
       </StackPanel>
     </Border>
-    <TextBlock Text="续聊时，所选聊天的历史会随请求发送给 Switchbox。" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,8,0,0"/>
-    <TextBlock x:Name="CopyStatus" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="2,8,0,0"/>
-    <Button x:Name="Copy" Content="打开新窗口" Foreground="{DynamicResource Accent}" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Accent}" MinHeight="36" Margin="0,10,0,0"/>
-    <WrapPanel HorizontalAlignment="Right" Margin="0,4,0,0">
-      <Button x:Name="Cancel" Content="取消" MinWidth="62" Height="33"/>
-      <Button x:Name="OpenImported" Content="打开已导入聊天" Visibility="Collapsed" Foreground="{DynamicResource Accent}" MinWidth="104" Height="33" Margin="6,0,0,0"/>
+    <TextBlock Text="续聊时，所选聊天的历史会随请求发送给 Switchbox。" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,6,0,0"/>
+    <TextBlock x:Name="CopyStatus" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="2,6,0,0"/>
+    <Button x:Name="Copy" Content="打开新窗口" Foreground="{DynamicResource PrimaryInk}" Background="{DynamicResource PrimaryBg}" BorderBrush="{DynamicResource PrimaryBorder}" Tag="Primary" FontWeight="SemiBold" MinHeight="{DynamicResource OfficialCtaHeight}" Margin="0,8,0,0"/>
+    <WrapPanel HorizontalAlignment="Right" Margin="0,5,0,0">
+      <Button x:Name="Cancel" Content="取消" MinWidth="{DynamicResource ButtonMinWidth}" MinHeight="{DynamicResource SmallButtonHeight}"/>
+      <Button x:Name="OpenImported" Content="打开已导入聊天" Visibility="Collapsed" Foreground="{DynamicResource Accent}" MinWidth="98" MinHeight="{DynamicResource SmallButtonHeight}" Margin="6,0,0,0"/>
     </WrapPanel>
   </StackPanel>
-  <CheckBox x:Name="MakeTeamDefault" Visibility="Collapsed" Margin="2,12,0,0" Foreground="{DynamicResource Ink}">
-    <TextBlock Text="以后从额度助手默认打开团队 Switchbox" TextWrapping="Wrap"/>
+  <CheckBox x:Name="MakeTeamDefault" Visibility="Collapsed" Margin="2,9,0,0" Foreground="{DynamicResource Ink}">
+    <TextBlock Text="以后从额度助手默认打开团队 Switchbox" FontSize="{DynamicResource FontNote}" TextWrapping="Wrap"/>
   </CheckBox>
 </StackPanel>

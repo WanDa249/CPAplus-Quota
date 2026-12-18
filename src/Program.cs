@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -29,6 +30,23 @@ internal static class Program
         UIntPtr result;
         return SendMessageTimeout(window,message,value,IntPtr.Zero,2,1500,out result)!=IntPtr.Zero&&result.ToUInt64()==1;
     }
+
+    private static bool OlderAssistantRunning()
+    {
+        IntPtr window=DesktopFacts.FindWindow(null,"CPAplusQuota.UIHost.20261019");
+        if(window==IntPtr.Zero)return false;
+        uint pid;
+        DesktopFacts.GetWindowThreadProcessId(window,out pid);
+        try {
+            using(var process=System.Diagnostics.Process.GetProcessById((int)pid)) {
+                var version=process.MainModule.FileVersionInfo;
+                return new Version(version.FileMajorPart,version.FileMinorPart,version.FileBuildPart,version.FilePrivatePart)
+                    .CompareTo(typeof(Program).Assembly.GetName().Version)<0;
+            }
+        } catch(System.ComponentModel.Win32Exception) {return false;}
+        catch(InvalidOperationException) {return false;}
+        catch(ArgumentException) {return false;}
+    }
     internal static readonly uint ShowMessage = RegisterWindowMessage("CPAplusQuota.UI.Show");
     internal static readonly uint ExitMessage = RegisterWindowMessage("CPAplusQuota.UI.Exit");
     internal static readonly uint CodexSetupMessage = RegisterWindowMessage("CPAplusQuota.UI.Sub2CodexSetup.Bound");
@@ -40,6 +58,16 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--codex-provider-credential") {
+            try {
+                string value=CredentialStore.Load(CodexDefaultProfile.CredentialTarget(args[1]));
+                if(String.IsNullOrWhiteSpace(value)) {Environment.ExitCode=1;return;}
+                byte[] bytes=System.Text.Encoding.UTF8.GetBytes(value);
+                try {using(var output=Console.OpenStandardOutput())output.Write(bytes,0,bytes.Length);}
+                finally {Array.Clear(bytes,0,bytes.Length);}
+            } catch(SystemException) {Environment.ExitCode=1;}
+            return;
+        }
         int wrappedExit;
         if(CodexDesktop.TryRunDesktopCli(args,out wrappedExit)) { Environment.ExitCode=wrappedExit; return; }
         SetCurrentProcessExplicitAppUserModelID("CPAplus.Quota.UI.20261019");
@@ -70,6 +98,9 @@ internal static class Program
                 if(codexKeyId>0) Environment.ExitCode=TellInstance(CodexSetupMessage,new IntPtr(codexKeyId),member)?0:2;
                 else if(configureCodexAddress) Environment.ExitCode=TellInstance(ConfigureCodexAddressMessage,IntPtr.Zero)?0:2;
                 else if(openCodex) Environment.ExitCode=TellInstance(OpenDefaultCodexMessage,IntPtr.Zero)?0:2;
+                else if(!args.Contains("--background")&&OlderAssistantRunning()) {
+                    MessageBox.Show("请先在托盘退出正在运行的旧版额度助手，再运行刚下载的新版本。","Switchbox 额度助手");
+                }
                 else if(startTeamSetup) {
                     if(!TellInstance(StartTeamSetupMessage,IntPtr.Zero))
                         MessageBox.Show("请先在托盘退出正在运行的额度助手，再运行刚下载的版本。","Switchbox 额度助手");
@@ -77,8 +108,9 @@ internal static class Program
                 else if(!args.Contains("--background"))TellInstance(ShowMessage,IntPtr.Zero);
                 return;
             }
+            bool showInitial=args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
             // Diagnostic evidence is opt-in in the separate test runner.
-            using (var context = new TrayContext(args.Contains("--preview"),codexKeyId,member,openCodex,configureCodexAddress,startTeamSetup)) Application.Run(context);
+            using (var context = new TrayContext(showInitial,codexKeyId,member,openCodex,configureCodexAddress,startTeamSetup)) Application.Run(context);
         }
     }
 
@@ -110,7 +142,7 @@ internal sealed class TrayContext : ApplicationContext
     private bool HasConnection { get { return useSub2 ? sub2Connected : key != null; } }
     private string SourceLabel { get { return useSub2 ? "Switchbox 额度" : "Switchbox 额度"; } }
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 15000 };
-    private readonly ToolStripMenuItem pinMenu = new ToolStripMenuItem("置顶悬浮") { CheckOnClick = true };
+    private TrayMenuItem pinMenu;
     private CancellationTokenSource request;
     private bool readingCache;
     private int generation;
@@ -131,46 +163,46 @@ internal sealed class TrayContext : ApplicationContext
         menu = new TrayMenu();
         strip = new TaskbarStrip();
         desktop = new DesktopMonitor(strip);
+        desktop.TaskbarStatusChanged += form.SetTaskbarStatus;
+        form.SetTaskbarStatus(desktop.TaskbarStatus);
         strip.AccountSelected += delegate(string alias){form.SetPrimaryAlias(alias);};
         form.AccountSelected += delegate(string alias){strip.SelectAccount(alias);};
         form.PreferAccountRequested += async delegate(string alias){await SelectPreference(alias);};
         form.NotesChanged += delegate {strip.RefreshNames();};
         form.ExitRequested += delegate { ExitThread(); };
         strip.DetailsRequested += delegate { form.TogglePopup(); };
-        var modes = new ToolStripMenuItem("显示时机");
+        strip.ContextMenuRequested += delegate(Point pt) { menu.ShowAt(pt); };
+        form.PopupVisibilityChanged += delegate(bool visible) { strip.SetPopupOpen(visible); };
+        var modes = TrayMenuItem.Submenu("显示时机", "\uE7F4");
         var labels = new[] { "Codex 图形应用运行时", "仅 Codex 在前台", "始终显示", "Codex 未最小化时显示", "隐藏任务栏额度" };
         Action<int> selectMode=delegate(int value){
             if(value<0||value>=labels.Length)return;
             try {desktop.Mode=(VisibilityMode)value;}
             catch(UnauthorizedAccessException){form.SetStatus("显示方式未能保存。",true);return;}
             catch(System.Security.SecurityException){form.SetStatus("Windows 不允许保存显示方式。",true);return;}
-            form.SetDisplayMode(value);for(int i=0;i<modes.DropDownItems.Count;i++)((ToolStripMenuItem)modes.DropDownItems[i]).Checked=i==value;
+            form.SetDisplayMode(value);for(int i=0;i<modes.Children.Count;i++)modes.Children[i].Checked=i==value;
             UpdateActivity();desktop.Reconcile();
         };
         for (int i=0;i<labels.Length;i++) {
-            int choice=i; var item=new ToolStripMenuItem(labels[i]) { Checked=i==(int)desktop.Mode };
-            item.Click += delegate {selectMode(choice);};
-            modes.DropDownItems.Add(item);
+            int choice=i;
+            modes.Children.Add(TrayMenuItem.Toggle(labels[i], i==(int)desktop.Mode, delegate {selectMode(choice);}));
         }
         form.ModeRequested += selectMode;
-        var startupMenu=new ToolStripMenuItem("随 Windows 静默启动");
-        startupMenu.Click+=delegate {SetStartup(!StartupRegistration.Enabled);};
+        var startupMenu=TrayMenuItem.Toggle("随 Windows 静默启动", StartupRegistration.Enabled, delegate {SetStartup(!StartupRegistration.Enabled);});
+        pinMenu=TrayMenuItem.Toggle("置顶悬浮", false, delegate {pinMenu.Checked=!pinMenu.Checked;form.SetPinned(pinMenu.Checked);});
         menu.Opening+=delegate {startupMenu.Checked=StartupRegistration.Enabled;};
-        menu.Items.Add("查看额度", null, delegate { form.ShowPopup(); });
-        pinMenu.CheckedChanged += delegate { form.SetPinned(pinMenu.Checked); };
-        menu.Items.Add("刷新", null, async delegate { form.ShowPopup();await Refresh(true); });
-        menu.Items.Add("服务地址…", null, delegate { Configure(); });
-        var codexMenu=new ToolStripMenuItem("Switchbox Codex");
-        codexMenu.DropDownItems.Add("管理 Codex…",null,delegate {form.ShowCodexProfiles();});
-        codexMenu.DropDownItems.Add("打开默认 Codex",null,async delegate {await OpenDefaultCodex();});
-        codexMenu.DropDownItems.Add("用 ChatGPT 登录官方 Codex",null,delegate {OpenPersonalCodex();});
-        codexMenu.DropDownItems.Add("打开 Switchbox Codex",null,async delegate {await ConnectCodex(0,CodexAction.ResumeWindow);});
-        codexMenu.DropDownItems.Add(new ToolStripSeparator());
-        codexMenu.DropDownItems.Add("启用网页连接",null,delegate { EnableBrowserConnection(); });
-        codexMenu.DropDownItems.Add("用 Switchbox 开新聊天",null,async delegate {await ConnectCodex(0,CodexAction.NewChat);});
-        codexMenu.DropDownItems.Add("复制旧聊天到 Switchbox 继续",null,async delegate {await ConnectCodex(0,CodexAction.CopyHistory);});
-        codexMenu.DropDownItems.Add("刷新模型并启动 CLI",null,async delegate {await ConnectCodex(0,CodexAction.Cli);});
-        codexMenu.DropDownItems.Add("移除 Switchbox 配置",null,delegate {RemoveCodex();});
+        menu.Items.Add(TrayMenuItem.Action("查看额度", "\uE9D9", delegate { form.ShowPopup(); }));
+        menu.Items.Add(TrayMenuItem.Action("刷新", "\uE72C", async delegate { form.ShowPopup();await Refresh(true); }));
+        menu.Items.Add(TrayMenuItem.Action("服务地址…", "\uE774", delegate { Configure(); }));
+        var codexMenu=TrayMenuItem.Submenu("Switchbox Codex", "\uE756");
+        codexMenu.Children.Add(TrayMenuItem.Action("Codex 设置…", "\uE713", delegate {form.ShowSettings();}));
+        codexMenu.Children.Add(TrayMenuItem.Action("打开默认 Codex", "\uE8A7", delegate {
+            bool isTeam=ReadDefaultCodex();
+            form.RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以团队 Switchbox 模式启动":"将以官方 ChatGPT 模式启动",
+                new[]{"如 Codex 正在运行，将先请求其正常退出","自动切换至已设定的默认模式并启动窗口","可在进程面板实时查看步骤与排查信息"},
+                async delegate {await OpenDefaultCodex();});
+        }));
+        codexMenu.Children.Add(TrayMenuItem.Action("聊天记录…", "\uE81C", delegate {form.ShowHistory();}));
         menu.Items.Add(codexMenu);
         form.CodexSetupRequested+=async delegate(int id,long owner){await ConnectCodex(id,expectedMember:owner); };
         form.ConfigureCodexAddressRequested+=ConfigureCodexAddress;
@@ -178,27 +210,51 @@ internal sealed class TrayContext : ApplicationContext
         form.OpenDefaultCodexRequested+=async delegate {await OpenDefaultCodex();};
         form.DefaultCodexChanged+=SaveDefaultCodex;
         form.EnableBrowserConnectionRequested+=delegate {EnableBrowserConnection();};
-        form.PersonalCodexRequested+=delegate {OpenPersonalCodex();};
-        form.Sub2CodexRequested+=async delegate {await ConnectCodex(0,CodexAction.Choose);};
-        var signOut = new ToolStripMenuItem("退出 Switchbox 登录");
+        form.PersonalCodexRequested+=delegate {OpenPersonalCodex(true);};
+        form.OfficialDeviceLoginRequested+=delegate {OpenPersonalCodex(true,true);};
+        form.Sub2CodexRequested+=async delegate {await ConnectCodex(0,CodexAction.ResumeWindow);};
+        form.CodexHistoryRequested+=async delegate {await ConnectCodex(0,CodexAction.CopyHistory);};
+        form.OpenLegacyHistoryRequested+=async delegate {await ConnectCodex(0,CodexAction.PreviousTeamWindow);};
+        form.OpenIndependentChatRequested+=async delegate {await ConnectCodex(0,CodexAction.NewChat);};
+        form.OpenTeamCliRequested+=async delegate {await ConnectCodex(0,CodexAction.Cli);};
+        form.RebindDeviceRequested+=async delegate {await ConnectCodex(0,CodexAction.ResumeWindow,rebind:true);};
+        form.RecoverHistoryRequested+=async delegate {await RecoverLocalHistory();};
+        form.CancelCodexRequested+=delegate {
+            if(codexCancellation==null||codexCommitting)return;
+            codexCancellation.Cancel();
+            form.SetCodexCancelable(false);
+            form.SetCodexStatus("正在取消切换…");
+            if(activeCockpit!=null){
+                activeCockpit.SetCancelable(false,false);
+                activeCockpit.AppendStatus("取消","已请求停止切换，正在等待当前操作安全返回…");
+            }
+        };
+        form.ProxySettingChanged+=delegate {
+            var oldApi=api;api=new QuotaApi();oldApi.Dispose();
+            if(sub2!=null)sub2.InvalidateTransport();
+            if(draftSub2!=null)draftSub2.InvalidateTransport();
+        };
+        var signOut = TrayMenuItem.Action("退出 Switchbox 登录", "\uF3B1", async delegate { await SignOutSub2(); });
         menu.Opening += delegate { signOut.Visible = useSub2; };
-        signOut.Click += async delegate { await SignOutSub2(); };
         menu.Items.Add(signOut);
-        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(TrayMenuItem.Separator());
         menu.Items.Add(modes);
         menu.Items.Add(pinMenu);
         menu.Items.Add(startupMenu);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, delegate { ExitThread(); });
-        tray = new NotifyIcon { Icon = icon, Text = "Switchbox 额度", ContextMenuStrip = menu, Visible = true };
-        tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) form.TogglePopup(); };
+        menu.Items.Add(TrayMenuItem.Separator());
+        menu.Items.Add(TrayMenuItem.Action("退出", "\uE7E8", delegate { ExitThread(); }, danger:true));
+        tray = new NotifyIcon { Icon = icon, Text = "Switchbox 额度", Visible = true };
+        tray.MouseUp += delegate(object sender, MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left) form.TogglePopup();
+            else if (e.Button == MouseButtons.Right) menu.ShowAt(System.Windows.Forms.Cursor.Position);
+        };
         form.RefreshRequested += async delegate { await Refresh(true); };
         form.ConfigureRequested += delegate { Configure(); };
         form.KeySaveRequested += SaveKey;
         form.ReuseSub2Session = HasSub2Session;
         form.AuthenticateSub2 = AuthenticateSub2;
         form.StartupRequested += SetStartup;
-        form.PinRequested += delegate { pinMenu.Checked = !pinMenu.Checked; };
+        form.PinRequested += delegate { pinMenu.Checked = !pinMenu.Checked; form.SetPinned(pinMenu.Checked); };
         timer.Tick += async delegate { await Refresh(); };
         try { key = string.IsNullOrEmpty(QuotaApi.BaseUrl)?null:CredentialStore.Load(CredentialStore.Target); }
         catch (System.ComponentModel.Win32Exception) { form.SetStatus("无法读取 Windows 凭据，请重新配置密钥。", true); }
@@ -229,15 +285,18 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private void UpdateActivity(){SetActive(useSub2||desktop.CodexRunning||desktop.Mode==VisibilityMode.Always);}
+    private bool activityConnected;
     internal void SetActive(bool value)
     {
-        if(activityInitialized&&active==value)return;
+        bool connected=HasConnection;
+        if(activityInitialized&&active==value&&activityConnected==connected)return;
+        activityConnected=connected;
         activityInitialized=true;active=value;generation++;timer.Stop();
         timer.Interval = useSub2 ? 60000 : 15000;
         var previous=request;request=null;if(previous!=null)previous.Cancel();
-        form.SetBusy(false);form.ClearAccounts();strip.UpdateData(null,value?"正在查询额度…":"等待 Codex");
+        form.SetBusy(false);form.ClearAccounts();strip.UpdateData(null,!connected?"请登录":value?"正在查询额度…":"等待 Codex");
         if(!value){strip.Hide();form.SuspendPopup();tray.Text="Switchbox 额度 · 等待 Codex";}
-        else {form.SetPaused(false);if(HasConnection){timer.Start();var read=Refresh();}}
+        else {form.SetPaused(false);if(connected){timer.Start();var read=Refresh();}else{tray.Text="Switchbox 额度 · 请登录";}}
         WriteActivityEvidence();
     }
     private void SetStartup(bool enabled)
@@ -296,7 +355,7 @@ internal sealed class TrayContext : ApplicationContext
     private async Task OpenDefaultCodex()
     {
         if(ReadDefaultCodex()) await ConnectCodex(0,CodexAction.ResumeWindow);
-        else OpenPersonalCodex();
+        else OpenPersonalCodex(true);
     }
 
     private void EnableBrowserConnection()
@@ -359,7 +418,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task<string> AuthenticateSub2(string origin,string email,string secret,string challenge,CancellationToken cancellation)
     {
-        if(exiting||sub2SigningOut)throw new InvalidOperationException("Sub2 connection unavailable.");
+        if(exiting||sub2SigningOut||codexBusy)throw new InvalidOperationException("Sub2 connection unavailable.");
         var connection=GetDraftSub2(origin);
         if(challenge==null) {
             challenge=await connection.SignInAsync(email,secret,cancellation);
@@ -371,15 +430,29 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task SignOutSub2()
     {
-        if (!useSub2 || sub2SigningOut || exiting) return;
+        if (!useSub2 || sub2 == null || sub2SigningOut || exiting) return;
+        if (codexBusy) {
+            form.SetStatus("请结束当前 Codex 操作后再退出登录。", true);
+            return;
+        }
+        var signingOut = sub2;
         sub2SigningOut = true;
         sub2Connected = false;
         ResetSource();
-        try { await sub2.ForgetAsync(CancellationToken.None); }
+        try {
+            bool bindingsCleared = false;
+            await signingOut.ForgetAsync(CancellationToken.None, () => {
+                bindingsCleared = CredentialStore.RemoveCodexBindings(signingOut.Origin, CredentialStore.Remove);
+            });
+            if (!exiting && !bindingsCleared)
+                form.SetStatus("已退出登录，但 Windows 无法清除全部本机设备绑定。请再次选择退出登录重试。", true);
+        }
         catch (System.ComponentModel.Win32Exception) {
-            LoadSub2Connection();
-            ResetSource();
-            form.SetStatus("退出失败，Windows 无法删除登录凭据。", true);
+            if (!exiting) {
+                LoadSub2Connection();
+                ResetSource();
+                form.SetStatus("退出失败，Windows 无法删除登录凭据。", true);
+            }
         }
         finally { sub2SigningOut = false; }
     }
@@ -387,6 +460,10 @@ internal sealed class TrayContext : ApplicationContext
     private void SaveKey(string next,bool memberLogin)
     {
         if (exiting || sub2SigningOut) return;
+        if (codexBusy) {
+            form.SetKeyError("请结束当前 Codex 操作后再切换服务。");
+            return;
+        }
         string server;
         try { server = ServiceEndpoint.Normalize(form.ServerDraft); }
         catch (ArgumentException) { form.SetKeyError("请输入有效的 HTTPS 服务地址。"); return; }
@@ -403,7 +480,10 @@ internal sealed class TrayContext : ApplicationContext
                 useSub2 = true;
                 LoadSub2Connection();
                 ResetSource();
-                if(sub2Connected) RegisterBrowserConnection(false);
+                if(sub2Connected) {
+                    form.SetTeamWelcome(true);
+                    RegisterBrowserConnection(false);
+                }
                 if(previous!=null&&previous!=sub2)previous.Dispose();
                 return;
             }
@@ -433,11 +513,51 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool codexBusy;
-    private enum CodexAction { Choose, NewChat, CopyHistory, ResumeWindow, Cli }
+    private CancellationTokenSource codexCancellation;
+    private bool codexCommitting;
+    private SwitchSession activeCockpit;
+    private enum CodexAction { Choose, NewChat, CopyHistory, ResumeWindow, PreviousTeamWindow, Cli }
 
-    private async Task ConnectCodex(int keyId,CodexAction action=CodexAction.Choose,long expectedMember=0)
+    private CancellationToken BeginCodexCancellation()
     {
-        if(exiting||codexBusy||sub2SigningOut)return;
+        codexCancellation=new CancellationTokenSource();
+        codexCommitting=false;
+        form.SetCodexCancelable(true);
+        if(activeCockpit!=null)activeCockpit.SetCancelable(true,false);
+        return codexCancellation.Token;
+    }
+
+    private void BeginCodexCommit()
+    {
+        if(exiting||form.IsDisposed)throw new OperationCanceledException();
+        form.Invoke(new Action(delegate {
+            if(exiting||form.IsDisposed)throw new OperationCanceledException();
+            codexCancellation.Token.ThrowIfCancellationRequested();
+            codexCommitting=true;
+            form.SetCodexCancelable(false);
+            form.SetCodexStatus("正在写入配置与聊天记录，请稍候…");
+            if(activeCockpit!=null){
+                activeCockpit.SetCancelable(false,true);
+                activeCockpit.StartStep("switch","正在原子写入配置与聊天记录（请勿中断）…");
+            }
+        }));
+    }
+
+    private void EndCodexOperation()
+    {
+        if(codexCancellation!=null)codexCancellation.Dispose();
+        codexCancellation=null;
+        codexCommitting=false;
+        codexBusy=false;
+        if(exiting||form.IsDisposed)return;
+        form.SetCodexCancelable(false);
+        form.SetCodexBusy(false);
+    }
+
+    private async Task ConnectCodex(int keyId,CodexAction action=CodexAction.Choose,long expectedMember=0,bool rebind=false)
+    {
+        if(exiting||sub2SigningOut)return;
+        if(codexBusy){form.ShowPopup();return;}
         if(!useSub2||sub2==null) {
             if(ServiceEndpoint.HostedOrigin!=null&&expectedMember==0)StartTeamSetup();
             else Configure("请先在助手中登录 Switchbox 成员账号。");
@@ -446,129 +566,345 @@ internal sealed class TrayContext : ApplicationContext
         var service=sub2;
         string origin=service.Origin;
         codexBusy=true;
+        form.SetCodexBusy(true);
+        bool useCockpit=action==CodexAction.ResumeWindow&&!rebind&&expectedMember==0&&service.HasSession();
+        SwitchSession cockpit=null;
+        if(useCockpit){
+            cockpit=SwitchSession.CreateTeam(origin,delegate {var _=ConnectCodex(keyId,action,expectedMember,rebind);});
+            activeCockpit=cockpit;
+            form.ShowSwitchCockpit(cockpit);
+            cockpit.StartStep("auth","正在检查团队登录状态与设备绑定…");
+        }
+        var cancellation=action==CodexAction.ResumeWindow?BeginCodexCancellation():CancellationToken.None;
+        bool quitRequested=false;
         try {
             if(!service.HasSession()) {
                 form.ShowKeyEditor(null,teamOrigin:origin);
                 return;
             }
-            form.ShowPopup();
+            form.SetCodexStatus("正在检查本机 Codex 和团队连接…");
+            form.SetTeamWelcome(false);
+            if(!useCockpit)form.ShowPopup();
             string home=CodexConnection.Home();
             var connection=new CodexConnection(home,origin);
             Sub2QuotaApi.CodexOption[] options=null;
             bool historyFirst=action==CodexAction.CopyHistory||
                 (action==CodexAction.Choose&&expectedMember==0);
             if(keyId<=0) {
-                string binding=CredentialStore.Load(CodexConnection.Credential(origin));
-                if(!Int32.TryParse(binding,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out keyId))
-                    keyId=await service.FindCodexKeyIdAsync(binding,CancellationToken.None);
+                string binding=rebind?null:CredentialStore.Load(CodexConnection.Credential(origin));
+                if(!String.IsNullOrEmpty(binding)&&!Int32.TryParse(binding,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out keyId))
+                    keyId=await service.FindCodexKeyIdAsync(binding,cancellation);
                 if(keyId<=0) {
-                    options=await service.CodexOptionsAsync(CancellationToken.None);
+                    options=await service.CodexOptionsAsync(cancellation);
                     if(options.Length==0) {
-                        form.SetStatus("当前成员没有可用的 GPT 分组。请联系团队管理员。",true);
+                        const string noGroup="当前成员没有可用的 GPT 分组。请联系团队管理员。";
+                        form.SetCodexStatus(noGroup,true);
+                        if(cockpit!=null)cockpit.CompleteFailed(new CodexSetupException(noGroup),noGroup);
                         return;
                     }
-                    if(action==CodexAction.ResumeWindow)action=CodexAction.Choose;
                 }
+            }
+            if(cockpit!=null){
+                cockpit.CompleteStep("auth",keyId>0?"已识别本机绑定的设备密钥":"已获取可用团队分组");
+                cockpit.StartStep("catalog","正在扫描本机 Codex 应用与 CLI…");
             }
             string app=FindRunningCodexDesktop();
             string exe=CodexConnection.FindExecutable();
             if(app==null&&(action!=CodexAction.Cli||exe==null))
                 app=(exe==null?null:CodexDesktop.AdjacentDesktop(exe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
+            cancellation.ThrowIfCancellationRequested();
             exe=action==CodexAction.Cli?exe??CodexDesktop.BundledCli(app):CodexDesktop.BundledCli(app)??exe;
-            if(exe==null||(action!=CodexAction.Cli&&app==null)) {
-                form.SetStatus(action==CodexAction.Cli?"未检测到 Codex CLI。安装后再试。":
-                    "未检测到可用的 Codex 桌面应用。请在 Microsoft Store 安装或更新 Codex，再点「打开团队 Codex」。",true);
+            if((action==CodexAction.Cli&&exe==null)||(action!=CodexAction.Cli&&app==null)) {
+                string missing=action==CodexAction.Cli?"未检测到 Codex CLI。安装后再试。":
+                    "未检测到可用的 Codex 桌面应用。请在 Microsoft Store 安装或更新 Codex，再点「打开团队 Codex」。";
+                form.SetCodexStatus(missing,true);
+                if(cockpit!=null)cockpit.CompleteFailed(new CodexSetupException(missing),missing);
                 return;
             }
             CodexDesktop desktop=null;
+            Action saveTeamBinding=null;
+            bool directResume=action==CodexAction.ResumeWindow&&!rebind&&expectedMember==0&&(options==null||options.Length==1);
             Func<Sub2QuotaApi.CodexOption,Task<CodexDesktop>> prepare=async delegate(Sub2QuotaApi.CodexOption option) {
                 if(service!=sub2||!useSub2)return null;
                 int selectedKeyId=keyId;
                 if(selectedKeyId<=0) {
                     if(option==null)throw new InvalidOperationException("Codex device selection required.");
-                    selectedKeyId=await service.ResolveCodexDeviceAsync(option,CancellationToken.None);
+                    if(cockpit!=null)cockpit.UpdateActiveDetail("catalog","正在绑定选定的团队设备…");
+                    selectedKeyId=await service.ResolveCodexDeviceAsync(option,cancellation);
                 }
-                string key=await service.ReadCodexKeyAsync(selectedKeyId,CancellationToken.None,expectedMember);
-                string version=await Task.Run(()=>CodexConnection.ReadVersion(exe));
-                string model=await connection.RefreshAsync(key,version,CancellationToken.None);
+                string key=await service.ReadCodexKeyAsync(selectedKeyId,cancellation,expectedMember);
+                bool versionFallback=false;
+                string version=await Task.Run(()=>CodexConnection.ReadVersionOrFallback(exe,action!=CodexAction.Cli,out versionFallback));
+                cancellation.ThrowIfCancellationRequested();
+                form.SetCodexStatus("正在读取团队模型列表…");
+                if(cockpit!=null)cockpit.UpdateActiveDetail("catalog","正在从团队网关同步可用模型列表（Codex "+(versionFallback?"兼容模式 "+version:(string.IsNullOrEmpty(version)?"已检测":version))+"）…");
+                Action saveCatalog=null;
+                string model=directResume?await connection.PrepareCatalogAsync(key,version,cancellation,write=>saveCatalog=write):
+                    await connection.RefreshAsync(key,version,cancellation);
+                cancellation.ThrowIfCancellationRequested();
                 if(service!=sub2 || !useSub2)return null;
-                CredentialStore.Save(CodexConnection.Credential(origin),selectedKeyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Switchbox Codex binding");
+                saveTeamBinding=()=>{
+                    if(saveCatalog!=null)saveCatalog();
+                    CredentialStore.Save(CodexConnection.Credential(origin),selectedKeyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Switchbox Codex binding");
+                };
+                if(!directResume){saveTeamBinding();form.SetDeviceRecovery(false);}
                 if(action==CodexAction.Cli) { connection.Launch(exe,key); return null; }
                 desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1",CodexConnection.SupportsRemoteCatalog(version));
+                if(cockpit!=null)cockpit.CompleteStep("catalog","已同步团队模型（默认："+(string.IsNullOrEmpty(model)?"自动":model)+"）");
                 return desktop;
             };
             if(action==CodexAction.Cli&&options!=null) {
                 if(options.Length==1)await prepare(options[0]);
-                else form.SetStatus("请先点「打开团队 Codex」选择 GPT 分组。",true);
-            } else if(expectedMember>0||options!=null||action==CodexAction.Choose) {
+                else form.SetCodexStatus("请先点「打开团队 Codex」选择 GPT 分组。",true);
+            } else if(expectedMember>0||(options!=null&&(rebind||options.Length!=1||action!=CodexAction.ResumeWindow))||action==CodexAction.Choose) {
+                cancellation.ThrowIfCancellationRequested();
+                form.SetCodexCancelable(false);
+                if(cockpit!=null&&cockpit.State==SwitchRunState.Running)
+                    cockpit.CompleteCancelled("已转入向导选择团队分组与聊天选项。");
                 string binding=expectedMember>0?"成员 #"+expectedMember+" · 设备密钥 #"+keyId:null;
-                await form.ShowCodexEditor(null,historyFirst,true,prepare,origin,binding,options,
-                    ()=>CodexDesktop.ScanChats(home,exe));
+                var opened=await form.ShowCodexEditor(null,historyFirst,true,prepare,origin,binding,options,
+                    ()=>CodexDesktop.ScanInstalledChats(home,app),action==CodexAction.ResumeWindow);
+                form.SetCodexStatus(rebind&&!opened.HasValue?"本机绑定的团队设备已失效，请重新选择。":null,rebind&&!opened.HasValue);
             } else {
-                if(await prepare(null)==null)return;
-                if(action==CodexAction.ResumeWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
+                if(await prepare(options==null?null:options[0])==null){
+                    form.SetCodexStatus(null);
+                    if(cockpit!=null&&cockpit.State==SwitchRunState.Running)cockpit.CompleteCancelled("账号环境已变更，切换已停止。");
+                    return;
+                }
+                if(action==CodexAction.ResumeWindow) {
+                    if(cockpit!=null)cockpit.StartStep("quit","检查是否有使用默认聊天目录的 Codex 进程…");
+                    await desktop.OpenWithLocalHistory(text=>{
+                        if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
+                        form.SetCodexStatus(text);
+                        if(cockpit!=null){
+                            if(text.StartsWith("正在备份并切换",StringComparison.Ordinal)){
+                                cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
+                                cockpit.StartStep("switch",text);
+                            }else if(text.StartsWith("正在启动团队",StringComparison.Ordinal)){
+                                cockpit.CompleteStep("switch","团队配置、密钥与聊天快照写入完成");
+                                cockpit.StartStep("launch",text);
+                            }else{
+                                cockpit.UpdateActiveDetail("quit",text);
+                            }
+                        }
+                    },cancellation,()=>{BeginCodexCommit();saveTeamBinding();});
+                    form.SetDeviceRecovery(false);
+                    form.SetCodexStatus("已打开团队 Codex。");
+                    if(cockpit!=null)cockpit.CompleteSuccess("已切换到团队 Codex，桌面窗口正在启动。");
+                }
+                else if(action==CodexAction.PreviousTeamWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
                 else if(action==CodexAction.NewChat)desktop.Open(isolated:true);
                 else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory);
             }
-            if(desktop!=null && desktop.LastOpenedIsolated.HasValue && action!=CodexAction.ResumeWindow)
+            if(action!=CodexAction.ResumeWindow&&desktop!=null)form.SetCodexStatus(null);
+            if(desktop!=null && desktop.LastOpenedIsolated.HasValue &&
+                action!=CodexAction.ResumeWindow && action!=CodexAction.PreviousTeamWindow)
                 ServiceEndpoint.Sub2CodexIsolated=desktop.LastOpenedIsolated.Value;
-        } catch(CodexMemberMismatchException) {
+        } catch(OperationCanceledException error) {
+            if(!exiting){
+                string msg=cancellation.IsCancellationRequested?CancelledSwitchMessage(quitRequested):"连接团队服务超时，请重试。";
+                form.SetCodexStatus(msg,!cancellation.IsCancellationRequested);
+                if(cockpit!=null){
+                    if(cancellation.IsCancellationRequested)cockpit.CompleteCancelled(msg);
+                    else cockpit.CompleteFailed(error,msg);
+                }
+            }
+        } catch(CodexMemberMismatchException error) {
+            if(cockpit!=null)cockpit.CompleteFailed(error,"助手与网页登录的成员不一致。");
             form.ShowKeyEditor(null,"助手与网页登录的成员不一致。",origin);
-        } catch(CodexDeviceAllowanceException) {
-            form.SetStatus("现有设备密钥的额度不足，请查看额度明细或联系团队管理员。",true);
+        } catch(CodexDeviceUnavailableException error) {
+            const string msg="本机绑定的团队设备已失效，请重新选择。";
+            form.SetCodexStatus(msg,true);
+            if(expectedMember==0)form.SetDeviceRecovery(true);
+            if(cockpit!=null){cockpit.OfferRebind=expectedMember==0;cockpit.CompleteFailed(error,msg);}
+            else form.ShowSettings();
+        } catch(CodexDeviceAllowanceException error) {
+            const string msg="现有设备密钥的额度不足，请查看额度明细或联系团队管理员。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
         } catch(CodexSetupException error) {
-            form.SetStatus(error.Message,true);
-        } catch(System.Net.Http.HttpRequestException) {
-            form.SetStatus("无法连接团队 Codex。请检查网络和 GPT 分组是否可用。",true);
-        } catch(QuotaAuthException) {
+            form.SetCodexStatus(error.Message,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,error.Message);
+        } catch(System.Net.Http.HttpRequestException error) {
+            const string msg="无法连接团队 Codex。请检查网络和 GPT 分组是否可用。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } catch(QuotaAuthException error) {
+            if(cockpit!=null)cockpit.CompleteFailed(error,"Switchbox 登录已失效。请重新登录。");
             form.ShowKeyEditor(null,"Switchbox 登录已失效。请重新登录。",origin);
-        } catch(System.ComponentModel.Win32Exception) {
-            form.SetStatus("Windows 无法保存凭据或启动选定的 Codex。",true);
-        } catch(SystemException) {
-            form.SetStatus("无法配置 Codex。请检查 Codex 版本、文件权限和团队配置。",true);
-        } finally {codexBusy=false;}
+        } catch(System.ComponentModel.Win32Exception error) {
+            const string msg="Windows 无法保存凭据或启动选定的 Codex。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } catch(SystemException error) {
+            const string msg="无法配置 Codex。请检查 Codex 版本、文件权限和团队配置。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } finally {
+            if(cockpit!=null&&cockpit.State==SwitchRunState.Running)cockpit.CompleteCancelled("切换流程已结束。");
+            activeCockpit=null;EndCodexOperation();
+        }
     }
 
-    private async void OpenPersonalCodex()
+    private async void OpenPersonalCodex(bool officialLogin=false,bool deviceLogin=false)
     {
         if(exiting)return;
+        if(codexBusy){form.ShowPopup();return;}
+        codexBusy=true;
+        form.SetCodexBusy(true);
+        SwitchSession cockpit=null;
+        if(officialLogin){
+            cockpit=SwitchSession.CreateOfficial(deviceLogin,delegate {OpenPersonalCodex(true,deviceLogin);});
+            activeCockpit=cockpit;
+            form.ShowSwitchCockpit(cockpit);
+            cockpit.StartStep("detect","定位本机配置目录与 Microsoft Store 安装路径…");
+        }
+        var cancellation=officialLogin?BeginCodexCancellation():CancellationToken.None;
+        bool quitRequested=false;
         try {
+            if(officialLogin) {
+                form.SetCodexStatus("正在检查本机 Codex，准备打开官方模式…");
+                string nativeHome=CodexConnection.Home();
+                if(cockpit!=null)cockpit.UpdateActiveDetail("detect","正在扫描本机已安装的 Codex 桌面应用…");
+                string foundExe=CodexConnection.FindExecutable();
+                string officialApp=FindRunningCodexDesktop()??(foundExe==null?null:CodexDesktop.AdjacentDesktop(foundExe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
+                cancellation.ThrowIfCancellationRequested();
+                if(exiting)return;
+                if(officialApp==null)throw new CodexSetupException("请先从 Microsoft Store 安装 Codex 桌面应用。");
+                if(cockpit!=null){
+                    cockpit.CompleteStep("detect","已找到 Codex 桌面应用");
+                    cockpit.StartStep("quit","检查是否有运行中的旧 Codex 窗口…");
+                }
+                var official=CodexDesktop.ProfileDesktopLaunch(officialApp,nativeHome);
+                await CodexDesktop.PrepareHistorySwitch(officialApp,nativeHome,text=>{
+                    if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
+                    form.SetCodexStatus(text);
+                    if(cockpit!=null)cockpit.UpdateActiveDetail("quit",text);
+                },cancellation);
+                if(exiting)return;
+                if(cockpit!=null){
+                    cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
+                    cockpit.StartStep("switch","正在备份当前聊天记录并写入官方配置…");
+                }
+                form.SetCodexStatus("正在备份并切换本机聊天…");
+                await Task.Run(()=>CodexHistorySwitch.SwitchProfileCancelable(nativeHome,false,true,CodexDefaultProfile.Official,cancellation,BeginCodexCommit));
+                if(exiting)return;
+                if(cockpit!=null)cockpit.CompleteStep("switch","官方配置与聊天快照已就绪");
+                if(deviceLogin) {
+                    if(cockpit!=null)cockpit.StartStep("device","正在启动设备码登录终端，请按提示完成授权…");
+                    var login=CodexDesktop.OfficialDeviceLogin(officialApp,official);
+                    form.SetCodexStatus("请在 Codex 终端中完成设备码登录…");
+                    using(var process=System.Diagnostics.Process.Start(login)) {
+                        codexCommitting=false;
+                        form.SetCodexCancelable(true);
+                        if(cockpit!=null)cockpit.SetCancelable(true,false);
+                        int code;
+                        using(cancellation.Register(()=>{
+                            try {if(!process.HasExited)process.Kill();}
+                            catch(System.ComponentModel.Win32Exception) { }
+                            catch(InvalidOperationException) { }
+                        })) {
+                            code=await Task.Run(()=>{process.WaitForExit();return process.ExitCode;});
+                        }
+                        if(exiting)return;
+                        if(cancellation.IsCancellationRequested){
+                            const string cancelDev="已切换到官方配置，设备码登录已取消。";
+                            form.SetCodexStatus(cancelDev);
+                            if(cockpit!=null)cockpit.CompleteCancelled(cancelDev);
+                            return;
+                        }
+                        if(code!=0)
+                            throw new CodexSetupException("设备码登录未完成（退出码 "+code+"）。请确认 ChatGPT 已启用设备码登录。");
+                        if(cockpit!=null)cockpit.CompleteStep("device","设备码授权已完成");
+                    }
+                }
+                if(cockpit!=null)cockpit.StartStep("launch","正在拉起官方 Codex 桌面窗口…");
+                CodexDesktop.StartHistoryDesktop(official,nativeHome,officialApp);
+                form.SetCodexStatus("已打开官方 Codex。");
+                if(cockpit!=null)cockpit.CompleteSuccess("已切换到官方 Codex，窗口正在启动。");
+                return;
+            }
             string exe=CodexConnection.FindExecutable();
             string app=(exe==null?null:CodexDesktop.AdjacentDesktop(exe)) ??
                 FindRunningCodexDesktop() ?? await Task.Run(()=>CodexDesktop.InstalledDesktop());
             if(exiting)return;
             if(app==null)throw new InvalidOperationException("Codex Desktop is not installed.");
-            System.Diagnostics.Process.Start(CodexDesktop.PersonalLaunch(app,CodexConnection.Home())).Dispose();
-        } catch(SystemException) {
-            form.SetStatus("无法打开个人 Codex。请确认官方桌面应用已安装。",true);
-            form.ShowPopup();
-        }
+            string home=CodexConnection.Home();
+            var start=CodexDesktop.PersonalLaunch(app,home);
+            CodexDesktop.StartDesktopProcess(start,app).Dispose();
+        } catch(OperationCanceledException) {
+            if(!exiting){
+                string msg=CancelledSwitchMessage(quitRequested);
+                form.SetCodexStatus(msg);
+                if(cockpit!=null)cockpit.CompleteCancelled(msg);
+            }
+        } catch(CodexSetupException error) {
+            if(!exiting) {
+                form.SetCodexStatus(error.Message,true);
+                if(cockpit!=null)cockpit.CompleteFailed(error,error.Message);
+                else form.ShowPopup();
+            }
+        } catch(System.ComponentModel.Win32Exception error) {
+            if(!exiting) {
+                string msg="Windows 无法启动官方 Codex（系统错误 "+error.NativeErrorCode+"）。";
+                form.SetCodexStatus(msg,true);
+                if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+                else form.ShowPopup();
+            }
+        } catch(SystemException error) {
+            const string msg="无法打开个人 Codex。请确认官方桌面应用已安装。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+            else form.ShowPopup();
+        } finally {activeCockpit=null;EndCodexOperation();}
+    }
+
+    private static string CancelledSwitchMessage(bool quitRequested)
+    {
+        return quitRequested?"已停止切换。此前发出的退出请求仍可能关闭 Codex。":"已取消切换。";
     }
 
     private static string FindRunningCodexDesktop()
     {
-        foreach(var process in System.Diagnostics.Process.GetProcessesByName("ChatGPT")) {
-            using(process) {
-                try {
-                    if(DesktopFacts.CodexProcess((uint)process.Id))return process.MainModule.FileName;
-                } catch(System.ComponentModel.Win32Exception) { }
-                catch(InvalidOperationException) { }
+        foreach(string name in new[]{"ChatGPT","Codex"}) {
+            foreach(var process in System.Diagnostics.Process.GetProcessesByName(name)) {
+                using(process) {
+                    try {
+                        if(DesktopFacts.CodexProcess((uint)process.Id))return process.MainModule.FileName;
+                    } catch(System.ComponentModel.Win32Exception) { }
+                    catch(InvalidOperationException) { }
+                }
             }
         }
         return null;
     }
 
-    private void RemoveCodex()
+    private async Task RecoverLocalHistory()
     {
-        if(sub2==null)return;
-        string origin=sub2.Origin;
-        if(codexBusy||MessageBox.Show("移除助手创建的 sub2-team 配置和本机保存的 Switchbox 密钥？",
-            "Switchbox Codex",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        if(exiting||codexBusy)return;
+        codexBusy=true;
+        form.SetCodexBusy(true);
+        form.SetCodexStatus("正在恢复未完成的聊天记录切换…");
+        var currentCockpit=activeCockpit;
+        if(currentCockpit!=null)currentCockpit.AppendStatus("恢复","开始恢复未完成的聊天记录切换…");
         try {
-            new CodexConnection(CodexConnection.Home(),origin).Remove();
-            CredentialStore.Remove(CodexConnection.Credential(origin));
-            MessageBox.Show("已移除 Switchbox Codex 配置。","Switchbox Codex");
-        } catch(SystemException) { MessageBox.Show("无法移除。请确认文件属于 Switchbox 助手并可写。","Switchbox Codex"); }
+            string home=CodexConnection.Home();
+            if(FindRunningCodexDesktop()!=null)
+                throw new CodexSetupException("请先关闭 Codex 桌面窗口，再恢复聊天记录。");
+            await Task.Run(()=>CodexHistorySwitch.RecoverPending(home));
+            const string ok="待恢复的切换记录已处理。可以重新打开 Codex。";
+            form.SetCodexStatus(ok);
+            if(currentCockpit!=null){currentCockpit.OfferRecoverHistory=false;currentCockpit.AppendStatus("恢复",ok);}
+        } catch(CodexSetupException error) {
+            form.SetCodexStatus(error.Message,true);
+            if(currentCockpit!=null)currentCockpit.AppendStatus("恢复失败",error.Message);
+        }
+        catch(SystemException) {
+            const string fail="暂时无法恢复聊天记录。请确认 Codex 已关闭、历史目录可写后重试。";
+            form.SetCodexStatus(fail,true);
+            if(currentCockpit!=null)currentCockpit.AppendStatus("恢复失败",fail);
+        }
+        finally {codexBusy=false;if(!exiting&&!form.IsDisposed){form.SetCodexBusy(false);form.RefreshVisibleHistory();}}
     }
 
     private async Task SelectPreference(string alias)
@@ -622,7 +958,7 @@ internal sealed class TrayContext : ApplicationContext
             if(data.selection!=null&&data.selection.mode=="manual")strip.SelectAccount(data.selection.alias);
             else if(data.selection!=null)strip.SelectDefaultAccount();
             form.ShowAccounts(data,strip.SelectedAlias);
-            if(manual&&!useSub2)form.SetReadFeedback(AccountPresentation.RefreshFeedback(data));
+            if(manual)form.SetReadFeedback(useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data));
             tray.Text = useSub2 ? "Switchbox 额度 · 个人预算" : "Switchbox 额度 · " + data.accounts.Count + " 个绑定账号";
         }
         catch (QuotaAuthException error)
@@ -672,6 +1008,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         exiting = true;
         timer.Stop(); timer.Dispose();
+        if (codexCancellation != null) { try { codexCancellation.Cancel(); } catch (ObjectDisposedException) { } }
         desktop.Dispose(); strip.Close();strip.Dispose();
         if (request != null) request.Cancel();
         tray.Visible = false; tray.Dispose();menu.Dispose();

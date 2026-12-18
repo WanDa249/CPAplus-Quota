@@ -69,6 +69,16 @@ internal static class CredentialStore
         finally { CredFree(pointer); }
     }
 
+    internal static bool RemoveCodexBindings(string origin, Action<string> remove)
+    {
+        bool cleared = true;
+        foreach (var target in new[] { CodexConnection.Credential(origin), CodexDefaultProfile.CredentialTarget(origin) }) {
+            try { remove(target); }
+            catch (Win32Exception) { cleared = false; }
+        }
+        return cleared;
+    }
+
     internal static void Remove(string target)
     {
         if (!Delete(target, Generic, 0) && Marshal.GetLastWin32Error() != 1168)
