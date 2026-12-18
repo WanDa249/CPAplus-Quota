@@ -23,7 +23,15 @@ enum Brand {
     static let title = name + " 额度助手"
     static let isFixture = CommandLine.arguments.contains("--smoke-test") ||
         CommandLine.arguments.contains("--render-previews")
-    static let defaults = UserDefaults(suiteName: isFixture ? defaultsDomain + ".test." + UUID().uuidString : defaultsDomain)!
+    static let defaults: UserDefaults = {
+        if isFixture {
+            return UserDefaults(suiteName: defaultsDomain + ".test." + UUID().uuidString)!
+        }
+        if Bundle.main.bundleIdentifier == defaultsDomain {
+            return .standard
+        }
+        return UserDefaults(suiteName: defaultsDomain)!
+    }()
     // The legacy services already separate API keys from member refresh tokens.
     static let cpaKeychain = legacyDomain
     static let memberKeychain = legacyDomain + ".Sub2"
