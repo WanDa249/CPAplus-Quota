@@ -44,7 +44,7 @@ internal static class RoutingProbe
         try {
             hive=Registry.CurrentUser.CreateSubKey(isolated);
             if(RegOverridePredefKey(new IntPtr(unchecked((int)0x80000001)),hive.Handle.DangerousGetHandle())!=0)throw new Exception("Registry isolation failed");
-            using(var settings=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))settings.SetValue("ServerUrl","https://quota.example.invalid");
+            using(var settings=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota.Settings"))settings.SetValue("ServerUrl","https://quota.example.invalid");
             var handler=new LocalRoutingHandler(args[0]);
             using(var api=new QuotaApi(handler,"https://quota.example.invalid")) {
                 var data=Wait(()=>api.SelectAccountAsync("fake-bound",null,CancellationToken.None));
@@ -76,7 +76,7 @@ internal static class RoutingProbe
                 strip.UpdateData(data,null);strip.SelectDefaultAccount();
                 Check(data.selection.mode=="auto"&&strip.SelectedAlias==data.accounts[0].alias,"reset restores automatic order and taskbar primary");
                 data.selection=null;popup.SetData(data);popup.SetPrimary(data.accounts[0].alias);
-                Check(((WrapPanel)root.FindName("RoutingActions")).Visibility==Visibility.Collapsed&&(string)Choice(root).Content=="设为主显示","old-server compatibility retains display-only operation");
+                Check(((Panel)root.FindName("RoutingActions")).Visibility==Visibility.Collapsed&&(string)Choice(root).Content=="设为主显示","old-server compatibility retains display-only operation");
                 Click(Choice(root));Check(display==1&&events==2,"old-server display action never changes routing");
                 data.selection=new AccountSelection{mode="auto"};data.accounts[1].frozen=true;popup.SetData(data);
                 Click(Choice(root));Check(display==2&&events==2,"frozen account remains inspectable but not selected for calls");

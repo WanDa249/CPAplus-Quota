@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -19,7 +20,7 @@ internal static class Program
     [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr wParam,IntPtr lParam,uint flags,uint timeout,out UIntPtr result);
     private static bool TellInstance(uint message,IntPtr value,long member=0)
     {
-        IntPtr window=DesktopFacts.FindWindow(null,"CPAplusQuota.UIHost.20261019");
+        IntPtr window=DesktopFacts.FindWindow(null,Brand.WindowTitle);
         if(window==IntPtr.Zero)return false;
         if(message==CodexSetupMessage||message==StartTeamSetupMessage) {
             uint pid;
@@ -33,7 +34,7 @@ internal static class Program
 
     private static bool OlderAssistantRunning()
     {
-        IntPtr window=DesktopFacts.FindWindow(null,"CPAplusQuota.UIHost.20261019");
+        IntPtr window=DesktopFacts.FindWindow(null,Brand.WindowTitle);
         if(window==IntPtr.Zero)return false;
         uint pid;
         DesktopFacts.GetWindowThreadProcessId(window,out pid);
@@ -47,18 +48,18 @@ internal static class Program
         catch(InvalidOperationException) {return false;}
         catch(ArgumentException) {return false;}
     }
-    internal static readonly uint ShowMessage = RegisterWindowMessage("CPAplusQuota.UI.Show");
-    internal static readonly uint ExitMessage = RegisterWindowMessage("CPAplusQuota.UI.Exit");
-    internal static readonly uint CodexSetupMessage = RegisterWindowMessage("CPAplusQuota.UI.Sub2CodexSetup.Bound");
-    internal static readonly uint ConfigureCodexAddressMessage = RegisterWindowMessage("CPAplusQuota.UI.ConfigureCodexAddress");
-    internal static readonly uint OpenDefaultCodexMessage = RegisterWindowMessage("CPAplusQuota.UI.OpenDefaultCodex");
-    internal static readonly uint ModeMessage = RegisterWindowMessage("CPAplusQuota.UI.Mode");
-    internal static readonly uint StartTeamSetupMessage = RegisterWindowMessage("CPAplusQuota.UI.StartTeamSetup");
+    internal static readonly uint ShowMessage = RegisterWindowMessage(Brand.Message("Show"));
+    internal static readonly uint ExitMessage = RegisterWindowMessage(Brand.Message("Exit"));
+    internal static readonly uint CodexSetupMessage = RegisterWindowMessage(Brand.Message("Sub2CodexSetup.Bound"));
+    internal static readonly uint ConfigureCodexAddressMessage = RegisterWindowMessage(Brand.Message("ConfigureCodexAddress"));
+    internal static readonly uint OpenDefaultCodexMessage = RegisterWindowMessage(Brand.Message("OpenDefaultCodex"));
+    internal static readonly uint ModeMessage = RegisterWindowMessage(Brand.Message("Mode"));
+    internal static readonly uint StartTeamSetupMessage = RegisterWindowMessage(Brand.Message("StartTeamSetup"));
 
     [STAThread]
     private static void Main(string[] args)
     {
-        if(args.Length==2&&args[0]=="--codex-provider-credential") {
+        if(!Brand.CpaOnly&&args.Length==2&&args[0]=="--codex-provider-credential") {
             try {
                 string value=CredentialStore.Load(CodexDefaultProfile.CredentialTarget(args[1]));
                 if(String.IsNullOrWhiteSpace(value)) {Environment.ExitCode=1;return;}
@@ -70,12 +71,14 @@ internal static class Program
         }
         int wrappedExit;
         if(CodexDesktop.TryRunDesktopCli(args,out wrappedExit)) { Environment.ExitCode=wrappedExit; return; }
-        SetCurrentProcessExplicitAppUserModelID("CPAplus.Quota.UI.20261019");
+        SetCurrentProcessExplicitAppUserModelID(Brand.Scope+".UI.20261019");
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         int codexKeyId=0; long member=0;
         bool configureCodexAddress=false;
         if(args.Length>0&&args[0]=="--sub2-codex") {
+            if(Brand.CpaOnly){Environment.ExitCode=2;return;}
+            LegacySettings.Import();
             string configuredOrigin=ServiceEndpoint.Sub2Server;
             configureCodexAddress=args.Length==2 && configuredOrigin==null && CodexConnection.IsBoundLink(args[1]);
             if(!configureCodexAddress && (args.Length!=2 || !CodexConnection.ParseBoundRequest(args[1],configuredOrigin,out codexKeyId,out member))) {
@@ -92,22 +95,23 @@ internal static class Program
         bool openCodex=args.Length==1&&args[0]=="--open-codex";
         bool startTeamSetup=args.Length==0&&ServiceEndpoint.HostedOrigin!=null;
         bool created;
-        using (var singleton = new Mutex(true, "Local\\CPAplusQuota.UI.20261019", out created))
+        using (var singleton = new Mutex(true, Brand.MutexName, out created))
         {
             if (!created) {
                 if(codexKeyId>0) Environment.ExitCode=TellInstance(CodexSetupMessage,new IntPtr(codexKeyId),member)?0:2;
                 else if(configureCodexAddress) Environment.ExitCode=TellInstance(ConfigureCodexAddressMessage,IntPtr.Zero)?0:2;
                 else if(openCodex) Environment.ExitCode=TellInstance(OpenDefaultCodexMessage,IntPtr.Zero)?0:2;
                 else if(!args.Contains("--background")&&OlderAssistantRunning()) {
-                    MessageBox.Show("请先在托盘退出正在运行的旧版额度助手，再运行刚下载的新版本。","Switchbox 额度助手");
+                    MessageBox.Show("请先在托盘退出正在运行的旧版额度助手，再运行刚下载的新版本。",Brand.Title);
                 }
                 else if(startTeamSetup) {
                     if(!TellInstance(StartTeamSetupMessage,IntPtr.Zero))
-                        MessageBox.Show("请先在托盘退出正在运行的额度助手，再运行刚下载的版本。","Switchbox 额度助手");
+                        MessageBox.Show("请先在托盘退出正在运行的额度助手，再运行刚下载的版本。",Brand.Title);
                 }
                 else if(!args.Contains("--background"))TellInstance(ShowMessage,IntPtr.Zero);
                 return;
             }
+            LegacySettings.Import();
             bool showInitial=args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
             // Diagnostic evidence is opt-in in the separate test runner.
             using (var context = new TrayContext(showInitial,codexKeyId,member,openCodex,configureCodexAddress,startTeamSetup)) Application.Run(context);
@@ -140,7 +144,7 @@ internal sealed class TrayContext : ApplicationContext
     private bool sub2Rejected;
     private bool sub2SigningOut;
     private bool HasConnection { get { return useSub2 ? sub2Connected : key != null; } }
-    private string SourceLabel { get { return useSub2 ? "Switchbox 额度" : "Switchbox 额度"; } }
+    private string SourceLabel { get { return Brand.QuotaTitle; } }
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 15000 };
     private TrayMenuItem pinMenu;
     private CancellationTokenSource request;
@@ -194,7 +198,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(TrayMenuItem.Action("查看额度", "\uE9D9", delegate { form.ShowPopup(); }));
         menu.Items.Add(TrayMenuItem.Action("刷新", "\uE72C", async delegate { form.ShowPopup();await Refresh(true); }));
         menu.Items.Add(TrayMenuItem.Action("服务地址…", "\uE774", delegate { Configure(); }));
-        var codexMenu=TrayMenuItem.Submenu("Switchbox Codex", "\uE756");
+        var codexMenu=TrayMenuItem.Submenu(Brand.Name+" Codex", "\uE756");
         codexMenu.Children.Add(TrayMenuItem.Action("Codex 设置…", "\uE713", delegate {form.ShowSettings();}));
         codexMenu.Children.Add(TrayMenuItem.Action("打开默认 Codex", "\uE8A7", delegate {
             bool isTeam=ReadDefaultCodex();
@@ -243,7 +247,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(startupMenu);
         menu.Items.Add(TrayMenuItem.Separator());
         menu.Items.Add(TrayMenuItem.Action("退出", "\uE7E8", delegate { ExitThread(); }, danger:true));
-        tray = new NotifyIcon { Icon = icon, Text = "Switchbox 额度", Visible = true };
+        tray = new NotifyIcon { Icon = icon, Text = Brand.QuotaTitle, Visible = true };
         tray.MouseUp += delegate(object sender, MouseEventArgs e) {
             if (e.Button == MouseButtons.Left) form.TogglePopup();
             else if (e.Button == MouseButtons.Right) menu.ShowAt(System.Windows.Forms.Cursor.Position);
@@ -281,7 +285,7 @@ internal sealed class TrayContext : ApplicationContext
         else if(configureCodexAddress)form.BeginInvoke(new Action(ConfigureCodexAddress));
         else if(openCodex)form.BeginInvoke(new Action(async delegate {await OpenDefaultCodex();}));
         else if(startTeamSetup)form.BeginInvoke(new Action(StartTeamSetup));
-        if (!HasConnection) form.SetStatus(useSub2?"请连接 Switchbox 成员账号。":"请在设置中配置服务地址并连接密钥。", false);
+        if (!HasConnection) form.SetStatus(Brand.MemberOnly||useSub2?"请连接 Switchbox 成员账号。":"请在设置中配置服务地址并连接密钥。", false);
     }
 
     private void UpdateActivity(){SetActive(useSub2||desktop.CodexRunning||desktop.Mode==VisibilityMode.Always);}
@@ -295,8 +299,8 @@ internal sealed class TrayContext : ApplicationContext
         timer.Interval = useSub2 ? 60000 : 15000;
         var previous=request;request=null;if(previous!=null)previous.Cancel();
         form.SetBusy(false);form.ClearAccounts();strip.UpdateData(null,!connected?"请登录":value?"正在查询额度…":"等待 Codex");
-        if(!value){strip.Hide();form.SuspendPopup();tray.Text="Switchbox 额度 · 等待 Codex";}
-        else {form.SetPaused(false);if(connected){timer.Start();var read=Refresh();}else{tray.Text="Switchbox 额度 · 请登录";}}
+        if(!value){strip.Hide();form.SuspendPopup();tray.Text=Brand.QuotaTitle+" · 等待 Codex";}
+        else {form.SetPaused(false);if(connected){timer.Start();var read=Refresh();}else{tray.Text=Brand.QuotaTitle+" · 请登录";}}
         WriteActivityEvidence();
     }
     private void SetStartup(bool enabled)
@@ -329,7 +333,7 @@ internal sealed class TrayContext : ApplicationContext
         form.SetSource(useSub2?sub2.Origin:null,sub2Connected,key);
         tray.Text = SourceLabel;
         UpdateActivity();
-        if (!HasConnection) form.SetStatus(useSub2?"请连接 Switchbox 成员账号。":"请连接 CPA 密钥。", false);
+        if (!HasConnection) form.SetStatus(Brand.MemberOnly||useSub2?"请连接 Switchbox 成员账号。":"请连接 CPA 密钥。", false);
     }
 
     private static bool ReadDefaultCodex()
@@ -386,6 +390,7 @@ internal sealed class TrayContext : ApplicationContext
     private void StartTeamSetup()
     {
         string saved=ServiceEndpoint.Sub2Server;
+        if(Brand.MemberOnly&&saved!=null&&!sub2Connected) {form.ShowKeyEditor(null,teamOrigin:saved);return;}
         if(ServiceEndpoint.HostedOrigin==null||sub2Connected||
            saved!=null&&saved!=ServiceEndpoint.HostedOrigin||!useSub2&&key!=null) {
             form.ShowPopup();
@@ -459,7 +464,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void SaveKey(string next,bool memberLogin)
     {
-        if (exiting || sub2SigningOut) return;
+        if (exiting || sub2SigningOut || (memberLogin ? Brand.CpaOnly : Brand.MemberOnly)) return;
         if (codexBusy) {
             form.SetKeyError("请结束当前 Codex 操作后再切换服务。");
             return;
@@ -586,6 +591,7 @@ internal sealed class TrayContext : ApplicationContext
             form.SetTeamWelcome(false);
             if(!useCockpit)form.ShowPopup();
             string home=CodexConnection.Home();
+            if(Brand.MemberOnly)Directory.CreateDirectory(home);
             var connection=new CodexConnection(home,origin);
             Sub2QuotaApi.CodexOption[] options=null;
             bool historyFirst=action==CodexAction.CopyHistory||
@@ -663,7 +669,7 @@ internal sealed class TrayContext : ApplicationContext
                     cockpit.CompleteCancelled("已转入向导选择团队分组与聊天选项。");
                 string binding=expectedMember>0?"成员 #"+expectedMember+" · 设备密钥 #"+keyId:null;
                 var opened=await form.ShowCodexEditor(null,historyFirst,true,prepare,origin,binding,options,
-                    ()=>CodexDesktop.ScanInstalledChats(home,app),action==CodexAction.ResumeWindow);
+                    ()=>CodexDesktop.ScanInstalledChats(Brand.MemberOnly ? CodexConnection.PersonalHome() : home,app),action==CodexAction.ResumeWindow);
                 form.SetCodexStatus(rebind&&!opened.HasValue?"本机绑定的团队设备已失效，请重新选择。":null,rebind&&!opened.HasValue);
             } else {
                 if(await prepare(options==null?null:options[0])==null){
@@ -694,7 +700,8 @@ internal sealed class TrayContext : ApplicationContext
                 }
                 else if(action==CodexAction.PreviousTeamWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
                 else if(action==CodexAction.NewChat)desktop.Open(isolated:true);
-                else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory);
+                else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory,
+                    scanChats:Brand.MemberOnly ? (Func<List<CodexDesktop.Chat>>)(()=>CodexDesktop.ScanInstalledChats(CodexConnection.PersonalHome(),app)) : null);
             }
             if(action!=CodexAction.ResumeWindow&&desktop!=null)form.SetCodexStatus(null);
             if(desktop!=null && desktop.LastOpenedIsolated.HasValue &&
@@ -749,6 +756,7 @@ internal sealed class TrayContext : ApplicationContext
     private async void OpenPersonalCodex(bool officialLogin=false,bool deviceLogin=false)
     {
         if(exiting)return;
+        if(Brand.CpaOnly){officialLogin=false;deviceLogin=false;}
         if(codexBusy){form.ShowPopup();return;}
         codexBusy=true;
         form.SetCodexBusy(true);
@@ -765,6 +773,7 @@ internal sealed class TrayContext : ApplicationContext
             if(officialLogin) {
                 form.SetCodexStatus("正在检查本机 Codex，准备打开官方模式…");
                 string nativeHome=CodexConnection.Home();
+                if(Brand.MemberOnly)Directory.CreateDirectory(nativeHome);
                 if(cockpit!=null)cockpit.UpdateActiveDetail("detect","正在扫描本机已安装的 Codex 桌面应用…");
                 string foundExe=CodexConnection.FindExecutable();
                 string officialApp=FindRunningCodexDesktop()??(foundExe==null?null:CodexDesktop.AdjacentDesktop(foundExe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
@@ -830,6 +839,7 @@ internal sealed class TrayContext : ApplicationContext
             if(exiting)return;
             if(app==null)throw new InvalidOperationException("Codex Desktop is not installed.");
             string home=CodexConnection.Home();
+            if(Brand.MemberOnly)Directory.CreateDirectory(home);
             var start=CodexDesktop.PersonalLaunch(app,home);
             CodexDesktop.StartDesktopProcess(start,app).Dispose();
         } catch(OperationCanceledException) {
@@ -889,6 +899,7 @@ internal sealed class TrayContext : ApplicationContext
         if(currentCockpit!=null)currentCockpit.AppendStatus("恢复","开始恢复未完成的聊天记录切换…");
         try {
             string home=CodexConnection.Home();
+            if(Brand.MemberOnly)Directory.CreateDirectory(home);
             if(FindRunningCodexDesktop()!=null)
                 throw new CodexSetupException("请先关闭 Codex 桌面窗口，再恢复聊天记录。");
             await Task.Run(()=>CodexHistorySwitch.RecoverPending(home));
@@ -959,7 +970,7 @@ internal sealed class TrayContext : ApplicationContext
             else if(data.selection!=null)strip.SelectDefaultAccount();
             form.ShowAccounts(data,strip.SelectedAlias);
             if(manual)form.SetReadFeedback(useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data));
-            tray.Text = useSub2 ? "Switchbox 额度 · 个人预算" : "Switchbox 额度 · " + data.accounts.Count + " 个绑定账号";
+            tray.Text = useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号";
         }
         catch (QuotaAuthException error)
         {

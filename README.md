@@ -1,5 +1,10 @@
 # CPAplus 额度助手
 
+## 双品牌本地整合
+
+`main` 源码以 Git 历史为准，Windows 以 `7d2bba1` 导入经验证的 0.1.53-beta 源码，macOS 历史以 `a5aba79` 合入。历史 README、发行记录和已发布标签继续作为旧版本说明。整合候选的构建、迁移及发布入口见 [双品牌构建与迁移](DUAL_BRAND_CN.md)。
+
+
 <img src="assets/icon.png" width="72" alt="额度助手图标">
 
 Windows 11 任务栏上的轻量 Codex 额度显示工具。查看独立账号的五小时／周额度、重置时间和最近成功更新时间；支持托盘详情、多个绑定账号、本地备注及 Codex 启停联动。

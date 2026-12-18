@@ -6,10 +6,11 @@ import QuotaCore
 @MainActor
 final class QuotaStore: ObservableObject {
     enum Activity { case reading, refreshing, selecting }
-    static let defaultHostedOrigin = "https://sub2.ecanda.top"
+    static let defaultHostedOrigin = Brand.cpaOnly ? "" : Brand.hostedOrigin
     @Published private(set) var memberMode: Bool = {
-        if UserDefaults.standard.object(forKey: "memberMode") == nil { return true }
-        return UserDefaults.standard.bool(forKey: "memberMode")
+        if Brand.cpaOnly || Brand.memberOnly { return Brand.memberOnly }
+        if Brand.defaults.object(forKey: "memberMode") == nil { return true }
+        return Brand.defaults.bool(forKey: "memberMode")
     }()
     @Published private(set) var memberBalance: MemberBalance?
     @Published private(set) var memberLoaded = false
@@ -21,7 +22,7 @@ final class QuotaStore: ObservableObject {
     private var activeCodexSwitch: UUID?
     private var challengeAPI: MemberAPI?
     private var challenge: String?
-    private let memberKeychain = Keychain(service: "io.github.WanDa249.CPAplusQuota.Sub2")
+    private let memberKeychain = Keychain(service: Brand.memberKeychain)
     private var lastMemberPollAt = Date.distantPast
     private let memberIdlePollInterval: TimeInterval = 90
     @Published var result: QuotaResult?
@@ -30,10 +31,10 @@ final class QuotaStore: ObservableObject {
     @Published var connectionFailed = false
     @Published var codexRunning = false
     @Published var origin: String = {
-        let saved = UserDefaults.standard.string(forKey: "server")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let saved = Brand.defaults.string(forKey: "server")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return saved.isEmpty ? defaultHostedOrigin : saved
     }()
-    @Published var alwaysShow = QuotaStore.initialAlwaysShow(UserDefaults.standard) {
+    @Published var alwaysShow = QuotaStore.initialAlwaysShow(Brand.defaults) {
         didSet { defaults.set(alwaysShow, forKey: "alwaysShow") }
     }
     @Published var selected = ""
@@ -45,8 +46,8 @@ final class QuotaStore: ObservableObject {
     private var operation: Task<Void, Never>?
     private var receivedAt = Date()
     private var serverAt = Date()
-    private let keychain = Keychain()
-    private var defaults = UserDefaults.standard
+    private let keychain = Keychain(service: Brand.cpaKeychain)
+    private var defaults = Brand.defaults
 
     var account: QuotaAccount? { result?.accounts.first { $0.alias == selected } ?? result?.accounts.first }
     var configured: Bool { memberMode ? memberAPI != nil : api != nil && key != nil }
@@ -95,7 +96,7 @@ final class QuotaStore: ObservableObject {
 
     init() {
         loadPreferences()
-        guard !origin.isEmpty else { return }
+        guard !Brand.isFixture, !origin.isEmpty else { return }
         do {
             if memberMode {
                 if try memberKeychain.read(origin: origin) != nil { memberAPI = try MemberAPI(origin: origin) }

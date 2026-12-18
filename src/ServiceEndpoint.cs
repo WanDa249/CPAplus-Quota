@@ -3,18 +3,19 @@ using Microsoft.Win32;
 
 internal static class ServiceEndpoint
 {
-    private const string SettingsPath=@"Software\CPAplusQuota";
+    private static string SettingsPath { get { return Brand.SettingsPath; } }
 #if SWITCHBOX_HOSTED
     internal static readonly string HostedOrigin="https://sub2.ecanda.top";
 #else
     internal static readonly string HostedOrigin=null;
 #endif
-    internal static string Current=Load();
+    internal static string Current { get { return Brand.MemberOnly ? null : Load(); } }
     internal static string Sub2Server
     {
         get {
             using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath)) {
-                try {return key==null?null:Normalize(key.GetValue("Sub2ServerUrl") as string);}
+                if(Brand.CpaOnly)return null;
+                try {return key==null?HostedOrigin:Normalize(key.GetValue("Sub2ServerUrl",HostedOrigin) as string);}
                 catch(ArgumentException){return null;}
             }
         }
@@ -28,6 +29,7 @@ internal static class ServiceEndpoint
     internal static bool UseSub2
     {
         get {
+            if(Brand.CpaOnly||Brand.MemberOnly)return Brand.MemberOnly;
             using (var key = Registry.CurrentUser.OpenSubKey(SettingsPath))
                 return key != null && Equals(key.GetValue("QuotaSource"), "Sub2");
         }
@@ -51,6 +53,7 @@ internal static class ServiceEndpoint
     internal static bool DefaultCodexIsTeam
     {
         get {
+            if(Brand.CpaOnly)return false;
             using(var key=Registry.CurrentUser.OpenSubKey(SettingsPath))
                 return key!=null && Equals(key.GetValue("DefaultCodexIsTeam"),1);
         }
@@ -110,6 +113,5 @@ internal static class ServiceEndpoint
     {
         value=Normalize(value);
         using(var key=Registry.CurrentUser.CreateSubKey(SettingsPath))key.SetValue("ServerUrl",value,RegistryValueKind.String);
-        Current=value;
     }
 }

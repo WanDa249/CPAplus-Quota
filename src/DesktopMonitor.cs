@@ -44,13 +44,13 @@ internal sealed class DesktopMonitor : IDisposable
         set {
             if(!Enum.IsDefined(typeof(VisibilityMode),value))throw new ArgumentOutOfRangeException("value");
             if(mode==value)return;
-            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))key.SetValue("DisplayMode",(int)value,RegistryValueKind.DWord);
+            using(var key=Registry.CurrentUser.CreateSubKey(Brand.SettingsPath))key.SetValue("DisplayMode",(int)value,RegistryValueKind.DWord);
             mode=value;
         }
     }
     private static VisibilityMode LoadMode()
     {
-        using(var key=Registry.CurrentUser.OpenSubKey(@"Software\CPAplusQuota")){
+        using(var key=Registry.CurrentUser.OpenSubKey(Brand.SettingsPath)){
             int value;return key!=null&&int.TryParse(Convert.ToString(key.GetValue("DisplayMode")),out value)&&Enum.IsDefined(typeof(VisibilityMode),value)?(VisibilityMode)value:VisibilityMode.CodexRunning;
         }
     }

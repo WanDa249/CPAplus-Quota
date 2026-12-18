@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import Combine
 import QuotaCore
@@ -7,6 +8,19 @@ import QuotaCore
 struct CPAplusQuotaApp {
     @MainActor static func main() {
         let app = NSApplication.shared
+        var instance: Int32?
+        if !Brand.isFixture {
+            do {
+                instance = try Brand.acquireInstance()
+                guard instance != nil else { return }
+            } catch {
+                let alert = NSAlert(error: error)
+                alert.runModal()
+                return
+            }
+        }
+        defer { if let instance { close(instance) } }
+        Brand.migrate()
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
@@ -30,8 +44,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Cache signature checks for the lifetime of a running process, verified off-main-thread.
     private var identities: [pid_t: (Date?, Bool)] = [:]
     private var verifyingPids: Set<pid_t> = []
-    private lazy var menuBarIcon: NSImage = AtelierIcons.menuBarImage()
+    private lazy var menuBarIcon: NSImage = Brand.cpaOnly ? Self.cpaMenuBarIcon() : AtelierIcons.menuBarImage()
     private var lastMenuBarSignature: (Bool, String, String)?
+
+    private static func cpaMenuBarIcon() -> NSImage {
+        let image = NSImage(systemSymbolName: "gauge.with.dots.needle.50percent", accessibilityDescription: Brand.name)
+            ?? NSImage(size: NSSize(width: 16, height: 16))
+        image.isTemplate = true
+        return image
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.applicationIconImage = NSImage(named: "AppIcon") ?? AtelierIcons.appIconImage(size: 256)
@@ -83,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let handoff = urls.lazy.compactMap({ CodexHandoff(url: $0) }).first else { return }
+        guard !Brand.cpaOnly, let handoff = urls.lazy.compactMap({ CodexHandoff(url: $0) }).first else { return }
         guard store.configured, store.memberMode else { showSettings(); return }
         handoffTask?.cancel()
         let session = store.codexSessionID
@@ -188,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 628),
                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "Switchbox 额度助手设置"
+            window.title = Brand.title + "设置"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
@@ -204,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.read(force: true)
     }
     private func confirmLaunch(title: String, detail: String) -> Bool {
-        if UserDefaults.standard.object(forKey: "confirmCodexLaunch") as? Bool == false { return true }
+        if Brand.defaults.object(forKey: "confirmCodexLaunch") as? Bool == false { return true }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
@@ -215,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
         if alert.suppressionButton?.state == .on {
-            UserDefaults.standard.set(false, forKey: "confirmCodexLaunch")
+            Brand.defaults.set(false, forKey: "confirmCodexLaunch")
         }
         return true
     }
@@ -244,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showCodex(preselectedDeviceID: Int? = nil) {
+        guard !Brand.cpaOnly else { return }
         popover.performClose(nil)
         if let codex, codex.isVisible, codexWindowSession == store.codexSessionID,
            preselectedDeviceID == nil || codexWindowDevice == preselectedDeviceID || store.codexSwitchInProgress {

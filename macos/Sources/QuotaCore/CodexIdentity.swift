@@ -74,9 +74,9 @@ public enum CodexIdentity {
     }
 
     @MainActor
-    public static func requestGracefulQuitOfRunningCodex(timeoutSeconds: Double = 6.0, confirm: () -> Bool) async throws {
+    public static func requestGracefulQuitOfRunningCodex(timeoutSeconds: Double = 6.0, ownsWindow: (NSRunningApplication) -> Bool = { _ in true }, confirm: () -> Bool) async throws {
         let running = NSWorkspace.shared.runningApplications.filter {
-            $0.bundleIdentifier == bundleID && !$0.isTerminated
+            $0.bundleIdentifier == bundleID && !$0.isTerminated && ownsWindow($0)
         }
         guard !running.isEmpty else { return }
         var targets: [NSRunningApplication] = []

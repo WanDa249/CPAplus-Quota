@@ -1,26 +1,21 @@
-name: macOS Native Beta
+name: Quota assistants
 on:
   push:
-    branches: [macos/native-beta]
-    paths: ['macos/**', '.github/workflows/macos-beta.yml']
+    branches: [main, macos/native-beta]
   pull_request:
-    paths: ['macos/**', '.github/workflows/macos-beta.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: macos-beta-${{ github.ref }}
+  group: quota-build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build-test:
+  macos:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            expected: arm64
-          - runner: macos-15-intel
-            expected: x86_64
+        brand: [cpa, switchbox]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     defaults:
@@ -38,7 +33,13 @@ jobs:
             swift --version
             git rev-parse HEAD
           } | tee macos/evidence/environment.txt
-          test "$(uname -m)" = '${{ matrix.expected }}'
+          case '${{ matrix.runner }}' in
+            macos-15) test "$(uname -m)" = arm64 ;;
+            macos-15-intel) test "$(uname -m)" = x86_64 ;;
+          esac
+          if [[ '${{ matrix.brand }}' = cpa ]]; then name=CPAplusQuota; else name=SwitchboxQuota; fi
+          echo "QUOTA_BUNDLE=$name" >> "$GITHUB_ENV"
+          echo "QUOTA_DIST=macos/dist/${{ matrix.brand }}" >> "$GITHUB_ENV"
       - name: Install pinned Codex CLI for local history tests
         run: |
           case "$(uname -m)" in
@@ -56,10 +57,10 @@ jobs:
       - name: Unit, real Keychain and loopback HTTPS tests
         run: bash macos/scripts/test.sh 2>&1 | tee macos/evidence/tests.log
       - name: Build Universal unsigned Beta
-        run: bash macos/scripts/build.sh 2>&1 | tee macos/evidence/build.log
+        run: bash macos/scripts/build.sh ${{ matrix.brand }} 2>&1 | tee macos/evidence/build.log
       - name: Native app launch smoke test
         run: |
-          macos/dist/CPAplusQuota.app/Contents/MacOS/CPAplusQuota --smoke-test > macos/evidence/launch.log 2>&1 &
+          "$QUOTA_DIST/$QUOTA_BUNDLE.app/Contents/MacOS/$QUOTA_BUNDLE" --smoke-test > macos/evidence/launch.log 2>&1 &
           app_pid=$!
           sleep 2
           kill -0 "$app_pid"
@@ -68,30 +69,61 @@ jobs:
       - name: Render Light and Dark Atelier Spruce UI previews
         run: |
           mkdir -p macos/evidence/previews
-          macos/dist/CPAplusQuota.app/Contents/MacOS/CPAplusQuota --render-previews macos/evidence/previews
+          "$QUOTA_DIST/$QUOTA_BUNDLE.app/Contents/MacOS/$QUOTA_BUNDLE" --render-previews macos/evidence/previews
           ls -la macos/evidence/previews
       - name: Record artifact metadata
         run: |
-          cp macos/README.md macos/dist/INSTALL-AND-FEEDBACK.md
-          cp macos/evidence/environment.txt macos/dist/BUILD-ENVIRONMENT.txt
+          cp macos/README.md ${{ env.QUOTA_DIST }}/INSTALL-AND-FEEDBACK.md
+          cp macos/evidence/environment.txt ${{ env.QUOTA_DIST }}/BUILD-ENVIRONMENT.txt
           echo '### Unsigned macOS Beta (ad-hoc signature only)' >> "$GITHUB_STEP_SUMMARY"
           echo 'Universal arm64 + x86_64. macOS 13+. No Developer ID or notarization. Physical Mac acceptance pending.' >> "$GITHUB_STEP_SUMMARY"
-          cat macos/dist/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+          cat ${{ env.QUOTA_DIST }}/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Beta
         uses: actions/upload-artifact@v4
         with:
-          name: CPAplusQuota-macOS-UNSIGNED-universal-built-on-${{ matrix.expected }}
+          name: ${{ matrix.brand }}-macOS-UNSIGNED-universal-${{ matrix.runner }}
           path: |
-            macos/dist/*.zip
-            macos/dist/SHA256SUMS.txt
-            macos/dist/INSTALL-AND-FEEDBACK.md
-            macos/dist/BUILD-ENVIRONMENT.txt
+            ${{ env.QUOTA_DIST }}/*.zip
+            ${{ env.QUOTA_DIST }}/build-manifest.json
+            ${{ env.QUOTA_DIST }}/SHA256SUMS.txt
+            ${{ env.QUOTA_DIST }}/INSTALL-AND-FEEDBACK.md
+            ${{ env.QUOTA_DIST }}/BUILD-ENVIRONMENT.txt
           retention-days: 30
           if-no-files-found: error
       - name: Upload evidence even on failure
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macOS-evidence-${{ matrix.expected }}
+          name: macOS-evidence-${{ matrix.brand }}-${{ matrix.runner }}
           path: macos/evidence/
           retention-days: 30
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - brand: cpa
+            name: CPAplusQuota
+          - brand: switchbox
+            name: SwitchboxQuota
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows executable
+        shell: powershell
+        run: |
+          ./build.ps1 -Brand ${{ matrix.brand }} -Hosted:('${{ matrix.brand }}' -eq 'switchbox')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-windows-x64
+          path: bin/${{ matrix.name }}.exe*
+          if-no-files-found: error
+  windows-regression:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Offline native regression
+        shell: powershell
+        run: |
+          ./tests/windows/verify-win53.ps1
+          ./tests/windows/verify-brands.ps1

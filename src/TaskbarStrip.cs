@@ -72,7 +72,7 @@ internal sealed class TaskbarStrip : Form
     {
         cachedLightTheme=ReadSystemLightTheme();
         Microsoft.Win32.SystemEvents.UserPreferenceChanged+=OnThemeChanged;
-        Text="Switchbox 任务栏额度";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
+        Text=Brand.Name+" 任务栏额度";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
         AutoScaleMode=AutoScaleMode.None;
         MouseUp+=delegate(object sender,MouseEventArgs e){
             if(e.Button==MouseButtons.Left&&DetailsRequested!=null)DetailsRequested(this,EventArgs.Empty);

@@ -4,7 +4,7 @@ using Microsoft.Win32;
 internal static class StartupRegistration
 {
     internal const string RunPath=@"Software\Microsoft\Windows\CurrentVersion\Run";
-    internal const string ValueName="CPAplusQuotaAssistant";
+    internal static readonly string ValueName=Brand.Scope+"Assistant";
     internal static string Command {get{return "\""+System.Windows.Forms.Application.ExecutablePath+"\" --background";}}
     internal static bool Enabled
     {

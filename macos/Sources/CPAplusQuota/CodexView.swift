@@ -827,9 +827,15 @@ struct CodexView: View {
 
             currentStepId = "quit"
             updateStep("quit", state: .active, detail: "请求运行中的旧 Codex 正常退出")
-            try await CodexIdentity.requestGracefulQuitOfRunningCodex {
+            let processKey = "teamProcess:" + home.path
+            let recorded = Brand.defaults.dictionary(forKey: processKey)
+            try await CodexIdentity.requestGracefulQuitOfRunningCodex(ownsWindow: { running in
+                guard Brand.memberOnly else { return true }
+                return (recorded?["pid"] as? Int) == Int(running.processIdentifier) &&
+                    (recorded?["started"] as? Date) == running.launchDate && running.launchDate != nil
+            }) {
                 guard confirmQuit() else { return false }
-                canReopenOfficial = true
+                canReopenOfficial = !Brand.memberOnly
                 return true
             }
             try checkSession()
@@ -913,6 +919,10 @@ struct CodexView: View {
             try checkSession()
             guard !existingPIDs.contains(started.processIdentifier) else { throw CodexIdentity.QuitFailure.refused }
             guard !started.isTerminated else { throw CodexHistory.Failure.launch }
+            if Brand.memberOnly, let startedAt = started.launchDate {
+                Brand.defaults.set(["pid": Int(started.processIdentifier), "started": startedAt],
+                                   forKey: "teamProcess:" + home.path)
+            }
         } catch {
             if !existingPIDs.contains(started.processIdentifier) { _ = started.terminate() }
             throw error

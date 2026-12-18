@@ -82,7 +82,7 @@ internal static class CodexDefaultProfile
 
     internal static string CredentialHelperPath()
     {
-        string directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CPAplusQuota","Codex");
+        string directory=Path.Combine(Brand.LocalData,"Codex");
         return Path.Combine(directory,"SwitchboxCredential-"+typeof(Program).Assembly.GetName().Version+".exe");
     }
     internal static string InstallCredentialHelper()

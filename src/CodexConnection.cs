@@ -66,6 +66,10 @@ internal sealed class CodexConnection
 
     internal static void Register(string exe)
     {
+        if (Brand.CpaOnly) return;
+#if QUOTA_FIXTURE
+        return;
+#else
         using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Classes\sub2-codex")) {
             string launch="\"" + exe + "\" --sub2-codex \"%1\"";
             using (var command = registry.CreateSubKey(@"shell\open\command"))
@@ -78,12 +82,18 @@ internal sealed class CodexConnection
             }
         }
         SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero); // SHCNE_ASSOCCHANGED
+#endif
     }
 
     [System.Runtime.InteropServices.DllImport("shell32.dll")]
     private static extern void SHChangeNotify(uint eventId,uint flags,IntPtr item1,IntPtr item2);
 
     internal static string Home()
+    {
+        return Brand.MemberOnly ? Path.Combine(Brand.LocalData, "Codex", "home") : PersonalHome();
+    }
+
+    internal static string PersonalHome()
     {
         string custom = Environment.GetEnvironmentVariable("CODEX_HOME");
         if (!String.IsNullOrEmpty(custom)) {

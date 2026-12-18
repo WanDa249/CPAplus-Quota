@@ -16,7 +16,8 @@ struct QuotaDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 8) {
-                SwitchboxBrandMark(size: 22)
+                if Brand.cpaOnly { Image(systemName: "gauge.with.dots.needle.50percent") }
+                else { SwitchboxBrandMark(size: 22) }
                 VStack(alignment: .leading, spacing: 0.5) {
                     Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度")
                         .font(.system(size: 13, weight: .semibold))
@@ -478,7 +479,7 @@ struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let closeSettings: () -> Void
     var openQuota: () -> Void = {}
-    @AppStorage("confirmCodexLaunch") private var confirmCodexLaunch = true
+    @AppStorage("confirmCodexLaunch", store: Brand.defaults) private var confirmCodexLaunch = true
     @State private var server = ""
     @State private var key = ""
     @State private var member = true
@@ -513,10 +514,11 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                SwitchboxBrandMark(size: 36)
+                if Brand.cpaOnly { Image(systemName: "gauge.with.dots.needle.50percent").font(.title) }
+                else { SwitchboxBrandMark(size: 36) }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text("Switchbox 额度助手")
+                        Text(Brand.title)
                             .font(.title3.weight(.semibold))
                         Text("v\(appVersionNumber) Beta")
                             .font(.caption2.weight(.medium))
@@ -540,7 +542,7 @@ struct SettingsView: View {
 
             Form {
                 Section("账号与连接") {
-                    HStack(spacing: 10) {
+                    if !Brand.cpaOnly && !Brand.memberOnly { HStack(spacing: 10) {
                         MacSettingsIconBadge(systemName: "person.2.fill", color: AtelierTheme.accentControl)
                         Text("服务类型")
                         Spacer()
@@ -552,11 +554,11 @@ struct SettingsView: View {
                         .labelsHidden()
                         .frame(width: 224)
                         .disabled(store.memberSigningIn || verification)
-                    }
-                    if member {
+                    } }
+                    if Brand.memberOnly || (!Brand.cpaOnly && member) {
                         memberSettings
                     } else {
-                        TextField("服务地址", text: $server, prompt: Text(verbatim: "https://sub2.ecanda.top"))
+                        TextField("服务地址", text: $server, prompt: Text(verbatim: "https://quota.example.invalid"))
                             .textFieldStyle(.roundedBorder)
                         SecureField("CPA API Key", text: $key, prompt: Text("输入 CPA API Key"))
                             .textFieldStyle(.roundedBorder)

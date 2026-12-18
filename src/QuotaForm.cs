@@ -41,7 +41,7 @@ internal sealed class QuotaForm : Form
     internal event Action ProxySettingChanged;
     internal QuotaForm()
     {
-        Text="CPAplusQuota.UIHost.20261019";ShowInTaskbar=false;
+        Text=Brand.WindowTitle;ShowInTaskbar=false;
     }
     private void EnsurePopup()
     {

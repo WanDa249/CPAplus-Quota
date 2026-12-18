@@ -42,7 +42,7 @@ internal static class DockProbe
         try {
             hive=Registry.CurrentUser.CreateSubKey(registry);
             Check(RegOverridePredefKey(new IntPtr(unchecked((int)0x80000001)),hive.Handle.DangerousGetHandle())==0,"registry and preferences isolated");
-            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))key.SetValue("ServerUrl","https://quota.example.invalid");
+            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota.Settings"))key.SetValue("ServerUrl","https://quota.example.invalid");
             var monitor=new Rectangle(0,0,1920,1080);var panel=new Rectangle(3,200,368,440);
             Check(PopupEdgeDock.ChooseSide(panel,monitor,monitor,new[]{monitor},16)==-1,"left exterior edge arms docking");
             Check(PopupEdgeDock.ChooseSide(new Rectangle(1548,200,368,440),monitor,monitor,new[]{monitor},16)==1,"right exterior edge arms docking");
@@ -161,7 +161,7 @@ internal static class DockProbe
             Check(!Draggable(popup,System.Windows.Media.VisualTreeHelper.GetChild(settings,0)),"button template content is excluded from drag");
             Check(!Draggable(popup,null),"missing input source does not start drag");
             Check(dock.Enabled&&!dock.Docked&&!timer.IsEnabled,"enabling alone leaves popup untouched and idle");
-            Check((int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota","EdgeAutoHide",0)==1,"choice persists in existing user settings");
+            Check((int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota.Settings","EdgeAutoHide",0)==1,"choice persists in existing user settings");
             var next=new QuotaPopup();try {Check(Field<PopupEdgeDock>(next,"edgeDock").Enabled,"next popup restores enabled preference without automatically docking");}finally {next.Shutdown();}
             Drag(popup,true);timer.Stop();
             Check(dock.Docked&&popup.Topmost,"real native drag completion arms docking and keeps expanded panel accessible");
@@ -219,7 +219,7 @@ internal static class DockProbe
             Check(!popup.IsVisible&&tab.IsVisible,"leaving fullscreen restores only handle without taking focus");
             Toggle(root,false);Pump();
             Check(popup.IsVisible&&!tab.IsVisible&&!dock.Docked&&!timer.IsEnabled&&!popup.Topmost,"disabling from stowed state restores panel and original unpinned behavior");
-            Check((int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota","EdgeAutoHide",1)==0,"disabled preference is persisted");
+            Check((int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota.Settings","EdgeAutoHide",1)==0,"disabled preference is persisted");
             Toggle(root,true);Drag(popup,true);timer.Stop();Drag(popup,false);
             Check(!dock.Docked&&!timer.IsEnabled&&popup.IsVisible&&!popup.Topmost,"dragging away cancels docking and timer");
             popup.SetPinned(true);Drag(popup,true);timer.Stop();Drag(popup,false);

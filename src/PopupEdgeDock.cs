@@ -34,7 +34,7 @@ internal sealed class PopupEdgeDock : IDisposable
     internal PopupEdgeDock(Window window,Func<bool> hold,Func<bool> isPinned,Brush color)
     {
         popup=window;holdOpen=hold;pinned=isPinned;accent=color;
-        Enabled=object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\CPAplusQuota","EdgeAutoHide",0),1);
+        Enabled=object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+Brand.SettingsPath,"EdgeAutoHide",0),1);
         timer.Tick+=delegate {if(side==0)return;Advance(System.Windows.Forms.Cursor.Position,clock.ElapsedMilliseconds,DesktopMonitor.Fullscreen(area));};
         popup.IsVisibleChanged+=VisibilityChanged;
         SystemEvents.DisplaySettingsChanged+=DisplayChanged;
@@ -46,7 +46,7 @@ internal sealed class PopupEdgeDock : IDisposable
     }
     internal void SetEnabled(bool value)
     {
-        using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))key.SetValue("EdgeAutoHide",value?1:0,RegistryValueKind.DWord);
+        using(var key=Registry.CurrentUser.CreateSubKey(Brand.SettingsPath))key.SetValue("EdgeAutoHide",value?1:0,RegistryValueKind.DWord);
         Enabled=value;
         if(!value){bool show=stowed;PrepareShow();BeginMove();if(show)ShowWithoutActivation();}
     }

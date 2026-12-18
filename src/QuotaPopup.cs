@@ -77,7 +77,7 @@ internal sealed class QuotaPopup : Window
 
     internal QuotaPopup()
     {
-        Title="Switchbox 额度";Width=345;Height=340;SizeToContent=SizeToContent.Manual;
+        Title=Brand.QuotaTitle;Width=345;Height=340;SizeToContent=SizeToContent.Manual;
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
         WindowStartupLocation=WindowStartupLocation.Manual;Background=Brushes.Transparent;
         FontFamily=UiFonts.Popup;
@@ -91,13 +91,20 @@ internal sealed class QuotaPopup : Window
         B<CheckBox>("ConfirmSwitchSetting").IsChecked=!ServiceEndpoint.SkipCodexSwitchConfirm;
         B<CheckBox>("ConfirmSwitchSetting").Click+=delegate {try{ServiceEndpoint.SkipCodexSwitchConfirm=B<CheckBox>("ConfirmSwitchSetting").IsChecked!=true;}catch(SystemException){}};
         B<CheckBox>("UseSystemProxySetting").IsChecked=ServiceEndpoint.UseSystemProxy;
+        if(Brand.MemberOnly) B<CheckBox>("UseSystemProxySetting").Visibility=Visibility.Collapsed;
+        if(Brand.CpaOnly) {
+            B<ComboBox>("DefaultCodex").Visibility=Visibility.Collapsed;
+            B<Button>("SaveDefaultCodex").Visibility=Visibility.Collapsed;
+            B<Border>("SwitchboxMark").Visibility=Visibility.Collapsed;
+            B<Button>("EnableBrowserConnection").Visibility=Visibility.Collapsed;
+        }
         B<CheckBox>("UseSystemProxySetting").Click+=delegate {
             bool enabled=B<CheckBox>("UseSystemProxySetting").IsChecked==true;
             try{ServiceEndpoint.UseSystemProxy=enabled;}catch(SystemException){}
             if(ProxySettingChanged!=null)ProxySettingChanged(enabled);
             SetSettingsNotice(enabled?"已开启系统网络代理。":"已关闭系统网络代理（直连）。");
         };
-        B<TextBlock>("SettingsVersionText").Text="Switchbox 额度助手 · v"+UiFonts.AppVersion;
+        B<TextBlock>("SettingsVersionText").Text=Brand.Title+" · v"+UiFonts.AppVersion;
         B<TextBlock>("CockpitPathHint").MouseLeftButtonUp+=delegate {OpenCodexHomeFolder();};
         B<ScrollViewer>("PageScroll").ScrollChanged+=delegate(object sender,ScrollChangedEventArgs e){
             if(e.OriginalSource!=sender||e.ExtentHeightChange==0||resizeQueued)return;
@@ -1035,7 +1042,7 @@ internal sealed class QuotaPopup : Window
     internal void SetTaskbarStatus(string value){B<TextBlock>("TaskbarStatus").Text=value??"";}
     internal void SetKeyLabel(string value){B<TextBlock>("KeyLabel").Text=string.IsNullOrEmpty(value)?"尚未配置密钥":"密钥已配置 · ··"+value.Substring(Math.Max(0,value.Length-2));B<TextBlock>("ServerAddress").Text=string.IsNullOrEmpty(QuotaApi.BaseUrl)?"尚未配置":QuotaApi.BaseUrl;}
     private string sub2Server;
-    private bool sub2Mode {get{return sub2Server!=null;}}
+    private bool sub2Mode {get{return Brand.MemberOnly||sub2Server!=null;}}
     internal void SetSource(string origin, bool signedIn, string key)
     {
         sub2Server=origin;
@@ -1120,7 +1127,7 @@ internal sealed class QuotaPopup : Window
         EndCodex(null,false);
         CloseSwitchConfirm();
         ShowPopup();ClearKeyDraft();editingKey=true;connectionSignInNotice=signInNotice;
-        B<TextBox>("ServerInput").Text=teamOrigin??(sub2Mode?sub2Server:signInNotice==null?QuotaApi.BaseUrl:"");
+        B<TextBox>("ServerInput").Text=teamOrigin??(sub2Mode?sub2Server??ServiceEndpoint.Sub2Server:signInNotice==null?QuotaApi.BaseUrl:"");
         B<TextBlock>("TeamSignInHelp").Visibility=teamOrigin==null?Visibility.Collapsed:Visibility.Visible;
         B<StackPanel>("SwitchCockpitPage").Visibility=Visibility.Collapsed;
         B<Border>("CockpitDockedFooter").Visibility=Visibility.Collapsed;
@@ -1186,7 +1193,11 @@ internal sealed class QuotaPopup : Window
             try {origin=ServiceEndpoint.Normalize(ServerDraft);}
             catch(ArgumentException){SetKeyError("请输入完整的 HTTPS 服务地址。");return;}
             B<TextBox>("ServerInput").Text=origin;
-            await DetectConnectionAsync(origin);
+            if(Brand.CpaOnly) {
+                B<TextBlock>("CurrentKeySummary").Text="已在此地址保存过密钥时可留空。";
+                ShowConnectionStep(ConnectionStep.Cpa);
+            } else if(Brand.MemberOnly) ShowConnectionStep(ConnectionStep.Sub2);
+            else await DetectConnectionAsync(origin);
             return;
         }
         if(connectionStep==ConnectionStep.Cpa) {
@@ -1378,7 +1389,7 @@ internal sealed class QuotaPopup : Window
         else RenderLastUpstreamAccount(null);
         bool compact=sub2Mode||personal;
         if(B<StackPanel>("HomePage").Visibility==Visibility.Visible)
-            B<TextBlock>("Heading").Text=compact?"Switchbox 额度":"Codex 额度";
+            B<TextBlock>("Heading").Text=compact?Brand.QuotaTitle:"Codex 额度";
         B<DockPanel>("AccountHeader").Visibility=ledger!=null?Visibility.Collapsed:Visibility.Visible;
         B<Border>("StateBadge").Visibility=personal?Visibility.Collapsed:Visibility.Visible;
         B<Grid>("Metrics").Margin=new Thickness(0,personal?0:metricsGap,0,0);
@@ -1389,7 +1400,7 @@ internal sealed class QuotaPopup : Window
         refresh.ToolTip=compact?"刷新个人额度":"刷新当前主账号额度，查询期间可继续浏览或收起窗口";
         var feedback=B<TextBlock>("FailureText");
         if(feedback.Visibility!=Visibility.Visible)
-            feedback.Visibility=Visibility.Collapsed;
+            feedback.Visibility=sub2Mode?Visibility.Collapsed:Visibility.Hidden;
         B<Border>("MainCard").InvalidateMeasure();
         B<TextBlock>("AccountName").ToolTip=empty?null:AccountNames.Label(a);
         B<TextBlock>("AccountName").Text=empty?(paused?"等待 Codex":sourceConnected?"正在读取额度…":compact?"尚未连接":"还没有账号"):personal?"暂无额度":AccountNames.Label(a);

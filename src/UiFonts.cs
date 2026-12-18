@@ -21,7 +21,7 @@ internal static class UiFonts
     private static string EnsureBundledFonts()
     {
         // WPF loads the bundled OTFs from a private user directory; skip redundant GDI font collections.
-        string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CPAplusQuota","Fonts","source-han-sans-a4f7cf94edfb");
+        string folder=Path.Combine(Brand.LocalData,"Fonts","source-han-sans-a4f7cf94edfb");
         Directory.CreateDirectory(folder);
         foreach(string file in new[]{"SourceHanSansCN-Regular.otf","SourceHanSansCN-Medium.otf","LICENSE.txt","THIRD_PARTY_NOTICES-v0.1.3-beta.txt"}){
             string destination=Path.Combine(folder,file);

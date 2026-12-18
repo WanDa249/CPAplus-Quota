@@ -79,7 +79,7 @@ internal static class VisibilityProbe
             Require(Reason("Always",false)==null&&Reason("Always",false,true,true)==null,"always mode independent of process/minimize status");
             Require(Reason("Hidden",false)=="user-hidden"&&Reason("Hidden",true,false)=="user-hidden","manual hidden overrides Codex presence and foreground");
             Require((int)Call("DesktopMonitor","LoadMode",null)==0,"no saved choice preserves original default");
-            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))key.SetValue("ServerUrl","https://quota.example.invalid");
+            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota.Settings"))key.SetValue("ServerUrl","https://quota.example.invalid");
             var monitor=FormatterServices.GetUninitializedObject(T("DesktopMonitor"));
             var property=T("DesktopMonitor").GetProperty("Mode",Flags);
             property.SetValue(monitor,Mode("CodexNotMinimized"),null);
@@ -88,7 +88,7 @@ internal static class VisibilityProbe
             Require((int)Call("DesktopMonitor","LoadMode",null)==4,"hidden choice persisted for next startup");
             bool rejected=false;try{property.SetValue(monitor,Enum.ToObject(T("VisibilityMode"),99),null);}catch(TargetInvocationException error){rejected=error.InnerException is ArgumentOutOfRangeException;}
             Require(rejected&&(int)Call("DesktopMonitor","LoadMode",null)==4,"invalid mode cannot overwrite saved choice");
-            using(var key=Registry.CurrentUser.OpenSubKey(@"Software\CPAplusQuota"))Require((string)key.GetValue("ServerUrl")=="https://quota.example.invalid","saving display mode preserves server configuration");
+            using(var key=Registry.CurrentUser.OpenSubKey(@"Software\CPAplusQuota.Settings"))Require((string)key.GetValue("ServerUrl")=="https://quota.example.invalid","saving display mode preserves server configuration");
             popup=Activator.CreateInstance(T("QuotaPopup"),true);var root=(FrameworkElement)T("QuotaPopup").GetField("root",Flags).GetValue(popup);
             var combo=(ComboBox)root.FindName("DisplayMode");
             Require(combo.Items.Count==5&&combo.Items[3].ToString()=="Codex 未最小化时显示"&&combo.Items[4].ToString()=="隐藏任务栏额度","actual settings list contains both choices");
@@ -99,9 +99,9 @@ internal static class VisibilityProbe
             Require(!((Window)popup).IsVisible,"test does not show or focus a window");
             var refresh=(Button)root.FindName("RefreshButton");
             Call("QuotaPopup","SetBusy",popup,true);
-            Require((string)refresh.Content=="查询中…"&&!refresh.IsEnabled,"query progress uses concise copy and prevents duplicate clicks");
+            Require(((TextBlock)root.FindName("RefreshLabel")).Text=="查询中…"&&!refresh.IsEnabled,"query progress uses concise copy and prevents duplicate clicks");
             Call("QuotaPopup","SetBusy",popup,false);
-            Require((string)refresh.Content=="刷新"&&refresh.IsEnabled,"query button returns to refresh after completion");
+            Require(((TextBlock)root.FindName("RefreshLabel")).Text=="刷新"&&refresh.IsEnabled,"query button returns to refresh after completion");
             Func<string,string,bool,bool,bool,bool> animate=(before,alias,visible,usable,motion)=>(bool)Call("TaskbarStrip","AnimateChange",null,before,"5h 61% · 周 46%","account-a",alias,visible,usable,motion);
             Require(animate("5h 62% · 周 46%","account-a",true,true,true),"changed quota for same account animates");
             Require(!animate("5h 61% · 周 46%","account-a",true,true,true),"unchanged 15-second reads do not replay animation");
@@ -116,9 +116,9 @@ internal static class VisibilityProbe
             strip=Activator.CreateInstance(T("TaskbarStrip"),true);
             var transition=(System.Windows.Forms.Timer)T("TaskbarStrip").GetField("transition",Flags).GetValue(strip);
             Require(!transition.Enabled&&!((System.Windows.Forms.Form)strip).Visible,"real strip constructs without showing or running animation timer");
-            T("TaskbarStrip").GetField("transitionFrame",Flags).SetValue(strip,new System.Drawing.Bitmap(2,2));transition.Start();
+            T("TaskbarStrip").GetField("transitionPixels",Flags).SetValue(strip,new byte[16]);transition.Start();
             Call("TaskbarStrip","OnVisibleChanged",strip,EventArgs.Empty);
-            Require(!transition.Enabled&&T("TaskbarStrip").GetField("transitionFrame",Flags).GetValue(strip)==null,"hiding stops timer and releases animation bitmap");
+            Require(!transition.Enabled&&T("TaskbarStrip").GetField("transitionPixels",Flags).GetValue(strip)==null,"hiding stops timer and releases animation pixel buffer");
             var result=Activator.CreateInstance(T("QuotaResult"),true);
             T("QuotaResult").GetProperty("refreshStatus").SetValue(result,"cached",null);
             Require((string)Call("AccountPresentation","RefreshFeedback",null,result)=="","reused result has no technical cache banner or false upstream success");
@@ -140,7 +140,7 @@ internal static class VisibilityProbe
             Call("TaskbarStrip","Present",strip,new System.Drawing.Rectangle(-32000,-32000,1000,48),-32000,-31000,96);
             Require(transition.Enabled==SystemParameters.ClientAreaAnimation,"real changed-value render follows system animation preference");
             var elapsed=System.Diagnostics.Stopwatch.StartNew();while(elapsed.ElapsedMilliseconds<300){System.Windows.Forms.Application.DoEvents();System.Threading.Thread.Sleep(10);}
-            Require(!transition.Enabled&&T("TaskbarStrip").GetField("transitionFrame",Flags).GetValue(strip)==null,"real layered-window animation finishes and releases its frame");
+            Require(!transition.Enabled&&T("TaskbarStrip").GetField("transitionPixels",Flags).GetValue(strip)==null,"real layered-window animation finishes and releases its frame");
             Require(GetForegroundWindow()!=((System.Windows.Forms.Form)strip).Handle,"real strip render and animation do not take focus");
             var week=Activator.CreateInstance(T("QuotaWindow"),true);T("QuotaWindow").GetProperty("remainingPercent").SetValue(week,61d,null);
             T("QuotaAccount").GetProperty("weekly").SetValue(account,week,null);T("QuotaAccount").GetProperty("fiveHour").SetValue(account,null,null);
@@ -158,6 +158,7 @@ internal static class VisibilityProbe
             var window=(Window)popup;window.ShowActivated=false;window.Topmost=true;window.Left=-32000;window.Top=-32000;window.Show();Pump(350);
             double restingHeight=window.ActualHeight,buttonWidth=refresh.ActualWidth;
             Call("QuotaPopup","SetBusy",popup,true);Call("QuotaPopup","SetReadFeedback",popup,"正在查询额度…");Pump(250);
+            Console.WriteLine("MEASURE refresh height " + restingHeight + " -> " + window.ActualHeight + ", button width " + buttonWidth + " -> " + refresh.ActualWidth);
             Require(Math.Abs(window.ActualHeight-restingHeight)<0.5&&Math.Abs(refresh.ActualWidth-buttonWidth)<0.5,"real refresh progress preserves popup height and button width");
             Console.WriteLine("MEASURE stable refresh DIP before="+restingHeight+" busy="+window.ActualHeight+" buttonWidth="+buttonWidth);
             Call("QuotaPopup","SetData",popup,result);Call("QuotaPopup","SetReadFeedback",popup,"额度已更新。");Call("QuotaPopup","SetBusy",popup,false);Pump(250);
@@ -252,7 +253,7 @@ internal static class VisibilityProbe
             ((Button)root.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Escape(window);Pump(280);
             Require(window.IsVisible&&((FrameworkElement)root.FindName("HomePage")).Visibility==Visibility.Visible,"back from settings returns to quota instead of dismissing popup");
             Require(Math.Abs(scroll.VerticalOffset-beforeSettingsOffset)<0.5,"settings return preserves account list scroll position");
-            Call("QuotaPopup","ShowKeyEditor",popup,"fake-test-key");((PasswordBox)root.FindName("KeyInput")).Password="fake-unsaved-key";Escape(window);Pump(280);
+            Call("QuotaPopup","ShowKeyEditor",popup,"fake-test-key",null,null);((PasswordBox)root.FindName("KeyInput")).Password="fake-unsaved-key";Escape(window);Pump(280);
             Require(((FrameworkElement)root.FindName("SettingsPage")).Visibility==Visibility.Visible&&((PasswordBox)root.FindName("KeyInput")).Password.Length==0,"back from key editor returns one level and clears sensitive draft");
             ((Button)root.FindName("BackButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump(280);Call("QuotaPopup","TogglePopup",popup);Require(!window.IsVisible,"second click on quota entry dismisses home popup");window.Show();Pump(280);
             Call("QuotaPopup","SetPrimary",popup,"layout-2");others.IsExpanded=false;Pump(350);
@@ -303,7 +304,7 @@ internal static class VisibilityProbe
             Require(visibleBounds.left>=area.Left&&visibleBounds.top>=area.Top&&visibleBounds.right<=area.Right&&visibleBounds.bottom<=area.Bottom,"reopening clamps unavailable screen position into current work area");
             Require(Math.Abs(firstLeft-window.Left)<1&&Math.Abs(firstTop-window.Top)<1,"offscreen recovery finishes before first visible frame");
             window.IsVisibleChanged-=shown;window.Hide();
-            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota"))key.SetValue("DisplayMode",99);
+            using(var key=Registry.CurrentUser.CreateSubKey(@"Software\CPAplusQuota.Settings"))key.SetValue("DisplayMode",99);
             Require((int)Call("DesktopMonitor","LoadMode",null)==0,"unknown saved choice falls back to original default");
             Console.WriteLine("TOTAL "+count+" checks PASS; no credentials read, no HTTP requests");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}

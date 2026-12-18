@@ -38,7 +38,7 @@ internal static class CredentialStore
         {
             Marshal.Copy(bytes, 0, blob, bytes.Length);
             var credential = new Credential {
-                Type = Generic, TargetName = target, UserName = label,
+                Type = Generic, TargetName = Brand.Credential(target), UserName = label,
                 CredentialBlob = blob, CredentialBlobSize = (uint)bytes.Length,
                 Persist = 2, Comment = "CPAplus quota assistant; HTTPS origin scoped credential"
             };
@@ -55,7 +55,7 @@ internal static class CredentialStore
     internal static string Load(string target)
     {
         IntPtr pointer;
-        if (!Read(target, Generic, 0, out pointer))
+        if (!Read(Brand.Credential(target), Generic, 0, out pointer))
         {
             int error = Marshal.GetLastWin32Error();
             if (error == 1168) return null;
@@ -81,7 +81,7 @@ internal static class CredentialStore
 
     internal static void Remove(string target)
     {
-        if (!Delete(target, Generic, 0) && Marshal.GetLastWin32Error() != 1168)
+        if (!Delete(Brand.Credential(target), Generic, 0) && Marshal.GetLastWin32Error() != 1168)
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 }

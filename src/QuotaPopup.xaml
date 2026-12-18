@@ -628,7 +628,10 @@
             <TextBlock x:Name="RefreshIcon" Text="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource TonalInk}" VerticalAlignment="Center" Margin="0,0,5,0" RenderTransformOrigin="0.5,0.5">
               <TextBlock.RenderTransform><RotateTransform x:Name="RefreshRotate" Angle="0"/></TextBlock.RenderTransform>
             </TextBlock>
-            <TextBlock x:Name="RefreshLabel" Text="刷新" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource TonalInk}" VerticalAlignment="Center"/>
+            <Grid>
+              <TextBlock Text="查询中…" Visibility="Hidden" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource TonalInk}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="RefreshLabel" Text="刷新" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource TonalInk}" VerticalAlignment="Center"/>
+            </Grid>
           </StackPanel>
         </Button>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
