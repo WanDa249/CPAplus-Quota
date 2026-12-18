@@ -15,13 +15,14 @@ using Microsoft.Win32;
 internal sealed class PopupEdgeDock : IDisposable
 {
     private readonly Window popup;
-    private readonly Func<bool> holdOpen,pinned;
+    private readonly Func<bool> holdOpen,pinned,animationsEnabled;
     private Brush accent;
     private System.Windows.Controls.Border tabPill;
     private readonly DispatcherTimer timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(150)};
     private readonly Stopwatch clock=Stopwatch.StartNew();
     private Window tab;
     private Rectangle area;
+    private Rectangle tabBounds;
     private string device;
     private int side;
     private int motionVersion;
@@ -31,9 +32,10 @@ internal sealed class PopupEdgeDock : IDisposable
     internal bool Enabled {get;private set;}
     internal bool Docked {get{return side!=0;}}
 
-    internal PopupEdgeDock(Window window,Func<bool> hold,Func<bool> isPinned,Brush color)
+    internal PopupEdgeDock(Window window,Func<bool> hold,Func<bool> isPinned,Brush color,Func<bool> animate=null)
     {
         popup=window;holdOpen=hold;pinned=isPinned;accent=color;
+        animationsEnabled=animate??(()=>SystemParameters.ClientAreaAnimation);
         Enabled=object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+Brand.SettingsPath,"EdgeAutoHide",0),1);
         timer.Tick+=delegate {if(side==0)return;Advance(System.Windows.Forms.Cursor.Position,clock.ElapsedMilliseconds,DesktopMonitor.Fullscreen(area));};
         popup.IsVisibleChanged+=VisibilityChanged;
@@ -54,7 +56,7 @@ internal sealed class PopupEdgeDock : IDisposable
     internal void BeginMove()
     {
         CancelMotion();timer.Stop();if(tab!=null)tab.Hide();
-        side=0;stowed=false;popup.Topmost=pinned();ResetDelay();
+        side=0;stowed=false;tabBounds=Rectangle.Empty;popup.Topmost=pinned();ResetDelay();
     }
     internal static int ChooseSide(Rectangle panel,Rectangle work,Rectangle monitor,Rectangle[] screens,int threshold)
     {
@@ -137,7 +139,7 @@ internal sealed class PopupEdgeDock : IDisposable
     }
     private void Animate(double target,Action completed)
     {
-        if(!SystemParameters.ClientAreaAnimation){popup.Left=target;completed();return;}
+        if(!animationsEnabled()){popup.Left=target;completed();return;}
         moving=true;int version=++motionVersion;
         var animation=new DoubleAnimation(popup.Left,target,TimeSpan.FromMilliseconds(180)) {EasingFunction=new SineEase {EasingMode=EasingMode.EaseInOut}};
         animation.Completed+=delegate {if(disposed||version!=motionVersion)return;popup.Left=target;popup.BeginAnimation(Window.LeftProperty,null);moving=false;completed();};
@@ -149,7 +151,7 @@ internal sealed class PopupEdgeDock : IDisposable
         if(tab==null){
             tabPill=new System.Windows.Controls.Border {Background=accent,Opacity=0.7,CornerRadius=new CornerRadius(4),Margin=new Thickness(2,8,2,8)};
             var hit=new Grid {Background=Brushes.Transparent,ToolTip="额度 · 悬停展开"};hit.Children.Add(tabPill);
-            tab=new Window {Title="Switchbox 额度 · 贴边",Width=10,Height=64,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Content=hit};
+            tab=new Window {Title=Brand.QuotaTitle+" · 贴边",Width=10,Height=64,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Content=hit};
             tab.MouseLeftButtonDown+=delegate {Expand(true);};
         }
         // A new handle starts with the primary monitor's DPI. Place it in physical pixels
@@ -160,6 +162,7 @@ internal sealed class PopupEdgeDock : IDisposable
         int left=side<0?area.Left:area.Right-width;
         int top=Math.Max(area.Top,Math.Min(bounds.Top+(int)Math.Ceiling(24/scale.M22),area.Bottom-height));
         DesktopFacts.SetWindowPos(handle,IntPtr.Zero,left,top,width,height,0x14);
+        tabBounds=new Rectangle(left,top,width,height);
         tab.Show();
         // Showing on a new DPI can resize the HWND again; settle inside the target edge.
         DesktopFacts.SetWindowPos(handle,IntPtr.Zero,left,top,width,height,0x14);
@@ -199,9 +202,13 @@ internal sealed class PopupEdgeDock : IDisposable
             return;
         }
         DesktopFacts.Rect rect;
-        bool inside=DesktopFacts.GetWindowRect(new WindowInteropHelper(popup).Handle,out rect)&&rect.Rectangle.Contains(cursor);
-        DesktopFacts.Rect handleBounds;
-        if(!inside&&tab!=null&&tab.IsVisible&&DesktopFacts.GetWindowRect(new WindowInteropHelper(tab).Handle,out handleBounds))inside=Rectangle.Union(rect.Rectangle,handleBounds.Rectangle).Contains(cursor);
+        bool inside=false;
+        if(DesktopFacts.GetWindowRect(new WindowInteropHelper(popup).Handle,out rect)){
+            // The tab is hidden during expansion, but the pointer must be able to cross
+            // from its old location to the panel without arming another retract.
+            var target=tabBounds.IsEmpty?rect.Rectangle:Rectangle.Union(rect.Rectangle,tabBounds);
+            inside=target.Contains(cursor);
+        }
         if(inside||holdOpen()||Mouse.LeftButton==MouseButtonState.Pressed){awaySince=-1;return;}
         if(awaySince<0)awaySince=now;
         else if(now-awaySince>=600)Stow(true);

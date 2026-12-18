@@ -11,11 +11,14 @@ $references = @('System','System.Core','System.Drawing','System.Windows.Forms','
 $references += "/reference:$framework/System.Net.Http.dll"
 $references += @('UIAutomationClient','UIAutomationTypes','WindowsBase','PresentationFramework',
     'PresentationCore','WindowsFormsIntegration') | ForEach-Object { "/reference:$framework/WPF/$_.dll" }
-foreach ($test in 'ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest') {
+foreach ($test in 'ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
     $output = Join-Path $out "$test.exe"
     $testSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "$test.cs")).FullName
     & "$framework/csc.exe" /nologo /target:exe /platform:x64 /codepage:65001 "/main:$test" "/out:$output" $references $sources $testSource
     if ($LASTEXITCODE -ne 0) { throw "$test compilation failed ($LASTEXITCODE)" }
-    & $output
+    if ($test -eq 'CodexLegacyRegressionTest') {
+        $fixture = Join-Path $out ('legacy-' + [guid]::NewGuid().ToString('N'))
+        & $output $fixture
+    } else { & $output }
     if ($LASTEXITCODE -ne 0) { throw "$test failed ($LASTEXITCODE)" }
 }

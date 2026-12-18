@@ -27,13 +27,13 @@
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
         <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
         <StackPanel>
-          <ToggleButton x:Name="ExpanderHeader" Cursor="Hand" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}" Padding="{DynamicResource ExpanderHeaderPadding}">
+          <ToggleButton x:Name="ExpanderHeader" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}" Cursor="Hand" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}" Padding="{DynamicResource ExpanderHeaderPadding}">
             <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
               <Grid>
                 <Border x:Name="HeaderHover" Background="{DynamicResource Hover}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
                 <Border x:Name="HeaderBorder" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
                   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                    <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" ContentSource="Content" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="1" x:Name="Chevron" Text="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontMicro}" Margin="8,0,2,0" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" RenderTransformOrigin="0.5,0.5">
                       <TextBlock.RenderTransform><RotateTransform x:Name="ChevronRotate" Angle="0"/></TextBlock.RenderTransform>
                     </TextBlock>

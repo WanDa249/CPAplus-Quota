@@ -502,7 +502,7 @@ internal sealed class CodexDesktop
     internal sealed class Chat
     {
         public string Id;
-        internal string RolloutPath, OriginalName;
+        internal string RolloutPath, OriginalName, SourceHome;
         internal long LastUpdated;
         public string Title {get;set;}
         public string Updated {get;set;}
@@ -541,6 +541,25 @@ internal sealed class CodexDesktop
         return ScanChatsWithCandidates(home,HistoryCliCandidates(desktop));
     }
 
+    internal static List<Chat> ScanLegacyChats(string personal,string desktop)
+    {
+        return ScanLegacyChatsWithCandidates(personal,HistoryCliCandidates(desktop).ToArray());
+    }
+
+    internal static List<Chat> ScanLegacyChatsWithCandidates(string personal,IEnumerable<string> candidates)
+    {
+        var homes=new[]{personal,Path.Combine(personal,"sub2-team.v2"),Path.Combine(personal,"sub2-team.clean")};
+        return homes.SelectMany(root=>ScanChatsWithCandidates(root,candidates,ReadLegacyChats))
+            .GroupBy(chat=>chat.Id,StringComparer.OrdinalIgnoreCase)
+            .Select(group=>group.OrderByDescending(chat=>chat.LastUpdated).First())
+            .OrderByDescending(chat=>chat.LastUpdated).ToList();
+    }
+
+    private static List<Chat> ReadLegacyChats(string home,string cli)
+    {
+        return ReadChats(home,cli,true);
+    }
+
     private static IEnumerable<string> HistoryCliCandidates(string desktop)
     {
         yield return BundledCli(desktop);
@@ -561,7 +580,7 @@ internal sealed class CodexDesktop
     internal static List<Chat> ScanChatsWithCandidates(string home,IEnumerable<string> candidates,Func<string,string,List<Chat>> scan=null)
     {
         if(!HasLocalHistory(home))return new List<Chat>();
-        scan=scan??ReadChats;
+        scan=scan??((root,cli)=>ReadChats(root,cli,false));
         System.ComponentModel.Win32Exception denied=null;
         var tried=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string candidate in candidates){
@@ -580,13 +599,14 @@ internal sealed class CodexDesktop
         throw new CodexSetupException("未检测到可用的 Codex CLI，无法扫描历史聊天。请安装独立 Codex CLI 后重试，或使用默认团队模式。");
     }
 
-    private static List<Chat> ReadChats(string home,string cli)
+    private static List<Chat> ReadChats(string home,string cli,bool includeTeam)
     {
         var start=new ProcessStartInfo(cli,Arguments(new[]{"-c","features.plugins=false","app-server"})) {
             UseShellExecute=false,WorkingDirectory=home
         };
         start.EnvironmentVariables["CODEX_HOME"]=home;
         start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
+        if(includeTeam)start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
         var serializer=new JavaScriptSerializer { MaxJsonLength=16*1024*1024 };
         return WithServer(start,serializer,call => {
                 var chats = new List<Chat>();
@@ -600,7 +620,7 @@ internal sealed class CodexDesktop
                             string provider = Value(thread, "modelProvider");
                             string id = Value(thread, "id");
                             Guid parsed;
-                            if (provider == Provider || !Guid.TryParseExact(id,"D",out parsed) || !ids.Add(id)) continue;
+                            if ((!includeTeam && provider == Provider) || !Guid.TryParseExact(id,"D",out parsed) || !ids.Add(id)) continue;
                             string title = Value(thread,"name") ?? Value(thread,"preview") ?? "未命名聊天";
                             title = title.Replace("\r"," ").Replace("\n"," ");
                             if (title.Length > 100) title = title.Substring(0,100) + "…";
@@ -610,7 +630,7 @@ internal sealed class CodexDesktop
                                !Int64.TryParse(Convert.ToString(updated,System.Globalization.CultureInfo.InvariantCulture),out seconds) ||
                                seconds<0 || seconds>253402300799L)seconds=0;
                             chats.Add(new Chat { Id=id, Title=title, LastUpdated=seconds,
-                                RolloutPath=Value(thread,"path"), OriginalName=Value(thread,"name"),
+                                RolloutPath=Value(thread,"path"), OriginalName=Value(thread,"name"), SourceHome=home,
                                 Updated=seconds==0?null:DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm"),
                                 ProjectDirectory=Value(thread,"cwd") });
                         }
@@ -674,9 +694,10 @@ internal sealed class CodexDesktop
             foreach(var chat in chats) {
                 try {
                     ParseId(chat.Id);
+                    string sourceHome=chat.SourceHome??home;
                     string rollout=chat.RolloutPath;
                     if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
-                        rollout=FindRolloutPath(home,chat.Id);
+                        rollout=FindRolloutPath(sourceHome,chat.Id);
                     if(!Path.IsPathRooted(rollout) || !File.Exists(rollout))
                         throw new FileNotFoundException("Codex history session was not found.");
                     rollout=rollouts.PlainPath(rollout);
@@ -685,7 +706,7 @@ internal sealed class CodexDesktop
                     target=target??chat.Id;
                     var prior=FindRolloutPath(TeamHome,target);
                     bool migrate;
-                    if(prior==null) migrate=TransferSession(chat.Id,rollout,rollouts);
+                    if(prior==null) migrate=TransferSession(chat.Id,rollout,sourceHome,rollouts);
                     else migrate=RestoreImportedHistory(prior,rollout);
                     imported.Add(Tuple.Create(chat,target,reused||prior!=null,migrate));
                 } catch(FileNotFoundException) {
@@ -836,7 +857,7 @@ internal sealed class CodexDesktop
         }
     }
 
-    private bool TransferSession(string id,string source,RolloutReader rollouts)
+    private bool TransferSession(string id,string source,string sourceHome,RolloutReader rollouts)
     {
         var metadata=RolloutMetadata(source);
         var payload=metadata.Item2;
@@ -858,14 +879,14 @@ internal sealed class CodexDesktop
         try {
             using(var writer=new StreamWriter(staged,false,new UTF8Encoding(false))) {
                 writer.WriteLine(json.Serialize(metadata.Item1));
-                WriteInheritedHistory(writer,source,original,new HashSet<string>(StringComparer.OrdinalIgnoreCase),Int64.MaxValue,rollouts);
+                WriteInheritedHistory(writer,source,sourceHome,original,new HashSet<string>(StringComparer.OrdinalIgnoreCase),Int64.MaxValue,rollouts);
             }
             File.Move(staged,target);
         } finally { File.Delete(staged); }
         return migrate;
     }
 
-    private void WriteInheritedHistory(StreamWriter writer,string path,Dictionary<string,object> payload,HashSet<string> chain,long end,RolloutReader rollouts)
+    private void WriteInheritedHistory(StreamWriter writer,string path,string sourceHome,Dictionary<string,object> payload,HashSet<string> chain,long end,RolloutReader rollouts)
     {
         if(!chain.Add(path) || chain.Count>64)throw new RequestRefused("history ancestry");
         object value;
@@ -876,14 +897,14 @@ internal sealed class CodexDesktop
             var id=Value(parent,"thread_id");
             Guid parsed;
             if(!Guid.TryParseExact(id,"D",out parsed))throw new RequestRefused("history ancestry");
-            var source=FindRolloutPath(home,id,historyReference:true);
+            var source=FindRolloutPath(sourceHome,id,historyReference:true);
             if(source==null)throw new FileNotFoundException("Codex parent session was not found.");
             source=rollouts.PlainPath(source);
             object ordinal;
             if(!parent.TryGetValue("end_ordinal_exclusive",out ordinal) ||
                !Int64.TryParse(Convert.ToString(ordinal,System.Globalization.CultureInfo.InvariantCulture),out inherited) || inherited<=0)
                 throw new RequestRefused("history ancestry");
-            WriteInheritedHistory(writer,source,RolloutMetadata(source).Item2,chain,Math.Min(end,inherited),rollouts);
+            WriteInheritedHistory(writer,source,sourceHome,RolloutMetadata(source).Item2,chain,Math.Min(end,inherited),rollouts);
         }
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
         using(var reader=new StreamReader(stream,Encoding.UTF8)) {

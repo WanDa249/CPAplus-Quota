@@ -43,8 +43,13 @@ internal sealed class CodexConnection
         return match.Success && Int32.TryParse(match.Groups[1].Value, out id) ? id : 0;
     }
 
+#if QUOTA_FIXTURE
+    internal static readonly string Scheme="sub2-codex-fixture-"+Environment.GetEnvironmentVariable("QUOTA_FIXTURE_ID");
+#else
+    internal const string Scheme="sub2-codex";
+#endif
     private static readonly Regex BoundLink = new Regex(
-        @"\Asub2-codex://connect/([1-9][0-9]{0,9})/([1-9][0-9]{0,15})\?site=([^&#]{1,1024})\z",
+        @"\A"+Regex.Escape(Scheme)+@"://connect/([1-9][0-9]{0,9})/([1-9][0-9]{0,15})\?site=([^&#]{1,1024})\z",
         RegexOptions.CultureInvariant);
 
     internal static bool IsBoundLink(string value)
@@ -67,10 +72,7 @@ internal sealed class CodexConnection
     internal static void Register(string exe)
     {
         if (Brand.CpaOnly) return;
-#if QUOTA_FIXTURE
-        return;
-#else
-        using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Classes\sub2-codex")) {
+        using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Classes\"+Scheme)) {
             string launch="\"" + exe + "\" --sub2-codex \"%1\"";
             using (var command = registry.CreateSubKey(@"shell\open\command"))
             {
@@ -82,7 +84,6 @@ internal sealed class CodexConnection
             }
         }
         SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero); // SHCNE_ASSOCCHANGED
-#endif
     }
 
     [System.Runtime.InteropServices.DllImport("shell32.dll")]
@@ -91,6 +92,11 @@ internal sealed class CodexConnection
     internal static string Home()
     {
         return Brand.MemberOnly ? Path.Combine(Brand.LocalData, "Codex", "home") : PersonalHome();
+    }
+
+    internal static bool HasPendingHistory(string home)
+    {
+        return Directory.Exists(Path.Combine(home,"switchbox-history","pending"));
     }
 
     internal static string PersonalHome()

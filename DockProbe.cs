@@ -85,7 +85,8 @@ internal static class DockProbe
                 var proposed=new Rectangle(margin+distance,200,368,440);
                 Check(PopupEdgeDock.SnapBounds(proposed,monitor,monitor,new[]{monitor},margin,distance).Left==margin,"attraction threshold scales at "+dpi+" DPI factor");
             }
-            popup=new QuotaPopup {ShowActivated=false,Title="CPAplus 贴边本地验证"};
+            bool animate=!args.Contains("--no-motion");
+            popup=new QuotaPopup(()=>animate) {ShowActivated=false,Title="CPAplus 贴边本地验证"};
             var root=Field<FrameworkElement>(popup,"root");var dock=Field<PopupEdgeDock>(popup,"edgeDock");var timer=Field<DispatcherTimer>(dock,"timer");
             Check(!dock.Enabled&&!timer.IsEnabled&&Field<Window>(dock,"tab")==null,"default off creates no handle and runs no dock timer");
             popup.SetData(new QuotaResult {accounts=new System.Collections.Generic.List<QuotaAccount>{new QuotaAccount {alias="dock-test",displayName="本地贴边验证",supported=true,available=true,availabilityKnown=true,weekly=new QuotaWindow {remainingPercent=42}}}});
@@ -135,8 +136,14 @@ internal static class DockProbe
                     var edgeAnchor=Bounds(popup);
                     Console.WriteLine("MEASURE dock left="+left+" area="+edgeArea+" popup="+edgeAnchor+" scale="+HwndSource.FromHwnd(handle).CompositionTarget.TransformFromDevice);
                     Check(dock.Docked,"real exterior edge docks; left="+left);
-                    Click(root,"SettingsButton");Pump(350);popup.ShowKeyEditor("fake-edge-key");Pump(350);
-                    Click(root,"BackButton");Pump(350);Click(root,"BackButton");Pump(350);
+                    Click(root,"SettingsButton");Pump(350);
+                    Console.WriteLine("MEASURE dock settings "+Bounds(popup)+" lift="+Field<int>(popup,"resizeLift"));
+                    popup.ShowKeyEditor("fake-edge-key");Pump(350);
+                    Console.WriteLine("MEASURE dock key "+Bounds(popup)+" lift="+Field<int>(popup,"resizeLift"));
+                    Click(root,"BackButton");Pump(350);
+                    Console.WriteLine("MEASURE dock back settings "+Bounds(popup)+" lift="+Field<int>(popup,"resizeLift"));
+                    Click(root,"BackButton");Pump(350);
+                    Console.WriteLine("MEASURE docked return left="+left+" before="+edgeAnchor+" after="+Bounds(popup));
                     Check(Math.Abs(Bounds(popup).Top-edgeAnchor.Top)<=1,"docked settings/key return restores original bottom placement; left="+left);
                     timer.Stop();dock.PrepareShow();
                     for(int cycle=0;cycle<3;cycle++){
@@ -181,8 +188,14 @@ internal static class DockProbe
             Drive(dock,outside,0);Drive(dock,outside,599);Check(popup.IsVisible&&!Field<bool>(dock,"moving"),"leaving does not collapse before 600ms");
             Drive(dock,Center(anchor),600);Drive(dock,outside,700);Drive(dock,outside,1299);
             Check(popup.IsVisible&&!Field<bool>(dock,"moving"),"returning pointer cancels old leave deadline");
-            Drive(dock,outside,1300);Check(Field<bool>(dock,"moving"),"600ms leave starts smooth retract");Pump();
+            Drive(dock,outside,1300);
+            if(animate)
+                Check(Field<bool>(dock,"moving")&&popup.IsVisible,"600ms leave starts smooth retract");
+            else
+                Check(!Field<bool>(dock,"moving")&&!popup.IsVisible&&Field<bool>(dock,"stowed"),"600ms leave retracts immediately when system animation is disabled");
+            Pump();
             var tab=Field<Window>(dock,"tab");Check(!popup.IsVisible&&tab.IsVisible&&Field<bool>(dock,"stowed"),"retract leaves only a compact edge handle");
+            if(!animate)return 0; // The full run below exercises animation cancellation and completion.
             var work=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(tab).Handle).WorkingArea;
             var tabScale=HwndSource.FromHwnd(new WindowInteropHelper(tab).Handle).CompositionTarget.TransformFromDevice;
             Check(work.Contains(Bounds(tab))&&Bounds(tab).Width==(int)Math.Round(10/tabScale.M11)&&Bounds(tab).Height==(int)Math.Round(64/tabScale.M22),"handle fits work area at its own monitor DPI without size drift");
@@ -199,10 +212,14 @@ internal static class DockProbe
             Check(popup.IsVisible&&!Field<bool>(dock,"moving"),"reading with cursor still on handle keeps expanded panel open");
             Click(root,"SettingsButton");Pump();Drive(dock,outside,3000);Drive(dock,outside,5000);
             Check(popup.IsVisible&&!Field<bool>(dock,"moving"),"settings, note editing and dropdown interaction hold panel open");
-            popup.ShowKeyEditor("fake-dock-key");((PasswordBox)root.FindName("KeyInput")).Password="fake-unsaved-key";Pump();
+            popup.ShowKeyEditor("fake-dock-key");timer.Stop();
+            popup.DetectSub2=(origin,token)=>System.Threading.Tasks.Task.FromResult(false);
+            ((TextBox)root.FindName("ServerInput")).Text="https://quota.example.invalid";
+            Click(root,"SaveKeyButton");
+            ((PasswordBox)root.FindName("KeyInput")).Password="fake-unsaved-key";Pump();
             Drive(dock,outside,5100);Drive(dock,outside,7100);
             Check(popup.IsVisible&&((PasswordBox)root.FindName("KeyInput")).Password=="fake-unsaved-key","key editing never collapses or loses input on mouse leave");
-            Click(root,"BackButton");Click(root,"BackButton");Pump();
+            Click(root,"BackButton");Click(root,"BackButton");Click(root,"BackButton");Pump();
             popup.SetBusy(true);Drive(dock,outside,7200);Drive(dock,outside,9000);
             Check(popup.IsVisible&&!Field<bool>(dock,"moving"),"pending user operation prevents automatic collapse");
             popup.SetBusy(false);Drive(dock,outside,9100);Drive(dock,outside,9700);Pump();
@@ -262,7 +279,9 @@ internal static class DockProbe
             Check(largestOverflow==0&&Bounds(popup).Bottom<=work.Bottom,"dock content expansion never paints below work area in native size frames");
             anchor=Bounds(popup);
             var process=Process.GetCurrentProcess();TimeSpan cpu=process.TotalProcessorTime;var watch=Stopwatch.StartNew();
-            for(int i=0;i<2000;i++)Drive(dock,Center(anchor),11000+i*150,DesktopMonitor.Fullscreen(anchor));
+            // Fullscreen has its own explicit cases above. The steady-pointer check is
+            // independent of whichever unrelated app happens to own the real desktop.
+            for(int i=0;i<2000;i++)Drive(dock,Center(anchor),11000+i*150);
             watch.Stop();process.Refresh();Console.WriteLine("MEASURE 2000 dock ticks wallMs="+watch.Elapsed.TotalMilliseconds.ToString("F2")+" cpuMs="+(process.TotalProcessorTime-cpu).TotalMilliseconds.ToString("F2"));
             Check(!Field<bool>(dock,"moving")&&popup.IsVisible,"steady pointer checks do not animate or rebuild panel");
             outside=new Point(anchor.Left-100,anchor.Top+10);

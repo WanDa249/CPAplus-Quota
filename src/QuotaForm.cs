@@ -86,6 +86,7 @@ internal sealed class QuotaForm : Form
     internal void ShowHistory(){EnsurePopup();popup.ShowHistory();}
     internal void ShowSwitchCockpit(SwitchSession session){EnsurePopup();popup.ShowSwitchCockpit(session);}
     internal void RequestConfirmedSwitch(string title,string subtitle,string[] bullets,Action onConfirm){EnsurePopup();popup.ShowPopup();popup.RequestConfirmedSwitch(title,subtitle,bullets,onConfirm);}
+    internal void ShowSwitchConfirm(string title,string subtitle,string[] bullets,Action onConfirm){EnsurePopup();popup.ShowSwitchConfirm(title,subtitle,bullets,onConfirm);}
     internal void RefreshVisibleHistory(){if(popup!=null&&popup.IsVisible)popup.RefreshVisibleHistory();}
     internal void ShowPopup(){EnsurePopup();popup.ShowPopup();}
     internal void TogglePopup(){EnsurePopup();popup.TogglePopup();}
@@ -141,7 +142,13 @@ internal sealed class QuotaForm : Form
         if((uint)message.Msg==Program.CodexSetupMessage){
             long id=message.WParam.ToInt64();
             long member=message.LParam.ToInt64();
-            if(id>0&&id<=Int32.MaxValue&&member>0&&CodexSetupRequested!=null)CodexSetupRequested((int)id,member);
+            if(id>0&&id<=Int32.MaxValue&&member>0&&CodexSetupRequested!=null){
+#if QUOTA_FIXTURE
+                System.IO.Directory.CreateDirectory(Brand.LocalData);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(Brand.LocalData,"handoff.txt"),id+":"+member);
+#endif
+                CodexSetupRequested((int)id,member);
+            }
             return;
         }
         if((uint)message.Msg==Program.ShowMessage){ShowPopup();return;}

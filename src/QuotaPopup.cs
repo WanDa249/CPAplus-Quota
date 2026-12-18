@@ -75,7 +75,8 @@ internal sealed class QuotaPopup : Window
     private bool sourceConnected;
     private bool suppressingComboSync;
 
-    internal QuotaPopup()
+    internal QuotaPopup():this(null) {}
+    internal QuotaPopup(Func<bool> dockAnimation)
     {
         Title=Brand.QuotaTitle;Width=345;Height=340;SizeToContent=SizeToContent.Manual;
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
@@ -85,7 +86,7 @@ internal sealed class QuotaPopup : Window
         SyncAdaptiveScaleFromScreen();
         using(var stream=GetType().Assembly.GetManifestResourceStream("QuotaPopup.xaml"))root=(System.Windows.Controls.Border)XamlReader.Load(stream);
         Content=root;
-        edgeDock=new PopupEdgeDock(this,delegate {return busy||editingKey||confirmOpen||(cockpitSession!=null&&cockpitSession.State==SwitchRunState.Running)||IsMouseCaptureWithin||B<StackPanel>("SettingsPage").Visibility==Visibility.Visible||B<StackPanel>("SwitchCockpitPage").Visibility==Visibility.Visible;},delegate {return B<CheckBox>("PinSetting").IsChecked==true;},Resource("Accent"));
+        edgeDock=new PopupEdgeDock(this,delegate {return busy||editingKey||confirmOpen||(cockpitSession!=null&&cockpitSession.State==SwitchRunState.Running)||IsMouseCaptureWithin||B<StackPanel>("SettingsPage").Visibility==Visibility.Visible||B<StackPanel>("SwitchCockpitPage").Visibility==Visibility.Visible;},delegate {return B<CheckBox>("PinSetting").IsChecked==true;},Resource("Accent"),dockAnimation);
         B<CheckBox>("EdgeSetting").IsChecked=edgeDock.Enabled;
         B<CheckBox>("EdgeSetting").Click+=delegate {edgeDock.SetEnabled(B<CheckBox>("EdgeSetting").IsChecked==true);};
         B<CheckBox>("ConfirmSwitchSetting").IsChecked=!ServiceEndpoint.SkipCodexSwitchConfirm;
@@ -906,11 +907,13 @@ internal sealed class QuotaPopup : Window
         // Only an interactive move changes placement mode; programmatic layout does not.
         if(message==0x231){userPositioned=true;resizeLift=0;edgeDock.BeginMove();} // WM_ENTERSIZEMOVE
         if(message==0x232)edgeDock.EndMove(); // WM_EXITSIZEMOVE
-        if(message==0x46&&edgeDock.Docked){
+        if(message==0x46&&edgeDock.Docked&&!resizing){
             var position=(WindowPosition)Marshal.PtrToStructure(lParam,typeof(WindowPosition));WindowRect current;
             if((position.flags&1)==0&&GetWindowRect(window,out current)){
                 if((position.flags&2)!=0){position.x=current.left;position.y=current.top;}
-                int top=edgeDock.ClampTop(position.y,position.height);
+                int anchor=position.y+resizeLift;
+                int top=edgeDock.ClampTop(anchor,position.height);
+                resizeLift=anchor-top;
                 if(top!=position.y){position.y=top;position.flags&=~2u;Marshal.StructureToPtr(position,lParam,false);}
             }
         }
@@ -924,7 +927,8 @@ internal sealed class QuotaPopup : Window
                 var work=System.Windows.Forms.Screen.FromHandle(window).WorkingArea;
                 int margin=(int)Math.Ceiling(dockGap/HwndSource.FromHwnd(window).CompositionTarget.TransformFromDevice.M22);
                 int proposed=(position.flags&2)!=0?current.top:position.y;
-                int top=Math.Max(work.Top+margin,Math.Min(proposed,work.Bottom-position.height-margin));
+                int top=edgeDock.Docked?edgeDock.ClampTop(proposed,position.height):
+                    Math.Max(work.Top+margin,Math.Min(proposed,work.Bottom-position.height-margin));
                 resizeLift=bottomAnchored?0:resizeTop-top;
                 if(top!=proposed){if((position.flags&2)!=0)position.x=current.left;position.y=top;position.flags&=~2u;}
                 Marshal.StructureToPtr(position,lParam,false);
@@ -1622,13 +1626,19 @@ internal sealed class QuotaPopup : Window
             B<Button>("RecoverHistory").Visibility=B<Button>("OpenLegacyHistory").Visibility=Visibility.Collapsed;
             return;
         }
-        bool pending=Directory.Exists(Path.Combine(home,"switchbox-history","pending"));
-        bool legacy=Directory.Exists(Path.Combine(home,"sub2-team.v2"))||Directory.Exists(Path.Combine(home,"sub2-team.clean"));
+        bool pending=!Brand.CpaOnly&&CodexConnection.HasPendingHistory(home);
+        bool legacyPending=false;
+        if(Brand.MemberOnly){
+            try {legacyPending=CodexConnection.HasPendingHistory(CodexConnection.PersonalHome());}
+            catch(InvalidOperationException) { }
+        }
+        bool legacy=!Brand.CpaOnly&&(Directory.Exists(Path.Combine(home,"sub2-team.v2"))||Directory.Exists(Path.Combine(home,"sub2-team.clean")));
         string sqliteHome=Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME");
         B<TextBlock>("HistoryStatus").Text=!String.IsNullOrEmpty(sqliteHome)&&!String.Equals(sqliteHome,home,StringComparison.OrdinalIgnoreCase)
             ?"当前设有独立历史数据库路径。可使用旧版独立聊天入口。"
-            :pending?"上次切换有待恢复记录。关闭正在使用该历史的 Codex 后可恢复。":"没有待恢复的切换记录。";
-        B<Button>("RecoverHistory").Visibility=pending?Visibility.Visible:Visibility.Collapsed;
+            :pending?"上次切换有待恢复记录。关闭正在使用该历史的 Codex 后可恢复。"
+            :legacyPending?"旧版 Codex 有未完成的切换。恢复前会请你确认。":"没有待恢复的切换记录。";
+        B<Button>("RecoverHistory").Visibility=pending||legacyPending?Visibility.Visible:Visibility.Collapsed;
         B<Button>("OpenLegacyHistory").Visibility=legacy?Visibility.Visible:Visibility.Collapsed;
         B<Button>("CopyLegacyHistory").Visibility=B<Button>("TeamSetupButton").Visibility;
         B<Button>("OpenIndependentChat").Visibility=B<Button>("TeamSetupButton").Visibility;

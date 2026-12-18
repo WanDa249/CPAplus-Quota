@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $out = Join-Path $root 'bin/brand-fixtures'
 $env:QUOTA_FIXTURE_ID = [guid]::NewGuid().ToString('N')
@@ -22,6 +22,9 @@ $switch = Join-Path $out 'SwitchboxQuota.exe'
 
 $cpaRegistry = "HKCU:/Software/CPAplusQuota.Fixture.$env:QUOTA_FIXTURE_ID"
 $switchRegistry = "HKCU:/Software/SwitchboxQuota.Fixture.$env:QUOTA_FIXTURE_ID"
+$runRoot = "HKCU:/Software/Sub2Plus.QuotaFixture.$env:QUOTA_FIXTURE_ID"
+$scheme = "sub2-codex-fixture-$env:QUOTA_FIXTURE_ID"
+$protocol = "HKCU:/Software/Classes/$scheme"
 $a = $null
 $b = $null
 try {
@@ -71,6 +74,58 @@ try {
     $s = Get-ItemProperty "$switchRegistry.Settings"
     Assert ($c.ServerUrl -eq 'https://cpa.example.invalid' -and !$c.Sub2ServerUrl -and !$c.EdgeAutoHide) 'CPA imports CPA endpoint only from mixed history'
     Assert ($s.Sub2ServerUrl -eq 'https://members.example.invalid' -and !$s.ServerUrl -and $s.EdgeAutoHide -eq 1) 'Switchbox imports member endpoint and matching preferences'
+    $switchVault.Assembly.GetType('CodexConnection').GetMethod('Register', $flags).Invoke($null, [object[]]@($switch.ToString()))
+    $command = (Get-Item "$protocol/shell/open/command").GetValue('')
+    Assert ($command -eq ('"' + $switch + '" --sub2-codex "%1"')) 'Fixture URI protocol registers the Switchbox executable'
+    $receipt = Join-Path $out "SwitchboxQuota.Fixture.$env:QUOTA_FIXTURE_ID/handoff.txt"
+    $link = "${scheme}://connect/42/17?site=https%3A%2F%2Fmembers.example.invalid"
+    Start-Process -FilePath $link -Wait
+    for ($i=0; $i -lt 100 -and !(Test-Path $receipt); $i++) { Start-Sleep -Milliseconds 50 }
+    Assert ((Test-Path $receipt) -and (Get-Content -LiteralPath $receipt -Raw) -eq '42:17') 'Windows shell delivers bound device and member to the resident Switchbox'
+    $wrong = $link.Replace('members.example.invalid','other.example.invalid')
+    $receiptTime = (Get-Item $receipt).LastWriteTimeUtc
+    $intent = Start-Process -FilePath $switch -ArgumentList '--sub2-codex', $wrong -Wait -PassThru
+    Assert ($intent.ExitCode -eq 2 -and (Get-Item $receipt).LastWriteTimeUtc -eq $receiptTime) 'Wrong service origin is rejected before resident message'
+    $intent = Start-Process -FilePath $cpa -ArgumentList '--sub2-codex', $link -Wait -PassThru
+    Assert ($intent.ExitCode -eq 2) 'CPA rejects the Switchbox handoff'
+
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $legacyStub = Join-Path $out 'legacy-startup-stub.cs'
+    $legacyExe = Join-Path $out 'legacy-startup-stub.exe'
+    'using System.Reflection; [assembly: AssemblyProduct("Switchbox Quota Assistant")] class Legacy { static void Main() {} }' |
+        Set-Content -Encoding ASCII $legacyStub
+    & $compiler /nologo "/out:$legacyExe" $legacyStub
+    if ($LASTEXITCODE -ne 0) { throw 'Legacy startup fixture compilation failed' }
+    $legacyCommand = '"' + $legacyExe + '" --background'
+    New-Item -Path "$runRoot/Run" -Force | Out-Null
+    New-ItemProperty "$runRoot/Run" -Name CPAplusQuotaAssistant -Value $legacyCommand | Out-Null
+    Invoke-Resident $cpa '--migrate-startup' 2
+    Assert ((Get-Item "$runRoot/Run").GetValue('CPAplusQuotaAssistant') -eq $legacyCommand) 'CPA cannot claim a Switchbox legacy startup command'
+    Invoke-Resident $switch '--migrate-startup' 0
+    $switchRun = "SwitchboxQuota.Fixture.$env:QUOTA_FIXTURE_ID" + 'Assistant.V2'
+    $cpaRun = "CPAplusQuota.Fixture.$env:QUOTA_FIXTURE_ID" + 'Assistant.V2'
+    $registered = Get-Item "$runRoot/Run"
+    Assert (!$registered.GetValue('CPAplusQuotaAssistant') -and $registered.GetValue($switchRun) -eq ('"' + $switch + '" --background')) 'Explicit migration replaces only the matched legacy Run entry'
+    Invoke-Resident $switch '--migrate-startup' 0
+    Invoke-Resident $cpa '--enable-startup' 0
+    Invoke-Resident $switch '--restore-startup' 0
+    $registered = Get-Item "$runRoot/Run"
+    Assert ($registered.GetValue('CPAplusQuotaAssistant') -eq $legacyCommand -and !$registered.GetValue($switchRun) -and $registered.GetValue($cpaRun)) 'Rollback restores the old entry and preserves CPA startup'
+    Invoke-Resident $cpa '--disable-startup' 0
+    $legacyCpaExe = Join-Path $out 'legacy-cpa-startup-stub.exe'
+    'using System.Reflection; [assembly: AssemblyProduct("CPAplus-Quota")] class Legacy { static void Main() {} }' |
+        Set-Content -Encoding ASCII $legacyStub
+    & $compiler /nologo "/out:$legacyCpaExe" $legacyStub
+    if ($LASTEXITCODE -ne 0) { throw 'Legacy CPA startup fixture compilation failed' }
+    $legacyCpaCommand = '"' + $legacyCpaExe + '" --background'
+    Set-ItemProperty "$runRoot/Run" -Name CPAplusQuotaAssistant -Value $legacyCpaCommand
+    Set-ItemProperty "$cpaRegistry.Legacy" -Name QuotaSource -Value 'CPA'
+    Invoke-Resident $switch '--migrate-startup' 2
+    Invoke-Resident $cpa '--migrate-startup' 0
+    $registered = Get-Item "$runRoot/Run"
+    Assert (!$registered.GetValue('CPAplusQuotaAssistant') -and $registered.GetValue($cpaRun) -and !$registered.GetValue($switchRun)) 'CPA migrates only its identified legacy Run entry'
+    Invoke-Resident $cpa '--restore-startup' 0
+    Assert ((Get-Item "$runRoot/Run").GetValue('CPAplusQuotaAssistant') -eq $legacyCpaCommand) 'CPA restore recovers its original command'
     Invoke-Resident $switch '--exit' 0
     Assert ($b.WaitForExit(10000) -and !$a.HasExited) 'Switchbox restart leaves CPA running'
     Set-ItemProperty "$switchRegistry.Legacy" -Name Sub2ServerUrl -Value 'https://changed.example.invalid'
@@ -89,6 +144,9 @@ try {
         foreach ($suffix in '.Legacy','.Settings') {
             if (Test-Path -LiteralPath "$key$suffix") { Remove-Item -LiteralPath "$key$suffix" }
         }
+    }
+    foreach ($testKey in "$runRoot/Run", $runRoot, "$protocol/shell/open/command", "$protocol/shell/open", "$protocol/shell", $protocol) {
+        if (Test-Path -LiteralPath $testKey) { Remove-Item -LiteralPath $testKey }
     }
     Remove-Item Env:QUOTA_FIXTURE_ID
 }

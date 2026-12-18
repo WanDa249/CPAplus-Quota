@@ -82,10 +82,14 @@ internal static class Program
             string configuredOrigin=ServiceEndpoint.Sub2Server;
             configureCodexAddress=args.Length==2 && configuredOrigin==null && CodexConnection.IsBoundLink(args[1]);
             if(!configureCodexAddress && (args.Length!=2 || !CodexConnection.ParseBoundRequest(args[1],configuredOrigin,out codexKeyId,out member))) {
+#if !QUOTA_FIXTURE
                 MessageBox.Show("网页与助手的服务地址不一致，或链接已过期。请从对应团队的新版成员页重新配置。","Switchbox Codex");
+#endif
                 Environment.ExitCode=2;return;
             }
         }
+        if(args.Length==1&&args[0]=="--migrate-startup"){Environment.ExitCode=StartupRegistration.Migrate()?0:2;return;}
+        if(args.Length==1&&args[0]=="--restore-startup"){Environment.ExitCode=StartupRegistration.RestoreLegacy()?0:2;return;}
         if(args.Contains("--enable-startup")||args.Contains("--disable-startup")){
             StartupRegistration.SetEnabled(args.Contains("--enable-startup"));return;
         }
@@ -222,7 +226,14 @@ internal sealed class TrayContext : ApplicationContext
         form.OpenIndependentChatRequested+=async delegate {await ConnectCodex(0,CodexAction.NewChat);};
         form.OpenTeamCliRequested+=async delegate {await ConnectCodex(0,CodexAction.Cli);};
         form.RebindDeviceRequested+=async delegate {await ConnectCodex(0,CodexAction.ResumeWindow,rebind:true);};
-        form.RecoverHistoryRequested+=async delegate {await RecoverLocalHistory();};
+        form.RecoverHistoryRequested+=async delegate {
+            if(Brand.MemberOnly&&!CodexConnection.HasPendingHistory(CodexConnection.Home())&&
+                CodexConnection.HasPendingHistory(CodexConnection.PersonalHome())){
+                form.ShowSwitchConfirm("恢复旧版 Codex 切换？","旧版恢复会将未完成的切换回退到其备份设置。",
+                    new[]{"先关闭正在使用该历史目录的 Codex","只处理旧版留下的待恢复记录"},
+                    async delegate {await RecoverLocalHistory(CodexConnection.PersonalHome());});
+            } else await RecoverLocalHistory(CodexConnection.Home());
+        };
         form.CancelCodexRequested+=delegate {
             if(codexCancellation==null||codexCommitting)return;
             codexCancellation.Cancel();
@@ -669,7 +680,8 @@ internal sealed class TrayContext : ApplicationContext
                     cockpit.CompleteCancelled("已转入向导选择团队分组与聊天选项。");
                 string binding=expectedMember>0?"成员 #"+expectedMember+" · 设备密钥 #"+keyId:null;
                 var opened=await form.ShowCodexEditor(null,historyFirst,true,prepare,origin,binding,options,
-                    ()=>CodexDesktop.ScanInstalledChats(Brand.MemberOnly ? CodexConnection.PersonalHome() : home,app),action==CodexAction.ResumeWindow);
+                    ()=>Brand.MemberOnly ? CodexDesktop.ScanLegacyChats(CodexConnection.PersonalHome(),app) :
+                        CodexDesktop.ScanInstalledChats(home,app),action==CodexAction.ResumeWindow);
                 form.SetCodexStatus(rebind&&!opened.HasValue?"本机绑定的团队设备已失效，请重新选择。":null,rebind&&!opened.HasValue);
             } else {
                 if(await prepare(options==null?null:options[0])==null){
@@ -701,7 +713,7 @@ internal sealed class TrayContext : ApplicationContext
                 else if(action==CodexAction.PreviousTeamWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
                 else if(action==CodexAction.NewChat)desktop.Open(isolated:true);
                 else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory,
-                    scanChats:Brand.MemberOnly ? (Func<List<CodexDesktop.Chat>>)(()=>CodexDesktop.ScanInstalledChats(CodexConnection.PersonalHome(),app)) : null);
+                    scanChats:Brand.MemberOnly ? (Func<List<CodexDesktop.Chat>>)(()=>CodexDesktop.ScanLegacyChats(CodexConnection.PersonalHome(),app)) : null);
             }
             if(action!=CodexAction.ResumeWindow&&desktop!=null)form.SetCodexStatus(null);
             if(desktop!=null && desktop.LastOpenedIsolated.HasValue &&
@@ -889,17 +901,15 @@ internal sealed class TrayContext : ApplicationContext
         return null;
     }
 
-    private async Task RecoverLocalHistory()
+    private async Task RecoverLocalHistory(string home)
     {
-        if(exiting||codexBusy)return;
+        if(exiting||codexBusy||Brand.CpaOnly)return;
         codexBusy=true;
         form.SetCodexBusy(true);
         form.SetCodexStatus("正在恢复未完成的聊天记录切换…");
         var currentCockpit=activeCockpit;
         if(currentCockpit!=null)currentCockpit.AppendStatus("恢复","开始恢复未完成的聊天记录切换…");
         try {
-            string home=CodexConnection.Home();
-            if(Brand.MemberOnly)Directory.CreateDirectory(home);
             if(FindRunningCodexDesktop()!=null)
                 throw new CodexSetupException("请先关闭 Codex 桌面窗口，再恢复聊天记录。");
             await Task.Run(()=>CodexHistorySwitch.RecoverPending(home));

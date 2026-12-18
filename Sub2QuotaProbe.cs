@@ -8,9 +8,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 internal static class Sub2QuotaProbe
 {
+    [DllImport("advapi32.dll")]
+    private static extern int RegOverridePredefKey(IntPtr key,IntPtr value);
     private const string ExampleSub2Origin="https://sub2.example.invalid";
     private const string Tokens = @"{""access_token"":""synthetic-access"",""refresh_token"":""synthetic-refresh"",""expires_in"":3600}";
     private const string Budget = @"{""balance"":{""limit"":1000,""available"":754,""frozen"":100,""reserved"":25,""starts_at"":""2026-11-23T08:00:00+08:00"",""ends_at"":""2026-11-30T08:00:00+08:00""}}";
@@ -62,7 +66,12 @@ internal static class Sub2QuotaProbe
     [STAThread]
     private static int Main()
     {
+        var currentUser=new IntPtr(unchecked((int)0x80000001));
+        string fixture=@"Software\Sub2Plus.MemberProbe."+Guid.NewGuid().ToString("N");
+        RegistryKey hive=null;
         try {
+            hive=Registry.CurrentUser.CreateSubKey(fixture);
+            Check(RegOverridePredefKey(currentUser,hive.Handle.DangerousGetHandle())==0,"member probe preferences are isolated");
             int device;
             long member;
             string handoff = "sub2-codex://connect/42/17?site=" + Uri.EscapeDataString(ExampleSub2Origin);
@@ -97,10 +106,13 @@ internal static class Sub2QuotaProbe
             scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
                 @"{""items"":[],""pages"":1}", "rotated-access");
+            scenario.Reply("/groups/available", HttpMethod.Get, HttpStatusCode.OK, "[]", "rotated-access");
             scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
                 @"{""items"":[{""id"":42}],""pages"":1}", "rotated-access");
+            scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/keys/codex-devices", HttpMethod.Get, HttpStatusCode.OK,
                 @"{""items"":[{""id"":42},{""id"":43}],""pages"":1}", "rotated-access");
+            scenario.Reply("/team-budget", HttpMethod.Get, HttpStatusCode.NotFound, "null", "rotated-access");
             scenario.Reply("/auth/logout", HttpMethod.Post, HttpStatusCode.OK, "{}", field:"rotated-refresh");
             using (var api = new Sub2QuotaApi(scenario, ExampleSub2Origin, () => saved, value => saved = value)) {
                 var challenge = api.SignInAsync("test@sub2.invalid","synthetic-password",CancellationToken.None).GetAwaiter().GetResult();
@@ -110,20 +122,22 @@ internal static class Sub2QuotaProbe
                 var result = api.ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
                 var account = result.accounts.Single();
                 Check(account.weekly.remainingPercent == 75 && account.fiveHour == null && result.selection == null, "weekly percentage floored and no fabricated five-hour window or routing");
-                Check(account.quotaNote.Contains("部分额度待核对。") && account.quotaNote.Contains("有请求正在结算。"), "pending and frozen displayed separately");
+                Check(account.quotaNote.Contains("部分额度待核对") && account.quotaNote.Contains("有请求正在结算"), "pending and frozen displayed separately");
                 var popup = new QuotaPopup();
                 try {
                     popup.SetSource(ExampleSub2Origin,true,null);
                     popup.SetData(result);
                     var root = (FrameworkElement)typeof(QuotaPopup).GetField("root",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(popup);
-                    Check(((TextBlock)root.FindName("WeekTitle")).Text=="本周期剩余" &&
-                          ((TextBlock)root.FindName("WeekValue")).Text=="75%", "WPF card shows cycle allowance");
-                    Check(((TextBlock)root.FindName("WeekReset")).Text.Contains("UTC"), "WPF card shows the reset time zone");
+                    Check(((StackPanel)root.FindName("TeamBudgetPanel")).Visibility==Visibility.Visible &&
+                          ((TextBlock)root.FindName("TeamPercent")).Text==75.4.ToString("0.#")+"%", "WPF card shows cycle allowance");
+                    Check(((TextBlock)root.FindName("TeamReset")).Text.Contains("UTC"), "WPF card shows the reset time zone");
                     Check(((StackPanel)root.FindName("FiveMetric")).Visibility==Visibility.Collapsed &&
-                          ((WrapPanel)root.FindName("RoutingActions")).Visibility==Visibility.Collapsed, "Sub2 card hides five-hour and routing controls");
-                    Check(((TextBlock)root.FindName("CacheNote")).Text.Contains("部分额度待核对"), "WPF card shows frozen detail");
+                          ((Panel)root.FindName("RoutingActions")).Visibility==Visibility.Collapsed, "Sub2 card hides five-hour and routing controls");
+                    Check(((TextBlock)root.FindName("TeamBudgetNote")).Text.Contains("冻结待核对") &&
+                          ((TextBlock)root.FindName("TeamFrozenUnits")).Text=="100" &&
+                          ((TextBlock)root.FindName("TeamReservedUnits")).Text=="25", "WPF card distinguishes frozen and reserved detail");
                     Check(((DockPanel)root.FindName("AccountHeader")).Visibility==Visibility.Collapsed &&
-                          ((Border)root.FindName("StateBadge")).Visibility==Visibility.Collapsed,
+                          !((Border)root.FindName("StateBadge")).IsVisible,
                           "Sub2 detail omits the repeated account heading and badge");
                     Check(((TextBlock)root.FindName("FailureText")).Visibility==Visibility.Collapsed,
                           "the success layout has no empty feedback row");
@@ -134,7 +148,7 @@ internal static class Sub2QuotaProbe
                         new QuotaAccount { alias="cpa-test", weekly=new QuotaWindow(), supported=true } },
                         selection=new AccountSelection { mode="auto" } });
                     popup.SetSource(null,true,"fake-bound");
-                    Check(((WrapPanel)root.FindName("RoutingActions")).Visibility==Visibility.Visible &&
+                    Check(((Panel)root.FindName("RoutingActions")).Visibility==Visibility.Visible &&
                           ((TextBlock)root.FindName("WeekTitle")).Text=="周额度", "switching to CPA restores its label and routing controls");
                     var button = (Button)root.FindName("SaveKeyButton");
                     var server = (TextBox)root.FindName("ServerInput");
@@ -200,14 +214,15 @@ internal static class Sub2QuotaProbe
                     popup.EnableBrowserConnectionRequested += () => { browserRequests++; };
                     ((Button)root.FindName("EnableBrowserConnection")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Check(browserRequests==1,"settings expose explicit browser connection activation");
-                    popup.ShowCodexProfiles();
-                    Check(((StackPanel)root.FindName("CodexProfilesPage")).Visibility==Visibility.Visible &&
-                          ((StackPanel)root.FindName("SettingsPage")).Visibility==Visibility.Collapsed,
-                          "Codex controls are separate from quota settings");
+                    popup.SetSource(ExampleSub2Origin,true,null);
+                    popup.ShowSettings();
+                    Check(((StackPanel)root.FindName("HomePage")).Visibility==Visibility.Collapsed &&
+                          ((StackPanel)root.FindName("SettingsPage")).Visibility==Visibility.Visible,
+                          "Codex controls are reached through settings without covering the quota view");
                     var options=(Expander)root.FindName("CodexOptions");
                     Check(!options.IsExpanded &&
-                          ((Button)root.FindName("Sub2CodexButton")).IsVisible &&
-                          ((Button)root.FindName("PersonalCodexButton")).IsVisible,
+                          ((Button)root.FindName("TeamSetupButton")).IsVisible &&
+                          ((Button)root.FindName("OfficialCodexButton")).IsVisible,
                           "first view exposes the two launch choices and collapses advanced settings");
                     Capture(root,"codex-profiles-audit");
                     options.IsExpanded=true;
@@ -223,15 +238,18 @@ internal static class Sub2QuotaProbe
                     popup.OpenDefaultCodexRequested += () => { openDefaultRequests++; };
                     popup.SetDefaultCodex(false);
                     profile.SelectedIndex=1;
-                    Check(savedProfiles.Count==0 && ((string)openDefault.Content).Contains("个人 Codex"),
-                          "changing the draft selection does not switch the default before save");
+                    Check(savedProfiles.SequenceEqual(new[]{true}) && ((string)openDefault.Content).Contains("团队 Switchbox"),
+                          "the current picker confirms the team default on selection");
                     saveDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     openDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    Check(savedProfiles.SequenceEqual(new[]{true}) && ((string)openDefault.Content).Contains("团队 Sub2") && openDefaultRequests==1,
-                          "explicit save selects team and the default launcher emits a separate action");
+                    Check(openDefaultRequests==0 && ((Grid)root.FindName("SwitchConfirmOverlay")).Visibility==Visibility.Visible,
+                          "default launch waits for confirmation");
+                    ((Button)root.FindName("ConfirmProceedButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(savedProfiles.SequenceEqual(new[]{true,true}) && ((string)openDefault.Content).Contains("团队 Switchbox") && openDefaultRequests==1,
+                          "explicit save preserves the team default and the default launcher emits a separate action");
                     profile.SelectedIndex=0;
                     saveDefault.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    Check(savedProfiles.SequenceEqual(new[]{true,false}) && ((string)openDefault.Content).Contains("个人 Codex"),
+                    Check(savedProfiles.SequenceEqual(new[]{true,true,false,false}) && ((string)openDefault.Content).Contains("官方 Codex"),
                           "switching the default back restores personal routing in the settings UI");
                     var testExe = Assembly.GetExecutingAssembly().Location;
                     var testHome = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"profile-fixture");
@@ -248,10 +266,10 @@ internal static class Sub2QuotaProbe
                           !legacyChat.Matches("EXAMPLE-PROJECT") && legacyChat.Matches("笔记"),
                           "history search matches local project paths and still supports chats without projects");
                     var prepared=0;
-                    var confirmation=popup.ShowCodexEditor(null,false,true,()=>{
+                    var confirmation=popup.ShowCodexEditor(null,false,true,option=>{
                         prepared++;
                         return Task.FromResult(teamDesktop);
-                    },ExampleSub2Origin,"成员 #17 · 设备密钥 #42");
+                    },ExampleSub2Origin,"成员 #17 · 设备密钥 #42",scanChats:()=>new List<CodexDesktop.Chat>());
                     var content=(ContentControl)root.FindName("CodexPage");
                     var view=(StackPanel)content.Content;
                     Check(prepared==0 && ((Border)view.FindName("SeparateChoice")).Visibility==Visibility.Collapsed &&
@@ -271,9 +289,10 @@ internal static class Sub2QuotaProbe
                     var chats=(ListBox)history.FindName("Chats");
                     ((Button)history.FindName("SelectAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Check(chats.Items.Count==2 && chats.SelectedItems.Count==2 &&
-                          ((TextBlock)history.FindName("SelectionCount")).Text.StartsWith("已选 2") &&
-                          !((Button)history.FindName("Copy")).IsEnabled,
-                          "select all applies only to visible project chats and still requires consent");
+                          ((TextBlock)history.FindName("SelectionCount")).Text.Contains("已选 2") &&
+                          ((string)((Button)history.FindName("Copy")).Content).Contains("导入并续聊") &&
+                          !System.IO.Directory.Exists(testHome),
+                          "select all applies only to visible project chats, and import waits for the explicit action");
                     Capture(root,"codex-history-review");
                     ((ComboBox)history.FindName("ProjectFilter")).SelectedIndex=0;
                     Check(chats.Items.Count==3 && chats.SelectedItems.Count==2,"clearing the project filter keeps previous checks");
@@ -288,10 +307,12 @@ internal static class Sub2QuotaProbe
                 } finally { popup.Shutdown(); }
                 var unavailable = api.ReadAsync(CancellationToken.None).GetAwaiter().GetResult().accounts.Single();
                 Check(saved == "rotated-refresh" && unavailable.weekly == null && unavailable.quotaNote.Contains("尚未分配"), "refresh rotation and unconfigured budget handled");
-                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==0, "no available device is reported explicitly");
-                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==42, "sole device can be selected without returning to the website");
-                Check(api.FindSingleCodexDeviceAsync(CancellationToken.None).GetAwaiter().GetResult()==-1, "multiple devices require explicit selection");
-                api.ForgetAsync(CancellationToken.None).GetAwaiter().GetResult();
+                Check(api.CodexOptionsAsync(CancellationToken.None).GetAwaiter().GetResult().Length==0, "no available device or group is reported explicitly");
+                Check(api.CodexOptionsAsync(CancellationToken.None).GetAwaiter().GetResult().Single().Id==42, "sole device can be selected without returning to the website");
+                Check(api.CodexOptionsAsync(CancellationToken.None).GetAwaiter().GetResult().Select(option=>option.Id).SequenceEqual(new long[]{42,43}), "multiple devices require explicit selection");
+                bool cleared = false;
+                api.ForgetAsync(CancellationToken.None, ()=>cleared=true).GetAwaiter().GetResult();
+                Check(cleared,"sign-out requests removal of saved device bindings");
                 Check(saved == null && scenario.Route.Count == 0, "sign-out removes token and sends no extra requests");
             }
             var negative = Sub2QuotaApi.MakeQuota(new Sub2QuotaApi.Balance {
@@ -302,5 +323,10 @@ internal static class Sub2QuotaProbe
             Console.WriteLine("Total " + passed + " passed.");
             return 0;
         } catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+        finally {
+            RegOverridePredefKey(currentUser,IntPtr.Zero);
+            if(hive!=null)hive.Dispose();
+            Registry.CurrentUser.DeleteSubKeyTree(fixture,false);
+        }
     }
 }
