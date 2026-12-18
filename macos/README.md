@@ -2,6 +2,30 @@
 
 原生 Swift / SwiftUI / AppKit 客户端，macOS 13 及以上。独立于 Windows 客户端，使用相同 CPAplus 用户额度接口。当前为 **未签名测试构建**（只有本地 ad-hoc 签名，无 Developer ID、无公证），未通过实体 Mac 交互验收，不是正式 Release。
 
+## 0.1.17-beta 首次启动
+
+请先将官方 Codex 桌面应用拖入「应用程序」。助手会检查应用标识、OpenAI 签名和应用内的 Codex 组件，兼容旧版单文件和新版 codex-cli 目录。检测失败时，按提示处理后点「重新检测」。无需创建个人聊天。
+
+登录后点「查看额度」→「打开团队 Codex」，确认设备后点「新建团队对话」。只有选「导入旧聊天」才会读取个人聊天。列表为空或读取失败时仍可新建。需要关闭正在运行的 Codex 时，默认先提示保存工作。
+
+## 0.1.12-beta 候选
+
+- 团队设备链接会校验当前站点和成员身份。多个可用设备时，从设备列表明确选择此 Mac 对应的一项。
+- 先校验团队模型目录，旧 Codex 正常退出后才写团队配置。旧进程仍在运行时请保存工作、按 Command + Q，再重试。启动失败时可从向导重新打开个人 Codex。
+- 每个已验证成员使用本站点的单独团队聊天和桌面目录。可以在向导中通过访达查看仍在本机的旧版团队目录。旧目录缺少成员归属，不会自动重新挂载或复制；若必须把旧版团队聊天重新接入，请先核对旧账号和本地备份，并等待明确的归属迁移流程。
+- 当前仅为候选源码。发布前需完成 macOS 双架构构建、XCTest、烟测和实体 Mac 回归，并确认旧团队聊天的归属与恢复方案。
+
+## 0.1.11-beta 成员直连、多段额度与切换诊断
+
+- 首次安装默认进入「Switchbox 成员」模式并预填 `https://sub2.ecanda.top`；新增 `sub2-codex://` 协议注册，支持从网页端直接唤起团队 Codex 设备切换。
+- 「打开团队 Codex」自动发现成员已绑定的 GPT 设备与可用分组密钥（保留折叠式手动密钥输入），新增 4 步实时切换管线（校验密钥 → 优雅退出旧 Codex → 同步配置与导入聊天 → 启动团队 Codex）、取消切换按钮、聊天最后更新时间及结构化一键复制排查报告。
+- 额度卡片升级为 4 段进度条（可用 / 在途预占 / 待核对冻结 / 已用）及图例；修复冻结额度文案单位与 `URLSession` / `Task` 内存释放，空闲未打开弹层且 Codex 未运行时轮询退避至 90 秒，菜单栏图标缓存并去重，代码签名校验移出主线程。
+
+## 0.1.10-beta 暖纸松墨视觉统一
+
+- 保留 macOS 原生 SwiftUI / AppKit 控件与固定 350×440 弹出层布局，全面统一至 Switchbox 暖纸松墨（Atelier Spruce）配色体系：松墨主色控件、浅/深色自适应额度卡片与进度条色阶（充足松墨、中位暖琥珀、低额/超支与错误锈红）、3px 左侧语义提示条（待核对冻结、在途结算、连接失败）。
+- 新增 1024px 生成的多尺寸 macOS 应用图标（`AppIcon.icns`，松墨底 `#1B4D3E` + 浅灰绿 `#D8EFAE` 继电器标识）与自适应浅/深色菜单栏模板图标。
+
 ## 0.1.6-beta 聊天迁移
 
 选中的聊天保留会话 ID，直接迁移到团队实例。批量导入时可打开成功的聊天，失败项保留勾选。
@@ -37,12 +61,12 @@
 
 ## 下载与安装
 
-下载入口为 [GitHub Releases](https://github.com/WanDa249/CPAplus-Quota/releases) 和 [Switchbox Mac 下载页](https://sub2.ecanda.top/mac)。也可从 [macOS Native Beta 工作流](https://github.com/WanDa249/CPAplus-Quota/actions/workflows/macos-beta.yml?query=branch%3Amacos%2Fnative-beta)获取测试产物。最低部署目标 macOS 13；macOS 13/14 实际运行仍待测试。
+请从 [Switchbox Mac 下载页](https://sub2.ecanda.top/mac) 获取内测包，也可从 [macOS Native Beta 工作流](https://github.com/WanDa249/CPAplus-Quota/actions/workflows/macos-beta.yml?query=branch%3Amacos%2Fnative-beta) 获取测试产物。最低部署目标 macOS 13，macOS 13/14 实际运行仍待测试。
 
 1. 在仓库 Actions 中打开成功的 **macOS Native Beta** 运行，在 Artifacts 下载 `CPAplusQuota-macOS-UNSIGNED-universal-built-on-arm64`。内含 Universal ZIP，支持 Apple Silicon 和 Intel。需要登录 GitHub；测试产物保留30天，可手动重新运行工作流。
-2. 下载 `CPAplusQuota-0.1.9-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
+2. 下载 `CPAplusQuota-0.1.17-beta-macos-universal-UNSIGNED.zip`。从 Actions 下载时，先解开 Artifact 外层压缩包。对应用 ZIP 执行 `shasum -a 256 文件名.zip`，与 `SHA256SUMS.txt` 比对。
 3. 将 `CPAplusQuota.app` 移入“应用程序”，双击启动。系统可能因缺少 Developer ID 与公证阻止启动。仅在明确核实来源、遵守设备或单位政策的受控测试中，按 macOS“隐私与安全性”提供的单次打开流程处理。不要关闭 Gatekeeper、移除隔离属性或关闭系统安全功能。系统拒绝或提示损坏时先停止并反馈。
-4. 首次输入 HTTPS 服务根地址与自己的 CPA API Key。普通网页地址不能代替兼容 API 地址。选择主账号；其他账号通过选择器查看。Key 保存到本机 Keychain。
+4. 首次打开默认选中「Switchbox 成员」。核对服务地址，使用成员邮箱和密码登录。只有使用 CPA 兼容服务时才选「CPA API Key」。
 
 正式分发需要维护者的 Apple Developer Program 账号、Developer ID Application 证书、安全保存的签名凭据、Hardened Runtime、Apple 公证与 staple 流程。当前不具备这些条件；CI 通过不能解决普通用户的 Gatekeeper 信任问题。
 
