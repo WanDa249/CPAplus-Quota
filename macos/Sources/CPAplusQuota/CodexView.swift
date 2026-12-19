@@ -39,6 +39,7 @@ struct CodexView: View {
     @State private var copied = false
     @State private var imported: UUID?
     @State private var legacyHomes: [URL] = []
+    @State private var legacySource: URL?
     @State private var steps: [PipelineStep] = []
     @State private var logs: [String] = []
     @State private var activeTask: Task<Void, Never>?
@@ -393,11 +394,28 @@ struct CodexView: View {
                         Text("导入旧聊天").tag(true)
                     }
                     .pickerStyle(.segmented)
+                    .disabled(scanning || busy)
                     .labelsHidden()
                     .frame(width: 214)
                 }
                 if showHistory {
                     VStack(alignment: .leading, spacing: 9) {
+                        if !legacyHomes.isEmpty {
+                            Picker("聊天来源", selection: Binding(get: { legacySource }, set: { source in
+                                selected.removeAll()
+                                chats = []
+                                search = ""
+                                loaded = false
+                                legacySource = source
+                            })) {
+                                Text("个人 Codex").tag(Optional<URL>.none)
+                                ForEach(legacyHomes, id: \.self) { home in
+                                    Text(home.lastPathComponent == "clean" ? "旧团队 · 新建对话" : "旧团队 · 导入后续聊")
+                                        .tag(Optional(home))
+                                }
+                            }
+                            .disabled(scanning || busy)
+                        }
                         if scanning {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
@@ -505,7 +523,7 @@ struct CodexView: View {
                             }
                         }
                     }
-                    .task { if !loaded { await scan() } }
+                    .task(id: legacySource) { if !loaded { await scan() } }
                 } else {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "lock.shield")
@@ -529,7 +547,7 @@ struct CodexView: View {
                 if !legacyHomes.isEmpty {
                     MacHairlineDivider()
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("旧版团队聊天仍在本机。旧版目录未记录成员归属，当前向导使用此账号的独立目录。")
+                        Text("旧版目录未记录成员归属。确认源聊天属于当前账号后，可在「导入旧聊天」中复制到此账号的独立目录。")
                             .font(.caption).foregroundStyle(.secondary)
                         Button {
                             NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
@@ -605,7 +623,7 @@ struct CodexView: View {
                     }
                     .buttonStyle(AtelierPrimaryButton())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(checkingDesktop || !hasKeyOrDevice || loadingDevices)
+                    .disabled(checkingDesktop || !hasKeyOrDevice || loadingDevices || scanning)
                 }
             }
         }
@@ -688,7 +706,14 @@ struct CodexView: View {
             let app = try await CodexIdentity.verifiedDesktop()
             let cli = try CodexIdentity.bundledCLI(in: app)
             try checkSession()
-            if store?.memberMode == true { legacyHomes = try makeHistory(cli: cli).legacyHomes }
+            if store?.memberMode == true {
+                legacyHomes = try makeHistory(cli: cli).legacyHomes
+                if let legacySource, !legacyHomes.contains(legacySource) {
+                    self.legacySource = nil
+                    chats = []
+                    selected.removeAll()
+                }
+            }
         } catch let issue as CodexIdentity.DesktopFailure {
             desktopIssue = issue
             checkingDesktop = false
@@ -745,8 +770,13 @@ struct CodexView: View {
             let app = try await CodexIdentity.verifiedDesktop()
             let history = try makeHistory(cli: CodexIdentity.bundledCLI(in: app))
             try checkSession()
-            let found = try await Task.detached { try history.chats() }.value
+            let source = legacySource
+            let found = try await Task.detached {
+                if let source { return try history.legacyChats(in: source) }
+                return try history.chats()
+            }.value
             try checkSession()
+            guard source == legacySource else { return }
             chats = found
             selected.formIntersection(found.map(\.id))
             loaded = true
@@ -779,6 +809,15 @@ struct CodexView: View {
     @MainActor private func open(reopening: UUID? = nil) async {
         guard !busy else { return }
         let choices = showHistory && reopening == nil ? chats.filter { selected.contains($0.id) } : []
+        let recoverySource = choices.isEmpty ? nil : legacySource
+        if recoverySource != nil {
+            let alert = NSAlert()
+            alert.messageText = "确认旧团队聊天归属"
+            alert.informativeText = "旧版目录没有成员标记。请确认所选聊天属于当前站点及成员。恢复只复制选中聊天，并保留旧目录和新版已有记录。"
+            alert.addButton(withTitle: "复制并续聊")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
         busy = true
         failedStep = nil
         copied = false
@@ -821,6 +860,9 @@ struct CodexView: View {
             let connection = try await resolveActiveKey()
             let history = try makeHistory(cli: cli, memberID: memberID)
             let home = choices.isEmpty && reopening == nil ? history.clean : history.team
+            if recoverySource != nil {
+                guard memberID != nil, home.resolvingSymlinksInPath().path == home.path else { throw CodexHistory.Failure.history }
+            }
             let configuration = try await history.prepareConfiguration(home: home, origin: origin, key: connection.key)
             try checkSession()
             updateStep("key", state: .done, detail: "设备密钥、模型目录和官方 Codex 已校验")
@@ -846,7 +888,7 @@ struct CodexView: View {
             backup = try configuration.install()
             var importedIDs: [UUID] = []
             if !choices.isEmpty {
-                let importTask = Task.detached { try history.importChats(choices, key: connection.key) }
+                let importTask = Task.detached { try history.importChats(choices, key: connection.key, legacyHome: recoverySource) }
                 let result = try await withTaskCancellationHandler(operation: {
                     try await importTask.value
                 }, onCancel: {

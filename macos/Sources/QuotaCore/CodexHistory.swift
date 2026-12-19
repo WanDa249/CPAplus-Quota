@@ -172,6 +172,50 @@ public struct CodexHistory {
             }
     }
 
+    public func legacyChats(in home: URL) throws -> [Chat] {
+        guard legacyHomes.contains(home),
+              home.resolvingSymlinksInPath().path == home.path else { throw Failure.history }
+        var seen = Set<UUID>()
+        return try storedChats(in: home).filter { seen.insert($0.id).inserted }
+    }
+
+    // Read rollouts directly so listing old chats cannot update an old Codex database.
+    private func storedChats(in home: URL) throws -> [Chat] {
+        let fields: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        var chats: [Chat] = []
+        for folder in ["sessions", "archived_sessions"] {
+            let directory = home.appendingPathComponent(folder, isDirectory: true)
+            guard directory.resolvingSymlinksInPath().path == directory.path,
+                  let entries = files.enumerator(at: directory, includingPropertiesForKeys: Array(fields),
+                                                 options: [.skipsHiddenFiles]) else { continue }
+            for case let path as URL in entries {
+                try Task.checkCancellation()
+                guard path.pathExtension == "jsonl", path.lastPathComponent.hasPrefix("rollout-"),
+                      path.resolvingSymlinksInPath().path == path.path,
+                      let info = try? path.resourceValues(forKeys: fields), info.isRegularFile == true,
+                      let handle = try? FileHandle(forReadingFrom: path) else { continue }
+                defer { try? handle.close() }
+                guard let head = try? handle.read(upToCount: 1024 * 1024) else { continue }
+                let rows = head.split(separator: 10)
+                guard let first = rows.first, let metadata = try? JSONSerialization.jsonObject(with: Data(first)) as? Object,
+                      metadata["type"] as? String == "session_meta", let payload = metadata["payload"] as? Object,
+                      let raw = (payload["id"] ?? payload["session_id"]) as? String,
+                      let id = UUID(uuidString: raw) else { continue }
+                let title = rows.dropFirst().lazy.compactMap { line -> String? in
+                    guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? Object,
+                          let event = row["payload"] as? Object,
+                          event["type"] as? String == "user_message",
+                          let message = event["message"] as? String else { return nil }
+                    return String(message.prefix(100))
+                }.first
+                chats.append(Chat(id: id, title: title ?? path.deletingPathExtension().lastPathComponent,
+                                  path: path, project: payload["cwd"] as? String ?? "",
+                                  updatedAt: info.contentModificationDate))
+            }
+        }
+        return chats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+    }
+
     public static func buildDiagnosticReport(
         appVersion: String,
         origin: String,
@@ -359,12 +403,21 @@ public struct CodexHistory {
         public var failed: [UUID: String] = [:]
     }
 
-    public func importChats(_ chats: [Chat], key: String) throws -> ImportResult {
+    public func importChats(_ chats: [Chat], key: String, legacyHome: URL? = nil) throws -> ImportResult {
         var result = ImportResult()
         guard !chats.isEmpty else { return result }
         try Task.checkCancellation()
+        let personalRows: [Object]
+        var storedDestinationIDs = Set<UUID>()
+        if let legacyHome {
+            guard scope != siteScope, team.resolvingSymlinksInPath().path == team.path else { throw Failure.history }
+            let source = try legacyChats(in: legacyHome)
+            personalRows = source.map { ["id": $0.id.uuidString, "path": $0.path.path] }
+            storedDestinationIDs = Set(try storedChats(in: team).map(\.id))
+        } else {
+            personalRows = try list(personal, archived: false) + list(personal, archived: true)
+        }
         let saved = try list(team, archived: false, key: key) + list(team, archived: true, key: key)
-        let personalRows = try list(personal, archived: false) + list(personal, archived: true)
         let paths = Dictionary(personalRows.compactMap { row -> (UUID, URL)? in
             guard let raw = row["id"] as? String, let id = UUID(uuidString: raw),
                   let path = row["path"] as? String else { return nil }
@@ -376,12 +429,19 @@ public struct CodexHistory {
             try Task.checkCancellation()
             do {
                 let prior = savedByID[chat.id]
+                if legacyHome != nil {
+                    guard paths[chat.id]?.path == chat.path.path else { throw Failure.history }
+                    if prior != nil || storedDestinationIDs.contains(chat.id) {
+                        result.failed[chat.id] = "新版已有同一会话 ID，已保留新版记录。"
+                        continue
+                    }
+                }
                 let id = prior?.id ?? chat.id
                 let migrate: Bool
                 if let prior, prior.hasPath {
                     migrate = prior.pending
                 } else {
-                    migrate = try transfer(chat, source: rollout(chat.path), paths: paths)
+                    migrate = try transfer(chat, source: rollout(chat.path), paths: paths, preserveDestination: legacyHome != nil)
                 }
                 prepared.append((chat, id, migrate))
             } catch { result.failed[chat.id] = error.localizedDescription }
@@ -466,7 +526,7 @@ public struct CodexHistory {
         return parent + source.lines.prefix(max(0, end - limit))
     }
 
-    private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL]) throws -> Bool {
+    private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL], preserveDestination: Bool) throws -> Bool {
         guard ((source.payload["id"] ?? source.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
         var (metadata, payload, _) = source
         let paginated = payload["history_mode"] as? String == "paginated" || payload["history_base"] != nil
@@ -497,8 +557,18 @@ public struct CodexHistory {
         clock.timeZone = TimeZone(secondsFromGMT: 0)
         clock.dateFormat = "yyyy/MM/dd"
         let directory = team.appendingPathComponent("sessions/" + clock.string(from: Date()))
+        if preserveDestination, directory.resolvingSymlinksInPath().path != directory.path { throw Failure.history }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: directory.appendingPathComponent(chat.path.lastPathComponent), options: .atomic)
+        let destination = directory.appendingPathComponent(chat.path.lastPathComponent)
+        if preserveDestination {
+            let staged = directory.appendingPathComponent(".restore-" + UUID().uuidString)
+            defer { try? files.removeItem(at: staged) }
+            try data.write(to: staged, options: .withoutOverwriting)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+            try files.linkItem(at: staged, to: destination)
+        } else {
+            try data.write(to: destination, options: .atomic)
+        }
         return paginated
     }
 

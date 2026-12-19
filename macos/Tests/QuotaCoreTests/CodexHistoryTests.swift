@@ -129,19 +129,56 @@ final class CodexHistoryTests: XCTestCase {
     }
 
     func testSelectedHistoryIsImportedAndReused() throws {
+        try assertSelectedHistoryIsImported(fromLegacyTeam: false)
+    }
+
+    func testLegacyTeamHistoryCopiesSelectedChatAndPreservesBothHomes() throws {
+        try assertSelectedHistoryIsImported(fromLegacyTeam: true)
+    }
+
+    func testLegacyTeamInventoryReadsArchivedRolloutsAndRejectsOtherSources() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let origin = "https://fixture.invalid"
+        let cli = root.appendingPathComponent("unused")
+        let legacy = CodexHistory(personal: root, cli: cli, origin: origin)
+        let history = CodexHistory(personal: root, cli: cli, origin: origin, memberID: 17)
+        let otherSite = CodexHistory(personal: root, cli: cli, origin: "https://another.invalid")
+        let id = "0191f2d4-3412-7123-8123-123456789abd"
+        let original = try writeChat(id, title: "archived team chat", root: legacy.clean)
+        let archived = legacy.clean.appendingPathComponent("archived_sessions", isDirectory: true)
+        try files.createDirectory(at: archived, withIntermediateDirectories: true)
+        let path = archived.appendingPathComponent(original.lastPathComponent)
+        try files.moveItem(at: original, to: path)
+        try files.createSymbolicLink(at: original, withDestinationURL: path)
+        let before = try Data(contentsOf: path)
+
+        let chats = try history.legacyChats(in: legacy.clean)
+        XCTAssertEqual(chats.map(\.id), [try XCTUnwrap(UUID(uuidString: id))])
+        XCTAssertEqual(chats.first?.path.path, path.resolvingSymlinksInPath().path)
+        XCTAssertEqual(chats.first?.title, "archived team chat")
+        XCTAssertEqual(try Data(contentsOf: path), before)
+        XCTAssertThrowsError(try history.legacyChats(in: otherSite.clean))
+        XCTAssertFalse(files.fileExists(atPath: history.team.path))
+    }
+
+    private func assertSelectedHistoryIsImported(fromLegacyTeam: Bool) throws {
         guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
             throw XCTSkip("Requires the Codex CLI fixture.")
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let history = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable),
-                                   origin: "https://fixture.invalid")
+        let cli = URL(fileURLWithPath: executable)
+        let origin = "https://fixture.invalid"
+        let history = CodexHistory(personal: root, cli: cli, origin: origin, memberID: fromLegacyTeam ? 17 : nil)
+        let legacyHome = fromLegacyTeam ? CodexHistory(personal: root, cli: cli, origin: origin).team : nil
         let ids = ["0191f2d4-3412-7123-8123-123456789abd", "0191f2d4-3413-7123-8123-123456789abd"]
         let paths = try ids.enumerated().map { index, id in
-            try writeChat(id, title: "old-chat-\(index)", root: root)
+            try writeChat(id, title: "old-chat-\(index)", root: legacyHome ?? root)
         }
         let before = try paths.map { try Data(contentsOf: $0) }
-        let chats = try history.chats()
+        let chats = try legacyHome.map { try history.legacyChats(in: $0) } ?? history.chats()
         XCTAssertEqual(Set(chats.map { $0.id.uuidString.lowercased() }), Set(ids))
         let chosen = try XCTUnwrap(chats.first { $0.id.uuidString.lowercased() == ids[0] })
         try FileManager.default.createDirectory(at: history.team, withIntermediateDirectories: true)
@@ -157,7 +194,7 @@ final class CodexHistoryTests: XCTestCase {
         """
         try config.write(to: history.team.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         let key = "sk-synthetic-fixture"
-        let imported = try history.importChats([chosen], key: key).imported
+        let imported = try history.importChats([chosen], key: key, legacyHome: legacyHome).imported
         XCTAssertEqual(imported.count, 1)
         XCTAssertEqual(imported.first, chosen.id)
         let lookup = CodexHistory(personal: history.team, cli: URL(fileURLWithPath: executable),
@@ -168,7 +205,14 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(rollout.contains("old-chat-0"))
         XCTAssertTrue(rollout.contains("original-model"))
         XCTAssertFalse(rollout.contains("old-chat-1"))
-        XCTAssertEqual(try history.importChats([chosen], key: key).imported, imported)
+        let repeated = try history.importChats([chosen], key: key, legacyHome: legacyHome)
+        if fromLegacyTeam {
+            XCTAssertTrue(repeated.imported.isEmpty)
+            XCTAssertEqual(repeated.failed[chosen.id], "新版已有同一会话 ID，已保留新版记录。")
+            XCTAssertEqual(try String(contentsOf: XCTUnwrap(listed.first).path, encoding: .utf8), rollout)
+        } else {
+            XCTAssertEqual(repeated.imported, imported)
+        }
         XCTAssertEqual(try paths.map { try Data(contentsOf: $0) }, before)
         XCTAssertTrue(try history.importChats([], key: key).imported.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.clean.appendingPathComponent("sessions").path))
