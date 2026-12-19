@@ -156,7 +156,7 @@ final class CodexHistoryTests: XCTestCase {
 
         let chats = try history.legacyChats(in: legacy.clean)
         XCTAssertEqual(chats.map(\.id), [try XCTUnwrap(UUID(uuidString: id))])
-        XCTAssertEqual(chats.first?.path.path, path.resolvingSymlinksInPath().path)
+        XCTAssertEqual(chats.first?.path.resolvingSymlinksInPath().path, path.resolvingSymlinksInPath().path)
         XCTAssertEqual(chats.first?.title, "archived team chat")
         XCTAssertEqual(try Data(contentsOf: path), before)
         XCTAssertThrowsError(try history.legacyChats(in: otherSite.clean))
@@ -205,6 +205,16 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(rollout.contains("old-chat-0"))
         XCTAssertTrue(rollout.contains("original-model"))
         XCTAssertFalse(rollout.contains("old-chat-1"))
+        if fromLegacyTeam {
+            let resumed = try history.request(history.team, "thread/resume", [
+                "threadId": chosen.id.uuidString.lowercased(), "modelProvider": "switchbox-team"
+            ], key: key)
+            let thread = try XCTUnwrap(resumed["thread"] as? [String: Any])
+            XCTAssertEqual(thread["id"] as? String, chosen.id.uuidString.lowercased())
+            let response = String(decoding: try JSONSerialization.data(withJSONObject: resumed), as: UTF8.self)
+            XCTAssertTrue(response.contains("old-chat-0"))
+            XCTAssertFalse(response.contains("old-chat-1"))
+        }
         let repeated = try history.importChats([chosen], key: key, legacyHome: legacyHome)
         if fromLegacyTeam {
             XCTAssertTrue(repeated.imported.isEmpty)

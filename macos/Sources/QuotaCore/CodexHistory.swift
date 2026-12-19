@@ -138,7 +138,7 @@ public struct CodexHistory {
         try input.fileHandleForWriting.write(contentsOf: data)
     }
 
-    private func request(_ home: URL, _ method: String, _ params: Object, key: String? = nil) throws -> Object {
+    func request(_ home: URL, _ method: String, _ params: Object, key: String? = nil) throws -> Object {
         try run(home, ["-c", "features.plugins=false", "app-server"], key: key, requests: [(method, params)])[0]
     }
 
@@ -173,10 +173,26 @@ public struct CodexHistory {
     }
 
     public func legacyChats(in home: URL) throws -> [Chat] {
-        guard legacyHomes.contains(home),
-              home.resolvingSymlinksInPath().path == home.path else { throw Failure.history }
+        guard legacyHomes.contains(home), hasNoSymlinkBelowPersonal(home) else { throw Failure.history }
         var seen = Set<UUID>()
         return try storedChats(in: home).filter { seen.insert($0.id).inserted }
+    }
+
+    public func validateLegacyRecovery(from home: URL) throws {
+        guard scope != siteScope, legacyHomes.contains(home),
+              hasNoSymlinkBelowPersonal(home), hasNoSymlinkBelowPersonal(team) else { throw Failure.history }
+    }
+
+    private func hasNoSymlinkBelowPersonal(_ url: URL) -> Bool {
+        let root = personal.standardizedFileURL.pathComponents
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.starts(with: root) else { return false }
+        var current = personal
+        for part in parts.dropFirst(root.count) {
+            current.appendPathComponent(part)
+            if (try? files.destinationOfSymbolicLink(atPath: current.path)) != nil { return false }
+        }
+        return true
     }
 
     // Read rollouts directly so listing old chats cannot update an old Codex database.
@@ -185,13 +201,13 @@ public struct CodexHistory {
         var chats: [Chat] = []
         for folder in ["sessions", "archived_sessions"] {
             let directory = home.appendingPathComponent(folder, isDirectory: true)
-            guard directory.resolvingSymlinksInPath().path == directory.path,
-                  let entries = files.enumerator(at: directory, includingPropertiesForKeys: Array(fields),
-                                                 options: [.skipsHiddenFiles]) else { continue }
-            for case let path as URL in entries {
+            guard hasNoSymlinkBelowPersonal(directory),
+                  let entries = files.enumerator(atPath: directory.path) else { continue }
+            for case let relative as String in entries {
                 try Task.checkCancellation()
+                let path = directory.appendingPathComponent(relative)
                 guard path.pathExtension == "jsonl", path.lastPathComponent.hasPrefix("rollout-"),
-                      path.resolvingSymlinksInPath().path == path.path,
+                      hasNoSymlinkBelowPersonal(path),
                       let info = try? path.resourceValues(forKeys: fields), info.isRegularFile == true,
                       let handle = try? FileHandle(forReadingFrom: path) else { continue }
                 defer { try? handle.close() }
@@ -410,7 +426,7 @@ public struct CodexHistory {
         let personalRows: [Object]
         var storedDestinationIDs = Set<UUID>()
         if let legacyHome {
-            guard scope != siteScope, team.resolvingSymlinksInPath().path == team.path else { throw Failure.history }
+            try validateLegacyRecovery(from: legacyHome)
             let source = try legacyChats(in: legacyHome)
             personalRows = source.map { ["id": $0.id.uuidString, "path": $0.path.path] }
             storedDestinationIDs = Set(try storedChats(in: team).map(\.id))
@@ -557,7 +573,7 @@ public struct CodexHistory {
         clock.timeZone = TimeZone(secondsFromGMT: 0)
         clock.dateFormat = "yyyy/MM/dd"
         let directory = team.appendingPathComponent("sessions/" + clock.string(from: Date()))
-        if preserveDestination, directory.resolvingSymlinksInPath().path != directory.path { throw Failure.history }
+        if preserveDestination, !hasNoSymlinkBelowPersonal(directory) { throw Failure.history }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(chat.path.lastPathComponent)
         if preserveDestination {

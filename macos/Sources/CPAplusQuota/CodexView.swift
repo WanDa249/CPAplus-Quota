@@ -860,8 +860,8 @@ struct CodexView: View {
             let connection = try await resolveActiveKey()
             let history = try makeHistory(cli: cli, memberID: memberID)
             let home = choices.isEmpty && reopening == nil ? history.clean : history.team
-            if recoverySource != nil {
-                guard memberID != nil, home.resolvingSymlinksInPath().path == home.path else { throw CodexHistory.Failure.history }
+            if let recoverySource {
+                try history.validateLegacyRecovery(from: recoverySource)
             }
             let configuration = try await history.prepareConfiguration(home: home, origin: origin, key: connection.key)
             try checkSession()
