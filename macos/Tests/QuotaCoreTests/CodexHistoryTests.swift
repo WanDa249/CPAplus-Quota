@@ -205,7 +205,12 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(rollout.contains("old-chat-0"))
         XCTAssertTrue(rollout.contains("original-model"))
         XCTAssertFalse(rollout.contains("old-chat-1"))
+        let repeated = try history.importChats([chosen], key: key, legacyHome: legacyHome)
         if fromLegacyTeam {
+            XCTAssertTrue(repeated.imported.isEmpty)
+            XCTAssertEqual(repeated.failed[chosen.id], "新版已有同一会话 ID，已保留新版记录。")
+            XCTAssertEqual(try String(contentsOf: XCTUnwrap(listed.first).path, encoding: .utf8), rollout)
+            // Resuming can append settings to the new copy, so check the retry before resuming.
             let resumed = try history.request(history.team, "thread/resume", [
                 "threadId": chosen.id.uuidString.lowercased(), "modelProvider": "switchbox-team"
             ], key: key)
@@ -214,12 +219,6 @@ final class CodexHistoryTests: XCTestCase {
             let response = String(decoding: try JSONSerialization.data(withJSONObject: resumed), as: UTF8.self)
             XCTAssertTrue(response.contains("old-chat-0"))
             XCTAssertFalse(response.contains("old-chat-1"))
-        }
-        let repeated = try history.importChats([chosen], key: key, legacyHome: legacyHome)
-        if fromLegacyTeam {
-            XCTAssertTrue(repeated.imported.isEmpty)
-            XCTAssertEqual(repeated.failed[chosen.id], "新版已有同一会话 ID，已保留新版记录。")
-            XCTAssertEqual(try String(contentsOf: XCTUnwrap(listed.first).path, encoding: .utf8), rollout)
         } else {
             XCTAssertEqual(repeated.imported, imported)
         }
