@@ -246,14 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             do {
                 let app = try await CodexIdentity.verifiedDesktop()
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.createsNewApplicationInstance = true
-                let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
-                                       "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH"]
-                configuration.environment = ProcessInfo.processInfo.environment.filter {
-                    !teamEnvironment.contains($0.key)
-                }
-                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+                try await launchOfficialCodex(app)
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "无法打开官方 Codex"
@@ -262,6 +255,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.runModal()
             }
         }
+    }
+
+    private func launchOfficialCodex(_ app: URL, thread: UUID? = nil) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
+                               "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH"]
+        configuration.environment = ProcessInfo.processInfo.environment.filter {
+            !teamEnvironment.contains($0.key)
+        }
+        if let thread { configuration.arguments = ["codex://threads/" + thread.uuidString.lowercased()] }
+        let started = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        guard !started.isTerminated else { throw CodexHistory.Failure.launch }
     }
 
     private func showCodex(preselectedDeviceID: Int? = nil) {
@@ -286,6 +292,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store,
             sessionID: store.codexSessionID,
             openOfficial: { [weak self] in self?.openOfficialCodex() },
+            continueInOfficial: { [weak self] app, thread in
+                guard let self else { throw CancellationError() }
+                try await self.launchOfficialCodex(app, thread: thread)
+            },
             preselectedDeviceID: preselectedDeviceID,
             confirmQuit: { [weak self] in
                 self?.confirmLaunch(title: "切换到团队 Codex？", detail: "将关闭当前 Codex 窗口。请先保存正在进行的工作。") ?? false

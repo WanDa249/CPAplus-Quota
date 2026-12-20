@@ -176,6 +176,14 @@ public struct CodexHistory {
 
     public func chats() throws -> [Chat] {
         guard files.fileExists(atPath: personal.path) else { return [] }
+        var names = indexedChatNames(in: personal)
+        var previousNames: [UUID: IndexedName] = [:]
+        if scope != siteScope {
+            names.merge(indexedChatNames(in: shared), uniquingKeysWith: newestName)
+            for home in [team, clean] where ownsMemberHome(home) {
+                previousNames.merge(indexedChatNames(in: home), uniquingKeysWith: newestName)
+            }
+        }
         var seen = Set<UUID>()
         return try (list(personal, archived: false) + list(personal, archived: true))
             .sorted { ($0["updatedAt"] as? Int64 ?? 0) > ($1["updatedAt"] as? Int64 ?? 0) }
@@ -186,10 +194,44 @@ public struct CodexHistory {
                 let updatedAt: Date? = (row["updatedAt"] as? Int64).map { rawTs in
                     rawTs > 10_000_000_000 ? Date(timeIntervalSince1970: Double(rawTs) / 1000.0) : Date(timeIntervalSince1970: Double(rawTs))
                 }
-                return Chat(id: id, title: row["name"] as? String ?? row["preview"] as? String ?? "未命名聊天",
+                let title = names[id]?.title ?? displayTitle(row["name"]) ?? previousNames[id]?.title ??
+                    displayTitle(row["preview"]) ?? "未命名聊天"
+                return Chat(id: id, title: title,
                             path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "",
                             updatedAt: updatedAt, provider: row["modelProvider"] as? String)
             }
+    }
+
+    private struct IndexedName: Decodable {
+        let id: UUID
+        let thread_name: String
+        let updated_at: String
+        var title: String { thread_name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    private func newestName(_ old: IndexedName, _ new: IndexedName) -> IndexedName {
+        old.updated_at > new.updated_at ? old : new
+    }
+
+    private func displayTitle(_ value: Any?) -> String? {
+        guard let title = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty, !(title.hasPrefix("rollout-") && UUID(uuidString: String(title.suffix(36))) != nil) else { return nil }
+        return title
+    }
+
+    private func indexedChatNames(in home: URL) -> [UUID: IndexedName] {
+        let index = home.appendingPathComponent("session_index.jsonl")
+        guard hasNoSymlinkBelowPersonal(index),
+              (try? index.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let data = try? Data(contentsOf: index, options: .mappedIfSafe) else { return [:] }
+        let decoder = JSONDecoder()
+        var names: [UUID: IndexedName] = [:]
+        for line in data.split(separator: 10) {
+            guard let row = try? decoder.decode(IndexedName.self, from: Data(line)),
+                  displayTitle(row.title) != nil else { continue }
+            names[row.id] = names[row.id].map { newestName($0, row) } ?? row
+        }
+        return names
     }
 
     public func legacyChats(in home: URL) throws -> [Chat] {
@@ -283,6 +325,7 @@ public struct CodexHistory {
 
     // Read rollouts directly so listing old chats cannot update an old Codex database.
     private func storedChats(in home: URL) throws -> [Chat] {
+        let names = indexedChatNames(in: home)
         let fields: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
         var chats: [Chat] = []
         for folder in ["sessions", "archived_sessions"] {
@@ -310,7 +353,7 @@ public struct CodexHistory {
                           let message = event["message"] as? String else { return nil }
                     return String(message.prefix(100))
                 }.first
-                chats.append(Chat(id: id, title: title ?? path.deletingPathExtension().lastPathComponent,
+                chats.append(Chat(id: id, title: names[id]?.title ?? displayTitle(payload["thread_name"]) ?? displayTitle(title) ?? "未命名聊天",
                                   path: path, project: payload["cwd"] as? String ?? "",
                                   updatedAt: info.contentModificationDate, provider: payload["model_provider"] as? String))
             }

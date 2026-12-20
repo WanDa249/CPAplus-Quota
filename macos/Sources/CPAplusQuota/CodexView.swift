@@ -15,6 +15,7 @@ struct CodexView: View {
     var store: QuotaStore? = nil
     var sessionID: UUID? = nil
     var openOfficial: (() -> Void)? = nil
+    var continueInOfficial: ((URL, UUID) async throws -> Void)? = nil
     var preselectedDeviceID: Int? = nil
     var confirmQuit: () -> Bool = { true }
     let close: () -> Void
@@ -47,6 +48,7 @@ struct CodexView: View {
     @State private var logs: [String] = []
     @State private var activeTask: Task<Void, Never>?
     @State private var canReopenOfficial = false
+    @State private var noUsableModels = false
 
     private var visible: [CodexHistory.Chat] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -405,10 +407,6 @@ struct CodexView: View {
                 }
                 if showHistory {
                     VStack(alignment: .leading, spacing: 9) {
-                        if usesSharedHistory {
-                            Text("续聊时会将所选聊天的上下文发给当前连接的服务。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
                         if !legacyHomes.isEmpty {
                             Picker("聊天来源", selection: Binding(get: { legacySource }, set: { source in
                                 selected.removeAll()
@@ -540,7 +538,7 @@ struct CodexView: View {
                                 Image(systemName: "info.circle")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                Text("续聊时，所选聊天记录会随请求发送给团队服务。")
+                                Text("续聊时，所选聊天的上下文会发给当前连接的服务。")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -624,6 +622,10 @@ struct CodexView: View {
                     .disabled(loadingDevices || scanning)
                 }
                 Spacer()
+                if noUsableModels && usesSharedHistory && showHistory && selected.count == 1 && continueInOfficial != nil {
+                    Button("用官方连接打开") { activeTask = Task { await open(useOfficialConnection: true) } }
+                        .disabled(busy || scanning)
+                }
                 if imported != nil || canReopenOfficial {
                     Menu("更多") {
                         if let imported {
@@ -848,11 +850,12 @@ struct CodexView: View {
         return (resolved.deviceID, resolved.key)
     }
 
-    @MainActor private func open(reopening: UUID? = nil) async {
+    @MainActor private func open(reopening: UUID? = nil, useOfficialConnection: Bool = false) async {
         guard !busy else { return }
         let useShared = usesSharedHistory
         let choices = showHistory && reopening == nil ? chats.filter { selected.contains($0.id) } : []
         let sharedChat = useShared ? choices.first : nil
+        guard !useOfficialConnection || (sharedChat != nil && continueInOfficial != nil) else { return }
         let existingHome = sharedChat.flatMap { memberChatHomes[$0.id] }
         let recoverySource = choices.isEmpty ? nil : legacySource
         if recoverySource != nil {
@@ -867,11 +870,12 @@ struct CodexView: View {
         failedStep = nil
         copied = false
         canReopenOfficial = false
+        noUsableModels = false
         status = ""
         logs.removeAll()
         steps = [
             PipelineStep(id: "desktop", title: "检查桌面应用"),
-            PipelineStep(id: "key", title: "连接团队设备并获取模型"),
+            PipelineStep(id: "key", title: useOfficialConnection ? "确认历史归属" : "连接团队设备并获取模型"),
             PipelineStep(id: "quit", title: "检查已有 Codex 窗口"),
             PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置" : "写入配置并导入 \(choices.count) 条聊天"),
             PipelineStep(id: "launch", title: "启动团队 Codex Desktop")
@@ -902,7 +906,6 @@ struct CodexView: View {
             } else {
                 memberID = nil
             }
-            let connection = try await resolveActiveKey()
             let history = try makeHistory(cli: cli, memberID: memberID)
             if useShared && memberID == nil { throw APIError.unauthorized }
             if let existingHome {
@@ -912,13 +915,21 @@ struct CodexView: View {
             if let recoverySource {
                 try history.validateLegacyRecovery(from: recoverySource)
             }
-            let configuration = try await history.prepareConfiguration(home: home, origin: origin, key: connection.key)
+            let connection: (id: Int?, key: String)?
+            let configuration: CodexHistory.PreparedConfiguration?
+            if useOfficialConnection {
+                connection = nil
+                configuration = nil
+            } else {
+                let resolved = try await resolveActiveKey()
+                connection = resolved
+                configuration = try await history.prepareConfiguration(home: home, origin: origin, key: resolved.key)
+            }
             try checkSession()
-            updateStep("key", state: .done, detail: "设备密钥、模型目录和官方 Codex 已校验")
+            updateStep("key", state: .done, detail: useOfficialConnection ? "已核对历史归属" : "设备密钥、模型目录和官方 Codex 已校验")
 
             currentStepId = "quit"
             updateStep("quit", state: .active, detail: "请求运行中的旧 Codex 正常退出")
-            let processKey = "teamProcess:" + home.path
             let recorded = [history.clean, history.team, history.shared].compactMap {
                 Brand.defaults.dictionary(forKey: "teamProcess:" + $0.path)
             }
@@ -929,6 +940,14 @@ struct CodexView: View {
                     ($0["pid"] as? Int) == Int(running.processIdentifier) && ($0["started"] as? Date) == launchDate
                 }
             }) {
+                if useOfficialConnection {
+                    let alert = NSAlert()
+                    alert.messageText = "用官方连接打开这条聊天？"
+                    alert.informativeText = "将使用官方 Codex 登录。切换前会请求当前 Codex 窗口正常退出。"
+                    alert.addButton(withTitle: "打开")
+                    alert.addButton(withTitle: "取消")
+                    return alert.runModal() == .alertFirstButtonReturn
+                }
                 guard confirmQuit() else { return false }
                 canReopenOfficial = !Brand.memberOnly
                 return true
@@ -937,21 +956,23 @@ struct CodexView: View {
             updateStep("quit", state: .done, detail: "旧窗口已退出")
 
             currentStepId = "config"
-            updateStep("config", state: .active, detail: "在独立目录写入团队配置")
+            updateStep("config", state: .active, detail: useOfficialConnection ? "准备所选聊天" : "在独立目录写入团队配置")
             if useShared {
-                try history.prepareSharedHistory()
+                if !useOfficialConnection { try history.prepareSharedHistory() }
                 let recover = Task.detached {
                     if let chat = sharedChat, let source = recoverySource {
                         try history.copyChatToSharedHistory(id: chat.id, from: source, confirmedLegacy: true)
+                    } else if useOfficialConnection, let chat = sharedChat, let source = existingHome {
+                        try history.copyChatToSharedHistory(id: chat.id, from: source)
                     }
-                    try history.migrateVerifiedChatsToSharedHistory()
+                    if !useOfficialConnection { try history.migrateVerifiedChatsToSharedHistory() }
                 }
                 try await withTaskCancellationHandler(operation: { try await recover.value }, onCancel: { recover.cancel() })
                 try checkSession()
             }
-            backup = try configuration.install()
+            backup = try configuration?.install()
             var importedIDs: [UUID] = []
-            if !useShared && !choices.isEmpty {
+            if !useShared && !choices.isEmpty, let connection {
                 let importTask = Task.detached { try history.importChats(choices, key: connection.key, legacyHome: recoverySource) }
                 let result = try await withTaskCancellationHandler(operation: {
                     try await importTask.value
@@ -978,11 +999,15 @@ struct CodexView: View {
                 (choices.isEmpty ? "团队配置已写入" : "已导入 \(importedIDs.count) 条聊天"))
 
             currentStepId = "launch"
-            updateStep("launch", state: .active, detail: "拉起团队 Codex 桌面应用")
-            try await launch(app, history: history, home: home, key: connection.key,
-                             target: reopening ?? sharedChat?.id ?? importedIDs.first)
+            updateStep("launch", state: .active, detail: useOfficialConnection ? "用官方连接打开所选聊天" : "拉起团队 Codex 桌面应用")
+            if let connection {
+                try await launch(app, history: history, home: home, key: connection.key,
+                                 target: reopening ?? sharedChat?.id ?? importedIDs.first)
+            } else if let sharedChat, let continueInOfficial {
+                try await continueInOfficial(app, sharedChat.id)
+            }
             backup = nil
-            if let id = connection.id, let store, let sessionID {
+            if let id = connection?.id, let store, let sessionID {
                 try store.bindCodexDevice(id: id, session: sessionID, origin: origin)
             }
             updateStep("launch", state: .done, detail: "已启动")
@@ -1001,6 +1026,9 @@ struct CodexView: View {
             if let issue = failure as? CodexIdentity.DesktopFailure {
                 desktopIssue = issue
                 currentStepId = "desktop"
+            }
+            if let issue = failure as? CodexHistory.Failure, case .noUsableModels = issue {
+                noUsableModels = true
             }
             if failure is CancellationError {
                 updateStep(currentStepId, state: .cancelled, detail: "切换已取消")

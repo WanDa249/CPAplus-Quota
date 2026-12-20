@@ -100,6 +100,12 @@ final class CodexHistoryTests: XCTestCase {
                                  root: history.clean, provider: "switchbox-team")
         let importedID = "0191f2d4-3413-7123-8123-123456789abd"
         _ = try writeChat(importedID, title: "synthetic imported", root: history.team)
+        let names = Data("""
+        {"id":"\(importedID)","thread_name":"最新显示标题","updated_at":"2026-12-18T19:31:00Z"}
+        {"id":"\(importedID)","thread_name":"过期标题","updated_at":"2026-12-18T19:30:00Z"}
+        """.utf8)
+        let namesFile = history.team.appendingPathComponent("session_index.jsonl")
+        try names.write(to: namesFile)
         _ = try writeChat("0191f2d4-3414-7123-8123-123456789abd", title: "other member", root: other.clean)
         _ = try writeChat("0191f2d4-3415-7123-8123-123456789abd", title: "unclaimed legacy", root: legacy.team)
         let config = history.personal.appendingPathComponent("config.toml")
@@ -114,6 +120,7 @@ final class CodexHistoryTests: XCTestCase {
         let rows = try history.memberChats()
         XCTAssertEqual(Set(rows.map { $0.chat.id.uuidString.lowercased() }), [cleanID.uuidString.lowercased(), importedID])
         XCTAssertEqual(rows.first(where: { $0.chat.id == cleanID })?.home, history.clean)
+        XCTAssertEqual(rows.first(where: { $0.chat.id.uuidString.lowercased() == importedID })?.chat.title, "最新显示标题")
         XCTAssertThrowsError(try history.copyChatToSharedHistory(id: cleanID, from: other.clean))
         try history.migrateVerifiedChatsToSharedHistory()
         try history.migrateVerifiedChatsToSharedHistory()
@@ -143,6 +150,7 @@ final class CodexHistoryTests: XCTestCase {
             XCTAssertFalse(response.contains("synthetic imported"))
         }
         XCTAssertEqual(try Data(contentsOf: made), before)
+        XCTAssertEqual(try Data(contentsOf: namesFile), names)
         XCTAssertEqual(try Data(contentsOf: config), syntheticConfig)
     }
 
