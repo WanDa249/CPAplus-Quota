@@ -240,9 +240,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return true
     }
-    private func openOfficialCodex() {
+    private func openOfficialCodex(thread: UUID? = nil) {
         popover.performClose(nil)
-        guard confirmLaunch(title: "打开官方 Codex？", detail: "将使用个人 Codex 环境。") else { return }
+        if thread == nil {
+            guard confirmLaunch(title: "打开官方 Codex？", detail: "将使用个人 Codex 环境。") else { return }
+        }
         Task {
             do {
                 let app = try await CodexIdentity.verifiedDesktop()
@@ -253,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 configuration.environment = ProcessInfo.processInfo.environment.filter {
                     !teamEnvironment.contains($0.key)
                 }
+                if let thread { configuration.arguments = ["codex://threads/" + thread.uuidString.lowercased()] }
                 _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
             } catch {
                 let alert = NSAlert()
@@ -286,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store,
             sessionID: store.codexSessionID,
             openOfficial: { [weak self] in self?.openOfficialCodex() },
+            openOfficialChat: { [weak self] id in self?.openOfficialCodex(thread: id) },
             preselectedDeviceID: preselectedDeviceID,
             confirmQuit: { [weak self] in
                 self?.confirmLaunch(title: "切换到团队 Codex？", detail: "将关闭当前 Codex 窗口。请先保存正在进行的工作。") ?? false

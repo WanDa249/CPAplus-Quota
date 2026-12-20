@@ -8,21 +8,29 @@ public struct CodexHistory {
         public let path: URL
         public let project: String
         public let updatedAt: Date?
+        public let provider: String?
 
-        public init(id: UUID, title: String, path: URL, project: String, updatedAt: Date? = nil) {
+        public init(id: UUID, title: String, path: URL, project: String, updatedAt: Date? = nil, provider: String? = nil) {
             self.id = id
             self.title = title
             self.path = path
             self.project = project
             self.updatedAt = updatedAt
+            self.provider = provider
         }
     }
 
+    public struct MemberChat: Sendable {
+        public let chat: Chat
+        public let home: URL
+    }
+
     public enum Failure: LocalizedError {
-        case history, catalog, launch, switchInProgress, configurationRecovery
+        case history, officialConflict, catalog, launch, switchInProgress, configurationRecovery
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
+            case .officialConflict: return "官方历史中已有同一会话 ID。已保留两个空间里的记录。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
             case .launch: return "团队 Codex 启动后立即退出。请检查官方 Codex 是否可正常打开，再重试团队连接。"
             case .switchInProgress: return "上一次 Codex 切换正在收尾，请稍后重试。"
@@ -33,10 +41,12 @@ public struct CodexHistory {
 
     public let personal: URL
     public let cli: URL
+    private let personalSQLiteHome: URL
     private let scope: URL
     private let siteScope: URL
     public var team: URL { scope.appendingPathComponent("chats", isDirectory: true) }
     public var clean: URL { scope.appendingPathComponent("clean", isDirectory: true) }
+    public var shared: URL { scope.appendingPathComponent("shared", isDirectory: true) }
     public var legacyHomes: [URL] {
         ["chats", "clean"].map { siteScope.appendingPathComponent($0, isDirectory: true) }
             .filter { files.fileExists(atPath: $0.path) }
@@ -44,9 +54,10 @@ public struct CodexHistory {
     private let files = FileManager.default
     typealias Object = [String: Any]
 
-    public init(personal: URL, cli: URL, origin: String, memberID: Int? = nil) {
+    public init(personal: URL, cli: URL, origin: String, memberID: Int? = nil, personalSQLiteHome: URL? = nil) {
         self.personal = personal.resolvingSymlinksInPath()
         self.cli = cli
+        self.personalSQLiteHome = personalSQLiteHome?.resolvingSymlinksInPath() ?? self.personal
         let digest = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
         let site = self.personal.appendingPathComponent("switchbox", isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
@@ -58,13 +69,18 @@ public struct CodexHistory {
 
     private func environment(_ home: URL, key: String? = nil) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        for name in ["CODEX_SQLITE_HOME", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY",
+        for name in ["CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY",
                      "OPENAI_BASE_URL", "CODEX_ELECTRON_USER_DATA_PATH", "SUB2_CODEX_API_KEY",
                      "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH", "SWITCHBOX_MODEL_KEY"] {
             env.removeValue(forKey: name)
         }
         env["CODEX_HOME"] = home.path
-        env["SWITCHBOX_MODEL_KEY"] = key
+        if home == shared {
+            env["CODEX_API_KEY"] = key
+            env["CODEX_SQLITE_HOME"] = personalSQLiteHome.path
+        } else {
+            env["SWITCHBOX_MODEL_KEY"] = key
+        }
         return env
     }
 
@@ -168,7 +184,8 @@ public struct CodexHistory {
                     rawTs > 10_000_000_000 ? Date(timeIntervalSince1970: Double(rawTs) / 1000.0) : Date(timeIntervalSince1970: Double(rawTs))
                 }
                 return Chat(id: id, title: row["name"] as? String ?? row["preview"] as? String ?? "未命名聊天",
-                            path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "", updatedAt: updatedAt)
+                            path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "",
+                            updatedAt: updatedAt, provider: row["modelProvider"] as? String)
             }
     }
 
@@ -176,6 +193,47 @@ public struct CodexHistory {
         guard legacyHomes.contains(home), hasNoSymlinkBelowPersonal(home) else { throw Failure.history }
         var seen = Set<UUID>()
         return try storedChats(in: home).filter { seen.insert($0.id).inserted }
+    }
+
+    public func memberChats() throws -> [MemberChat] {
+        var rows: [MemberChat] = []
+        for home in [team, clean] where ownsMemberHome(home) {
+            rows += try storedChats(in: home).map { MemberChat(chat: $0, home: home) }
+        }
+        var seen = Set<UUID>()
+        return rows.sorted { ($0.chat.updatedAt ?? .distantPast) > ($1.chat.updatedAt ?? .distantPast) }
+            .filter { seen.insert($0.chat.id).inserted }
+    }
+
+    public func ownsMemberHome(_ home: URL) -> Bool {
+        scope != siteScope && (home == team || home == clean) && hasNoSymlinkBelowPersonal(home)
+    }
+
+    public func copyMemberChatToOfficial(id: UUID, from home: URL) throws {
+        guard ownsMemberHome(home) else { throw Failure.history }
+        let source = try storedChats(in: home)
+        guard let chat = source.first(where: { $0.id == id }) else { throw Failure.history }
+        guard try !storedChats(in: personal).contains(where: { $0.id == id }) else { throw Failure.officialConflict }
+        let paths = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+        _ = try transfer(chat, source: rollout(chat.path), paths: paths, destinationHome: personal,
+                         provider: "openai", preserveDestination: true)
+    }
+
+    public func prepareSharedHistory() throws {
+        guard scope != siteScope, hasNoSymlinkBelowPersonal(shared) else { throw Failure.history }
+        try files.createDirectory(at: shared, withIntermediateDirectories: true)
+        for folder in ["sessions", "archived_sessions"] {
+            let target = personal.appendingPathComponent(folder, isDirectory: true)
+            let link = shared.appendingPathComponent(folder, isDirectory: true)
+            guard hasNoSymlinkBelowPersonal(target) else { throw Failure.history }
+            try files.createDirectory(at: target, withIntermediateDirectories: true)
+            if let destination = try? files.destinationOfSymbolicLink(atPath: link.path) {
+                guard destination == target.path else { throw Failure.history }
+            } else {
+                guard !files.fileExists(atPath: link.path) else { throw Failure.history }
+                try files.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+            }
+        }
     }
 
     public func validateLegacyRecovery(from home: URL) throws {
@@ -226,7 +284,7 @@ public struct CodexHistory {
                 }.first
                 chats.append(Chat(id: id, title: title ?? path.deletingPathExtension().lastPathComponent,
                                   path: path, project: payload["cwd"] as? String ?? "",
-                                  updatedAt: info.contentModificationDate))
+                                  updatedAt: info.contentModificationDate, provider: payload["model_provider"] as? String))
             }
         }
         return chats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
@@ -361,13 +419,16 @@ public struct CodexHistory {
             return String(decoding: data, as: UTF8.self)
         }.value
         try Task.checkCancellation()
-        guard let range = versionText.range(of: #"[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression) else {
+        guard let version = Self.catalogClientVersion(versionText) else {
             throw CodexIdentity.DesktopFailure.version
         }
-        guard let url = URL(string: origin + "/v1/models?client_version=" + String(versionText[range])) else { throw Failure.catalog }
+        var components = URLComponents(string: origin + "/v1/models")
+        components?.queryItems = [URLQueryItem(name: "client_version", value: version)]
+        guard let url = components?.url else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var query = URLRequest(url: url, timeoutInterval: 12)
+        var query = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        query.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         query.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         let (catalog, response) = try await session.data(for: query)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -381,15 +442,37 @@ public struct CodexHistory {
         }
         guard let defaultModel = available.first else { throw Failure.catalog }
         try Task.checkCancellation()
-        let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel)
+        let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel,
+                                           sharedHistory: home == shared)
         return PreparedConfiguration(home: home, catalog: catalog, config: config)
     }
 
-    public static func renderConfig(home: URL, origin: String, defaultModel: String) throws -> Data {
+    static func catalogClientVersion(_ output: String) -> String? {
+        let parts = output.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 2, parts[0] == "codex-cli",
+              parts[1].range(of: #"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$"#,
+                             options: .regularExpression) != nil else { return nil }
+        return String(parts[1])
+    }
+
+    public static func renderConfig(home: URL, origin: String, defaultModel: String, sharedHistory: Bool = false) throws -> Data {
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let catalogPath = String(decoding: try encoder.encode(catalogURL.path), as: UTF8.self)
+        if sharedHistory {
+            return Data("""
+            model_provider = "openai"
+            model = "\(defaultModel)"
+            model_catalog_json = \(catalogPath)
+            openai_base_url = "\(origin)/v1"
+            forced_login_method = "api"
+            cli_auth_credentials_store = "ephemeral"
+
+            [shell_environment_policy]
+            exclude = ["CODEX_API_KEY", "SWITCHBOX_MODEL_KEY"]
+            """.utf8)
+        }
         // Always point custom providers at the local switchbox-models.json snapshot written on
         // launch; Codex CLI >= 0.173 returns an empty model/list when only model_catalog_url is
         // set with requires_openai_auth = false.
@@ -457,7 +540,8 @@ public struct CodexHistory {
                 if let prior, prior.hasPath {
                     migrate = prior.pending
                 } else {
-                    migrate = try transfer(chat, source: rollout(chat.path), paths: paths, preserveDestination: legacyHome != nil)
+                    migrate = try transfer(chat, source: rollout(chat.path), paths: paths, destinationHome: team,
+                                           provider: "switchbox-team", preserveDestination: legacyHome != nil)
                 }
                 prepared.append((chat, id, migrate))
             } catch { result.failed[chat.id] = error.localizedDescription }
@@ -542,15 +626,20 @@ public struct CodexHistory {
         return parent + source.lines.prefix(max(0, end - limit))
     }
 
-    private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL], preserveDestination: Bool) throws -> Bool {
+    private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL], destinationHome: URL,
+                          provider: String, preserveDestination: Bool) throws -> Bool {
         guard ((source.payload["id"] ?? source.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
         var (metadata, payload, _) = source
         let paginated = payload["history_mode"] as? String == "paginated" || payload["history_base"] != nil
-        payload["model_provider"] = "switchbox-team"
+        payload["model_provider"] = provider
         payload["account_scoped"] = false
         payload.removeValue(forKey: "history_base")
         payload.removeValue(forKey: "history_mode")
-        if paginated { payload["switchbox_migration_pending"] = true }
+        if provider == "switchbox-team", paginated {
+            payload["switchbox_migration_pending"] = true
+        } else {
+            payload.removeValue(forKey: "switchbox_migration_pending")
+        }
         metadata["payload"] = payload
         var data = try JSONSerialization.data(withJSONObject: metadata)
         data.append(10)
@@ -559,7 +648,7 @@ public struct CodexHistory {
                var entry = try? JSONSerialization.jsonObject(with: line) as? Object,
                var event = entry["payload"] as? Object, event["type"] as? String == "thread_settings_applied",
                var settings = event["thread_settings"] as? Object {
-                settings["model_provider_id"] = "switchbox-team"
+                settings["model_provider_id"] = provider
                 event["thread_settings"] = settings
                 entry["payload"] = event
                 line = try JSONSerialization.data(withJSONObject: entry)
@@ -572,7 +661,8 @@ public struct CodexHistory {
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.timeZone = TimeZone(secondsFromGMT: 0)
         clock.dateFormat = "yyyy/MM/dd"
-        let directory = team.appendingPathComponent("sessions/" + clock.string(from: Date()))
+        let directory = destinationHome.appendingPathComponent("sessions/" + clock.string(from: Date()))
+        try Task.checkCancellation()
         if preserveDestination, !hasNoSymlinkBelowPersonal(directory) { throw Failure.history }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(chat.path.lastPathComponent)

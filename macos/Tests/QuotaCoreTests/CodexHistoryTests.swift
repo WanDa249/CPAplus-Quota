@@ -86,6 +86,141 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacy.team.appendingPathComponent("legacy.jsonl")), fixture)
     }
 
+    func testCurrentMemberHistoryIncludesBothHomesAndCopiesOneChatToOfficial() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let cli = root.appendingPathComponent("unused")
+        let origin = "https://fixture.invalid"
+        let history = CodexHistory(personal: root, cli: cli, origin: origin, memberID: 17)
+        let other = CodexHistory(personal: root, cli: cli, origin: origin, memberID: 18)
+        let legacy = CodexHistory(personal: root, cli: cli, origin: origin)
+        let cleanID = try XCTUnwrap(UUID(uuidString: "0191f2d4-3412-7123-8123-123456789abd"))
+        let made = try writeChat(cleanID.uuidString.lowercased(), title: "synthetic clean",
+                                 root: history.clean, provider: "switchbox-team")
+        let importedID = "0191f2d4-3413-7123-8123-123456789abd"
+        _ = try writeChat(importedID, title: "synthetic imported", root: history.team)
+        _ = try writeChat("0191f2d4-3414-7123-8123-123456789abd", title: "other member", root: other.clean)
+        _ = try writeChat("0191f2d4-3415-7123-8123-123456789abd", title: "unclaimed legacy", root: legacy.team)
+        let config = history.personal.appendingPathComponent("config.toml")
+        let syntheticConfig = Data("""
+        model = "gpt-5.4"
+        cli_auth_credentials_store = "ephemeral"
+        openai_base_url = "http://127.0.0.1:1/v1"
+        """.utf8)
+        try syntheticConfig.write(to: config)
+        let before = try Data(contentsOf: made)
+
+        let rows = try history.memberChats()
+        XCTAssertEqual(Set(rows.map { $0.chat.id.uuidString.lowercased() }), [cleanID.uuidString.lowercased(), importedID])
+        XCTAssertEqual(rows.first(where: { $0.chat.id == cleanID })?.home, history.clean)
+        XCTAssertThrowsError(try history.copyMemberChatToOfficial(id: cleanID, from: other.clean))
+        try history.copyMemberChatToOfficial(id: cleanID, from: history.clean)
+        let entries = try XCTUnwrap(files.enumerator(atPath: history.personal.appendingPathComponent("sessions").path))
+        let copied = try XCTUnwrap(entries.compactMap { $0 as? String }.first { $0.hasSuffix(".jsonl") })
+        let output = history.personal.appendingPathComponent("sessions/" + copied)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(
+            try Data(contentsOf: output).prefix { $0 != 10 }
+        )) as? [String: Any])["payload"] as? [String: Any]
+        XCTAssertEqual(payload?["id"] as? String, cleanID.uuidString.lowercased())
+        XCTAssertEqual(payload?["model_provider"] as? String, "openai")
+        let copiedBytes = try Data(contentsOf: output)
+        XCTAssertThrowsError(try history.copyMemberChatToOfficial(id: cleanID, from: history.clean))
+        XCTAssertEqual(try Data(contentsOf: output), copiedBytes)
+        if let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] {
+            let official = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable), origin: origin)
+            let resumed = try official.request(official.personal, "thread/resume", [
+                "threadId": cleanID.uuidString.lowercased(), "modelProvider": "openai"
+            ])
+            let thread = try XCTUnwrap(resumed["thread"] as? [String: Any])
+            XCTAssertEqual(thread["id"] as? String, cleanID.uuidString.lowercased())
+            let response = String(decoding: try JSONSerialization.data(withJSONObject: resumed), as: UTF8.self)
+            XCTAssertTrue(response.contains("synthetic clean"))
+            XCTAssertFalse(response.contains("synthetic imported"))
+        }
+        XCTAssertEqual(try Data(contentsOf: made), before)
+        XCTAssertEqual(try Data(contentsOf: config), syntheticConfig)
+    }
+
+    func testCatalogUsesCompleteCodexVersionWithoutAcceptingExtraArguments() {
+        XCTAssertEqual(CodexHistory.catalogClientVersion("codex-cli 0.177.4\n"), "0.177.4")
+        XCTAssertEqual(CodexHistory.catalogClientVersion("codex-cli 0.179.0-alpha.5.1\r\n"), "0.179.0-alpha.5.1")
+        XCTAssertNil(CodexHistory.catalogClientVersion("codex-cli 0.179.0&target=other"))
+        XCTAssertNil(CodexHistory.catalogClientVersion("other-cli 0.179.0"))
+    }
+
+    func testSharedHistoryKeepsTwoConfigurationsAndOneHistoryLocation() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let origin = "https://fixture.invalid"
+        let cli = root.appendingPathComponent("unused")
+        let history = CodexHistory(personal: root, cli: cli, origin: origin, memberID: 17)
+        let unclaimed = CodexHistory(personal: root, cli: cli, origin: origin)
+        let id = "0191f2d4-3412-7123-8123-123456789abd"
+        let original = try writeChat(id, title: "one synthetic history", root: history.personal)
+        let config = history.personal.appendingPathComponent("config.toml")
+        let originalConfig = Data("model = \"original\"".utf8)
+        try originalConfig.write(to: config)
+        XCTAssertThrowsError(try unclaimed.prepareSharedHistory())
+
+        try history.prepareSharedHistory()
+        try history.prepareSharedHistory()
+        for folder in ["sessions", "archived_sessions"] {
+            XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent(folder).path),
+                           history.personal.appendingPathComponent(folder).path)
+        }
+        let teamView = history.shared.appendingPathComponent("sessions/2024/09/13/" + original.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: teamView))
+        let context = history.launchEnvironment(home: history.shared, key: "synthetic-only")
+        XCTAssertEqual(context["CODEX_HOME"], history.shared.path)
+        XCTAssertEqual(context["CODEX_SQLITE_HOME"], history.personal.path)
+        XCTAssertEqual(context["CODEX_API_KEY"], "synthetic-only")
+        XCTAssertNil(context["OPENAI_API_KEY"])
+        XCTAssertNil(context["SWITCHBOX_MODEL_KEY"])
+        let rendered = String(decoding: try CodexHistory.renderConfig(
+            home: history.shared, origin: origin, defaultModel: "synthetic-model", sharedHistory: true
+        ), as: UTF8.self)
+        XCTAssertTrue(rendered.contains("model_provider = \"openai\""))
+        XCTAssertTrue(rendered.contains("openai_base_url = \"https://fixture.invalid/v1\""))
+        XCTAssertTrue(rendered.contains("forced_login_method = \"api\""))
+        XCTAssertTrue(rendered.contains("cli_auth_credentials_store = \"ephemeral\""))
+        XCTAssertFalse(rendered.contains("synthetic-only"))
+        XCTAssertEqual(try Data(contentsOf: config), originalConfig)
+        XCTAssertNil(history.launchEnvironment(home: history.team, key: "synthetic-only")["CODEX_API_KEY"])
+    }
+
+    func testSharedHistoryResumesFromTeamAndOfficialWithoutCopying() throws {
+        guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
+            throw XCTSkip("Requires the Codex CLI fixture.")
+        }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        let id = "0191f2d4-3412-7123-8123-123456789abd"
+        let title = "one synthetic shared conversation"
+        let original = try writeChat(id, title: title, root: history.personal)
+        try history.prepareSharedHistory()
+        let config = """
+        model_provider = "openai"
+        model = "gpt-5.4"
+        openai_base_url = "http://127.0.0.1:1/v1"
+        cli_auth_credentials_store = "ephemeral"
+        """
+        for home in [history.shared, history.personal] {
+            try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+            let resumed = try history.request(home, "thread/resume", ["threadId": id, "modelProvider": "openai"],
+                                              key: home == history.shared ? "synthetic-team-only" : nil)
+            let thread = try XCTUnwrap(resumed["thread"] as? [String: Any])
+            XCTAssertEqual(thread["id"] as? String, id)
+            XCTAssertTrue(String(decoding: try JSONSerialization.data(withJSONObject: resumed), as: UTF8.self).contains(title))
+        }
+        let link = history.shared.appendingPathComponent("sessions/2024/09/13/" + original.lastPathComponent)
+        XCTAssertEqual(link.resolvingSymlinksInPath().path, original.resolvingSymlinksInPath().path)
+    }
+
     func testConfigurationRestorePreservesPreviousFilesAndPersonalHistory() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -241,7 +376,7 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(rendered.contains("requires_openai_auth = false"))
     }
 
-    private func writeChat(_ id: String, title: String, root: URL) throws -> URL {
+    private func writeChat(_ id: String, title: String, root: URL, provider: String = "openai") throws -> URL {
         let timestamp = "2024-09-13T09:00:00.000Z"
         let folder = root.appendingPathComponent("sessions/2024/09/13")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -249,7 +384,7 @@ final class CodexHistoryTests: XCTestCase {
         let entries: [(String, [String: Any])] = [
             ("session_meta", ["id": id, "timestamp": timestamp, "cwd": root.path,
                               "originator": "codex_cli_rs", "cli_version": "0.173.0",
-                              "source": "cli", "model_provider": "openai"]),
+                              "source": "cli", "model_provider": provider]),
             ("event_msg", ["type": "user_message", "message": title]),
             ("response_item", ["type": "message", "role": "user",
                                "content": [["type": "input_text", "text": title]]]),
