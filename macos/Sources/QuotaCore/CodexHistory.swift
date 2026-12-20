@@ -26,12 +26,13 @@ public struct CodexHistory {
     }
 
     public enum Failure: LocalizedError {
-        case history, officialConflict, catalog, launch, switchInProgress, configurationRecovery
+        case history, officialConflict, catalog, noUsableModels, launch, switchInProgress, configurationRecovery
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
             case .officialConflict: return "官方历史中已有同一会话 ID。已保留两个空间里的记录。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
+            case .noUsableModels: return "当前设备暂无可用模型。请稍后刷新重试。"
             case .launch: return "团队 Codex 启动后立即退出。请检查官方 Codex 是否可正常打开，再重试团队连接。"
             case .switchInProgress: return "上一次 Codex 切换正在收尾，请稍后重试。"
             case .configurationRecovery: return "未能恢复团队 Codex 配置。个人环境未修改，请检查团队目录权限后重试。"
@@ -75,9 +76,11 @@ public struct CodexHistory {
             env.removeValue(forKey: name)
         }
         env["CODEX_HOME"] = home.path
+        if home == personal || home == shared {
+            env["CODEX_SQLITE_HOME"] = personalSQLiteHome.path
+        }
         if home == shared {
             env["CODEX_API_KEY"] = key
-            env["CODEX_SQLITE_HOME"] = personalSQLiteHome.path
         } else {
             env["SWITCHBOX_MODEL_KEY"] = key
         }
@@ -209,14 +212,39 @@ public struct CodexHistory {
         scope != siteScope && (home == team || home == clean) && hasNoSymlinkBelowPersonal(home)
     }
 
-    public func copyMemberChatToOfficial(id: UUID, from home: URL) throws {
-        guard ownsMemberHome(home) else { throw Failure.history }
+    public func copyChatToSharedHistory(id: UUID, from home: URL, confirmedLegacy: Bool = false) throws {
+        if confirmedLegacy {
+            try validateLegacyRecovery(from: home)
+        } else {
+            guard ownsMemberHome(home) else { throw Failure.history }
+        }
         let source = try storedChats(in: home)
         guard let chat = source.first(where: { $0.id == id }) else { throw Failure.history }
         guard try !storedChats(in: personal).contains(where: { $0.id == id }) else { throw Failure.officialConflict }
         let paths = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
         _ = try transfer(chat, source: rollout(chat.path), paths: paths, destinationHome: personal,
-                         provider: "openai", preserveDestination: true)
+                         provider: "openai", preserveDestination: true, preserveArchive: true)
+    }
+
+    // Verified member history joins the canonical store when switching providers.
+    // Previously migrated UUIDs already belong to that store and are left intact.
+    public func migrateVerifiedChatsToSharedHistory() throws {
+        var canonicalIDs = Set(try storedChats(in: personal).map(\.id))
+        var history: [MemberChat] = []
+        var pathsByHome: [URL: [UUID: URL]] = [:]
+        for home in [team, clean] where ownsMemberHome(home) {
+            let source = try storedChats(in: home)
+            pathsByHome[home] = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            history += source.map { MemberChat(chat: $0, home: home) }
+        }
+        for row in history.sorted(by: { ($0.chat.updatedAt ?? .distantPast) > ($1.chat.updatedAt ?? .distantPast) }) {
+            let chat = row.chat
+            guard !canonicalIDs.contains(chat.id) else { continue }
+            try Task.checkCancellation()
+            _ = try transfer(chat, source: rollout(chat.path), paths: pathsByHome[row.home] ?? [:],
+                             destinationHome: personal, provider: "openai", preserveDestination: true, preserveArchive: true)
+            canonicalIDs.insert(chat.id)
+        }
     }
 
     public func prepareSharedHistory() throws {
@@ -434,17 +462,20 @@ public struct CodexHistory {
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let manifest = try JSONSerialization.jsonObject(with: catalog) as? Object,
               let models = manifest["models"] as? [Object] else { throw Failure.catalog }
-        let available = models.compactMap { item -> String? in
+        let available = models.filter { item in
             guard item["visibility"] == nil || item["visibility"] as? String == "list",
-                  let slug = item["slug"] as? String,
-                  slug.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
-            return slug
+                  item["supported_in_api"] as? Bool != false,
+                  let slug = item["slug"] as? String else { return false }
+            return slug.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil
         }
-        guard let defaultModel = available.first else { throw Failure.catalog }
+        guard let defaultModel = available.first?["slug"] as? String else { throw Failure.noUsableModels }
+        var usableManifest = manifest
+        usableManifest["models"] = available
+        let usableCatalog = try JSONSerialization.data(withJSONObject: usableManifest)
         try Task.checkCancellation()
         let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel,
                                            sharedHistory: home == shared)
-        return PreparedConfiguration(home: home, catalog: catalog, config: config)
+        return PreparedConfiguration(home: home, catalog: usableCatalog, config: config)
     }
 
     static func catalogClientVersion(_ output: String) -> String? {
@@ -627,7 +658,7 @@ public struct CodexHistory {
     }
 
     private func transfer(_ chat: Chat, source: Rollout, paths: [UUID: URL], destinationHome: URL,
-                          provider: String, preserveDestination: Bool) throws -> Bool {
+                          provider: String, preserveDestination: Bool, preserveArchive: Bool = false) throws -> Bool {
         guard ((source.payload["id"] ?? source.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id else { throw Failure.history }
         var (metadata, payload, _) = source
         let paginated = payload["history_mode"] as? String == "paginated" || payload["history_base"] != nil
@@ -661,7 +692,8 @@ public struct CodexHistory {
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.timeZone = TimeZone(secondsFromGMT: 0)
         clock.dateFormat = "yyyy/MM/dd"
-        let directory = destinationHome.appendingPathComponent("sessions/" + clock.string(from: Date()))
+        let archived = preserveArchive && chat.path.deletingLastPathComponent().lastPathComponent == "archived_sessions"
+        let directory = destinationHome.appendingPathComponent(archived ? "archived_sessions" : "sessions/" + clock.string(from: Date()))
         try Task.checkCancellation()
         if preserveDestination, !hasNoSymlinkBelowPersonal(directory) { throw Failure.history }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)

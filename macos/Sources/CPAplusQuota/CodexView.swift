@@ -15,7 +15,6 @@ struct CodexView: View {
     var store: QuotaStore? = nil
     var sessionID: UUID? = nil
     var openOfficial: (() -> Void)? = nil
-    var openOfficialChat: ((UUID) -> Void)? = nil
     var preselectedDeviceID: Int? = nil
     var confirmQuit: () -> Bool = { true }
     let close: () -> Void
@@ -23,7 +22,6 @@ struct CodexView: View {
     @State private var chats: [CodexHistory.Chat] = []
     @State private var memberChatHomes: [UUID: URL] = [:]
     @State private var memberHistoryUnavailable = false
-    @State private var sharedHistoryEnabled = false
     @State private var reloadHistory = UUID()
     @State private var selected = Set<UUID>()
     @State private var search = ""
@@ -57,22 +55,7 @@ struct CodexView: View {
         }
     }
 
-    private var selectedMemberChat: CodexHistory.Chat? {
-        guard selected.count == 1, let id = selected.first, memberChatHomes[id] != nil else { return nil }
-        return chats.first { $0.id == id }
-    }
-
-    private var opensPersonalHistoryInPlace: Bool { sharedHistoryEnabled && (!showHistory || legacySource == nil) }
-
-    private var selectedOfficialChat: CodexHistory.Chat? {
-        guard opensPersonalHistoryInPlace, selected.count == 1, let id = selected.first,
-              memberChatHomes[id] == nil else { return nil }
-        return chats.first { $0.id == id && $0.provider == "openai" }
-    }
-
-    private func sharedHistoryPreference(_ memberID: Int) -> String {
-        "codexSharedHistory:\(origin):\(memberID)"
-    }
+    private var usesSharedHistory: Bool { store?.memberMode == true }
 
     private var selectedOption: MemberAPI.CodexDeviceOption? {
         guard let selectedOptionID else { return nil }
@@ -420,26 +403,12 @@ struct CodexView: View {
                     .labelsHidden()
                     .frame(width: 214)
                 }
-                if store?.memberMode == true {
-                    Toggle("与官方 Codex 共用聊天历史", isOn: Binding(get: { sharedHistoryEnabled }, set: { enable in
-                        if enable {
-                            let alert = NSAlert()
-                            alert.messageText = "与官方 Codex 共用本机历史？"
-                            alert.informativeText = "新对话会保存到官方 Codex 的本机历史。续聊时，所选对话会随请求发往当前使用的服务。两边继续使用各自的登录与配置。"
-                            alert.addButton(withTitle: "共用历史")
-                            alert.addButton(withTitle: "取消")
-                            guard alert.runModal() == .alertFirstButtonReturn else { return }
-                        }
-                        sharedHistoryEnabled = enable
-                        selected.removeAll()
-                        chats = []
-                        loaded = false
-                        reloadHistory = UUID()
-                    }))
-                    .disabled(scanning || busy || checkingDesktop)
-                }
                 if showHistory {
                     VStack(alignment: .leading, spacing: 9) {
+                        if usesSharedHistory {
+                            Text("续聊时会将所选聊天的上下文发给当前连接的服务。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if !legacyHomes.isEmpty {
                             Picker("聊天来源", selection: Binding(get: { legacySource }, set: { source in
                                 selected.removeAll()
@@ -450,16 +419,16 @@ struct CodexView: View {
                                 legacySource = source
                                 reloadHistory = UUID()
                             })) {
-                                Text("个人与当前团队").tag(Optional<URL>.none)
+                                Text("聊天记录").tag(Optional<URL>.none)
                                 ForEach(legacyHomes, id: \.self) { home in
-                                    Text(home.lastPathComponent == "clean" ? "旧团队 · 新建对话" : "旧团队 · 导入后续聊")
+                                    Text(home.lastPathComponent == "clean" ? "恢复旧版新建对话" : "恢复旧版导入记录")
                                         .tag(Optional(home))
                                 }
                             }
                             .disabled(scanning || busy)
                         }
                         if memberHistoryUnavailable && legacySource == nil {
-                            Text("暂时无法验证当前团队账号，已显示可读取的个人历史。")
+                            Text("暂时无法验证旧会话归属，已显示共用的本机聊天记录。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if scanning {
@@ -494,13 +463,12 @@ struct CodexView: View {
                                     .background(selected.isEmpty ? Color.primary.opacity(0.055) : AtelierTheme.BannerTone.info.fill)
                                     .clipShape(Capsule())
                                 Spacer()
-                                Button("全选可导入") {
-                                    selected = selected.filter { memberChatHomes[$0] == nil }
-                                    selected.formUnion(visible.filter { memberChatHomes[$0.id] == nil }.map(\.id))
+                                if !usesSharedHistory {
+                                    Button("全选结果") { selected.formUnion(visible.map(\.id)) }
+                                        .font(.caption)
+                                        .buttonStyle(MacHoverMenuButtonStyle())
+                                        .disabled(visible.isEmpty || busy)
                                 }
-                                    .font(.caption)
-                                    .buttonStyle(MacHoverMenuButtonStyle())
-                                .disabled(opensPersonalHistoryInPlace || !visible.contains { memberChatHomes[$0.id] == nil } || busy)
                                 Button("清空") { selected.removeAll() }
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -515,10 +483,9 @@ struct CodexView: View {
                                         MacSelectableRow(selected: isSelected, disabled: busy) {
                                             if isSelected {
                                                 selected.remove(chat.id)
-                                            } else if memberChatHomes[chat.id] != nil || opensPersonalHistoryInPlace {
+                                            } else if usesSharedHistory {
                                                 selected = [chat.id]
                                             } else {
-                                                selected = selected.filter { memberChatHomes[$0] == nil }
                                                 selected.insert(chat.id)
                                             }
                                         } content: {
@@ -533,9 +500,6 @@ struct CodexView: View {
                                                             .font(.callout.weight(isSelected ? .medium : .regular))
                                                             .foregroundStyle(.primary)
                                                             .lineLimit(1)
-                                                        if memberChatHomes[chat.id] != nil {
-                                                            Text("团队").font(.caption2).foregroundStyle(.secondary)
-                                                        }
                                                         Spacer(minLength: 4)
                                                         if let updatedAt = chat.updatedAt {
                                                             Text(updatedAt.formatted(date: .abbreviated, time: .shortened))
@@ -590,8 +554,8 @@ struct CodexView: View {
                             .foregroundStyle(AtelierTheme.accent)
                             .padding(.top, 1.5)
                         VStack(alignment: .leading, spacing: 2.5) {
-                            Text(sharedHistoryEnabled ? "共用聊天历史" : "独立团队空间").font(.callout.weight(.medium))
-                            Text(sharedHistoryEnabled ? "新聊天也会出现在官方 Codex 中。" : "启动全新团队会话，不读取也不修改本机个人聊天记录。")
+                            Text("新建对话").font(.callout.weight(.medium))
+                            Text(usesSharedHistory ? "对话保存在 Codex 的本机历史中。" : "启动全新会话。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -606,7 +570,7 @@ struct CodexView: View {
                 if !legacyHomes.isEmpty {
                     MacHairlineDivider()
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("旧版目录未记录成员归属。确认源聊天属于当前账号后，可在「历史聊天」中复制到此账号的独立目录。")
+                        Text("旧版目录未记录成员归属。确认源聊天属于当前账号后，可在「历史聊天」中恢复到共用的聊天记录。")
                             .font(.caption).foregroundStyle(.secondary)
                         Button {
                             NSWorkspace.shared.activateFileViewerSelecting(legacyHomes)
@@ -660,13 +624,8 @@ struct CodexView: View {
                     .disabled(loadingDevices || scanning)
                 }
                 Spacer()
-                if imported != nil || canReopenOfficial || (selectedMemberChat != nil && openOfficialChat != nil) {
+                if imported != nil || canReopenOfficial {
                     Menu("更多") {
-                        if selectedMemberChat != nil, openOfficialChat != nil {
-                            Button("复制并在官方 Codex 续聊") {
-                                activeTask = Task { await copyToOfficial() }
-                            }
-                        }
                         if let imported {
                             Button("打开已导入聊天") {
                                 activeTask = Task { await open(reopening: imported) }
@@ -682,9 +641,8 @@ struct CodexView: View {
                     Button("重新检测") { Task { await initialLoad() } }
                         .buttonStyle(AtelierPrimaryButton()).keyboardShortcut(.defaultAction)
                 } else {
-                    Button(selectedMemberChat != nil ? "继续团队聊天" :
-                           (selected.isEmpty ? "新建团队对话" :
-                            (selectedOfficialChat != nil ? "续聊" : "导入并续聊（\(selected.count) 条）"))) {
+                    Button(selected.isEmpty ? "新建对话" :
+                           (usesSharedHistory ? "继续对话" : "导入并续聊（\(selected.count) 条）")) {
                         activeTask = Task { await open() }
                     }
                     .buttonStyle(AtelierPrimaryButton())
@@ -782,10 +740,6 @@ struct CodexView: View {
                     chats = []
                     selected.removeAll()
                 }
-                if let store, let sessionID, let memberID = try? await store.codexMemberID(session: sessionID, origin: origin) {
-                    try checkSession()
-                    sharedHistoryEnabled = Brand.defaults.bool(forKey: sharedHistoryPreference(memberID))
-                }
             }
         } catch let issue as CodexIdentity.DesktopFailure {
             desktopIssue = issue
@@ -845,7 +799,6 @@ struct CodexView: View {
             let cli = try CodexIdentity.bundledCLI(in: app)
             try checkSession()
             let source = legacySource
-            let preferPersonal = opensPersonalHistoryInPlace
             var memberID: Int?
             if source == nil, let store, store.memberMode, let sessionID {
                 memberID = try? await store.codexMemberID(session: sessionID, origin: origin)
@@ -858,9 +811,8 @@ struct CodexView: View {
                 let memberRows = try history.memberChats()
                 let personal = try history.chats()
                 let personalIDs = Set(personal.map(\.id))
-                let displayedMember = preferPersonal ? memberRows.filter { !personalIDs.contains($0.chat.id) } : memberRows
-                let memberIDs = Set(displayedMember.map { $0.chat.id })
-                return ((displayedMember.map(\.chat) + personal.filter { !memberIDs.contains($0.id) })
+                let displayedMember = memberRows.filter { !personalIDs.contains($0.chat.id) }
+                return ((displayedMember.map(\.chat) + personal)
                     .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }, displayedMember)
             }.value
             try checkSession()
@@ -896,50 +848,12 @@ struct CodexView: View {
         return (resolved.deviceID, resolved.key)
     }
 
-    @MainActor private func copyToOfficial() async {
-        guard !busy, let chat = selectedMemberChat, let home = memberChatHomes[chat.id],
-              let store, let sessionID, let openOfficialChat else { return }
-        let alert = NSAlert()
-        alert.messageText = "在官方 Codex 中继续？"
-        alert.informativeText = "将所选聊天复制到个人 Codex。团队原记录会保留。之后的续聊会使用官方 Codex 登录的账号。"
-        alert.addButton(withTitle: "复制并打开")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        busy = true
-        status = ""
-        failedStep = nil
-        var operation: UUID?
-        defer {
-            if let operation { store.endCodexSwitch(operation) }
-            activeTask = nil
-            busy = false
-        }
-        do {
-            operation = try store.beginCodexSwitch(session: sessionID, origin: origin)
-            let app = try await CodexIdentity.verifiedDesktop()
-            let memberID = try await store.codexMemberID(session: sessionID, origin: origin)
-            try checkSession()
-            let history = try makeHistory(cli: CodexIdentity.bundledCLI(in: app), memberID: memberID)
-            let copy = Task.detached { try history.copyMemberChatToOfficial(id: chat.id, from: home) }
-            try await withTaskCancellationHandler(operation: { try await copy.value }, onCancel: { copy.cancel() })
-            try checkSession()
-            openOfficialChat(chat.id)
-        } catch is CancellationError {
-            status = "已取消打开官方 Codex。"
-        } catch {
-            status = error.localizedDescription
-        }
-    }
-
     @MainActor private func open(reopening: UUID? = nil) async {
         guard !busy else { return }
-        let existing = showHistory && reopening == nil ? selectedMemberChat : nil
-        let existingHome = existing.flatMap { memberChatHomes[$0.id] }
-        let sharedTarget = showHistory ? selectedOfficialChat?.id : nil
-        let useShared = reopening == nil && existing == nil && opensPersonalHistoryInPlace &&
-            (selected.isEmpty || sharedTarget != nil || !showHistory)
-        let choices = showHistory && reopening == nil && existing == nil && !useShared
-            ? chats.filter { selected.contains($0.id) } : []
+        let useShared = usesSharedHistory
+        let choices = showHistory && reopening == nil ? chats.filter { selected.contains($0.id) } : []
+        let sharedChat = useShared ? choices.first : nil
+        let existingHome = sharedChat.flatMap { memberChatHomes[$0.id] }
         let recoverySource = choices.isEmpty ? nil : legacySource
         if recoverySource != nil {
             let alert = NSAlert()
@@ -994,8 +908,7 @@ struct CodexView: View {
             if let existingHome {
                 guard history.ownsMemberHome(existingHome) else { throw CodexHistory.Failure.history }
             }
-            let home = useShared ? history.shared :
-                (existingHome ?? (choices.isEmpty && reopening == nil ? history.clean : history.team))
+            let home = useShared ? history.shared : (choices.isEmpty && reopening == nil ? history.clean : history.team)
             if let recoverySource {
                 try history.validateLegacyRecovery(from: recoverySource)
             }
@@ -1025,10 +938,20 @@ struct CodexView: View {
 
             currentStepId = "config"
             updateStep("config", state: .active, detail: "在独立目录写入团队配置")
-            if useShared { try history.prepareSharedHistory() }
+            if useShared {
+                try history.prepareSharedHistory()
+                let recover = Task.detached {
+                    if let chat = sharedChat, let source = recoverySource {
+                        try history.copyChatToSharedHistory(id: chat.id, from: source, confirmedLegacy: true)
+                    }
+                    try history.migrateVerifiedChatsToSharedHistory()
+                }
+                try await withTaskCancellationHandler(operation: { try await recover.value }, onCancel: { recover.cancel() })
+                try checkSession()
+            }
             backup = try configuration.install()
             var importedIDs: [UUID] = []
-            if !choices.isEmpty {
+            if !useShared && !choices.isEmpty {
                 let importTask = Task.detached { try history.importChats(choices, key: connection.key, legacyHome: recoverySource) }
                 let result = try await withTaskCancellationHandler(operation: {
                     try await importTask.value
@@ -1051,16 +974,14 @@ struct CodexView: View {
                 importedIDs = result.imported
             }
             try checkSession()
-            updateStep("config", state: .done, detail: choices.isEmpty ? "团队配置已写入" : "已导入 \(importedIDs.count) 条聊天")
+            updateStep("config", state: .done, detail: useShared ? "共用聊天记录已就绪" :
+                (choices.isEmpty ? "团队配置已写入" : "已导入 \(importedIDs.count) 条聊天"))
 
             currentStepId = "launch"
             updateStep("launch", state: .active, detail: "拉起团队 Codex 桌面应用")
             try await launch(app, history: history, home: home, key: connection.key,
-                             target: reopening ?? existing?.id ?? sharedTarget ?? importedIDs.first)
+                             target: reopening ?? sharedChat?.id ?? importedIDs.first)
             backup = nil
-            if let memberID {
-                Brand.defaults.set(sharedHistoryEnabled, forKey: sharedHistoryPreference(memberID))
-            }
             if let id = connection.id, let store, let sessionID {
                 try store.bindCodexDevice(id: id, session: sessionID, origin: origin)
             }

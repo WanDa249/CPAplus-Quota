@@ -86,7 +86,7 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacy.team.appendingPathComponent("legacy.jsonl")), fixture)
     }
 
-    func testCurrentMemberHistoryIncludesBothHomesAndCopiesOneChatToOfficial() throws {
+    func testCurrentMemberHistoryMigratesBothHomesAndKeepsCanonicalCopies() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -114,10 +114,14 @@ final class CodexHistoryTests: XCTestCase {
         let rows = try history.memberChats()
         XCTAssertEqual(Set(rows.map { $0.chat.id.uuidString.lowercased() }), [cleanID.uuidString.lowercased(), importedID])
         XCTAssertEqual(rows.first(where: { $0.chat.id == cleanID })?.home, history.clean)
-        XCTAssertThrowsError(try history.copyMemberChatToOfficial(id: cleanID, from: other.clean))
-        try history.copyMemberChatToOfficial(id: cleanID, from: history.clean)
+        XCTAssertThrowsError(try history.copyChatToSharedHistory(id: cleanID, from: other.clean))
+        try history.migrateVerifiedChatsToSharedHistory()
+        try history.migrateVerifiedChatsToSharedHistory()
         let entries = try XCTUnwrap(files.enumerator(atPath: history.personal.appendingPathComponent("sessions").path))
-        let copied = try XCTUnwrap(entries.compactMap { $0 as? String }.first { $0.hasSuffix(".jsonl") })
+        let copiedRows = entries.compactMap { $0 as? String }.filter { $0.hasSuffix(".jsonl") }
+        XCTAssertEqual(copiedRows.count, 2)
+        XCTAssertTrue(copiedRows.contains { $0.contains(importedID) })
+        let copied = try XCTUnwrap(copiedRows.first { $0.contains(cleanID.uuidString.lowercased()) })
         let output = history.personal.appendingPathComponent("sessions/" + copied)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(
             try Data(contentsOf: output).prefix { $0 != 10 }
@@ -125,7 +129,7 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertEqual(payload?["id"] as? String, cleanID.uuidString.lowercased())
         XCTAssertEqual(payload?["model_provider"] as? String, "openai")
         let copiedBytes = try Data(contentsOf: output)
-        XCTAssertThrowsError(try history.copyMemberChatToOfficial(id: cleanID, from: history.clean))
+        XCTAssertThrowsError(try history.copyChatToSharedHistory(id: cleanID, from: history.clean))
         XCTAssertEqual(try Data(contentsOf: output), copiedBytes)
         if let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] {
             let official = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable), origin: origin)
