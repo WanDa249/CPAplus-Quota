@@ -608,6 +608,167 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 503, body: Data(#"{"error":{"message":"unavailable"}}"#.utf8)), .catalog)
     }
 
+    func testSharedHistoryLinksPersonalEcosystemWithoutDestroyingConflicts() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: root.appendingPathComponent("unused"),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        try files.createDirectory(at: history.personal.appendingPathComponent("vendor_imports/skills"), withIntermediateDirectories: true)
+        try files.createDirectory(at: history.shared.appendingPathComponent("skills"), withIntermediateDirectories: true)
+        let keepFile = history.shared.appendingPathComponent("skills/keep.txt")
+        try Data("keep-me".utf8).write(to: keepFile)
+        let agentsFile = history.personal.appendingPathComponent("AGENTS.md")
+        try Data("# Global Agents\n".utf8).write(to: agentsFile)
+        let overrideFile = history.personal.appendingPathComponent("AGENTS.override.md")
+        try Data("# Override\n".utf8).write(to: overrideFile)
+        let staleLink = history.shared.appendingPathComponent("rules")
+        try files.createSymbolicLink(atPath: staleLink.path, withDestinationPath: root.appendingPathComponent("missing-target").path)
+
+        try history.prepareSharedHistory()
+
+        // Existing non-empty shared/skills directory must be preserved without failing prepareSharedHistory.
+        XCTAssertEqual(try String(contentsOf: keepFile, encoding: .utf8), "keep-me")
+        XCTAssertNil(try? files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("skills").path))
+        // Other ecosystem paths must link cleanly to personal ~/.codex.
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("rules").path),
+                       history.personal.appendingPathComponent("rules").resolvingSymlinksInPath().path)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("vendor_imports/skills").path),
+                       history.personal.appendingPathComponent("vendor_imports/skills").resolvingSymlinksInPath().path)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("AGENTS.md").path),
+                       agentsFile.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("AGENTS.override.md").path),
+                       overrideFile.resolvingSymlinksInPath().path)
+
+        // Removing personal AGENTS.md must clean up the dangling symlink on next prepare.
+        try files.removeItem(at: agentsFile)
+        try history.prepareSharedHistory()
+        XCTAssertNil(try? files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("AGENTS.md").path))
+    }
+
+    func testRenderConfigMergesPersonalPreferencesAndMcpWhileEnforcingSwitchboxAuth() throws {
+        let home = URL(fileURLWithPath: "/tmp/switchbox-shared-fixture", isDirectory: true)
+        let personalTOML = """
+        model = "gpt-personal-old"
+        model_provider = "openai"
+        openai_base_url = "https://old.invalid/v1"
+        forced_login_method = "chatgpt"
+        cli_auth_credentials_store = "keyring"
+        profile = "work"
+        model_reasoning_effort = "high"
+        approval_policy = "on-request"
+        model_providers.openai.base_url = "https://dot.invalid/v1"
+        shell_environment_policy.exclude = ["OLD_ONLY"]
+
+        [shell_environment_policy]
+        inherit = "core"
+        exclude = ["SHOULD_DROP"]
+
+        [model_providers.openai]
+        name = "Old OpenAI"
+        base_url = "https://old-table.invalid/v1"
+
+        [model_providers.switchbox-team]
+        name = "Old Team"
+
+        [mcp_servers.demo]
+        command = "echo"
+        args = ["hello"]
+
+        [projects."/tmp/demo"]
+        trust_level = "trusted"
+
+        [features]
+        unified_exec = true
+        """
+        let rendered = String(decoding: try CodexHistory.renderConfig(
+            home: home,
+            origin: "https://sub2.example.invalid",
+            defaultModel: "gpt-5.4",
+            sharedHistory: true,
+            personalConfig: personalTOML
+        ), as: UTF8.self)
+
+        XCTAssertTrue(rendered.contains("model_provider = \"openai\""))
+        XCTAssertTrue(rendered.contains("model = \"gpt-5.4\""))
+        XCTAssertTrue(rendered.contains("openai_base_url = \"https://sub2.example.invalid/v1\""))
+        XCTAssertTrue(rendered.contains("cli_auth_credentials_store = \"file\""))
+        XCTAssertTrue(rendered.contains("model_reasoning_effort = \"high\""))
+        XCTAssertTrue(rendered.contains("approval_policy = \"on-request\""))
+        XCTAssertTrue(rendered.contains("[mcp_servers.demo]"))
+        XCTAssertTrue(rendered.contains("[projects.\"/tmp/demo\"]"))
+        XCTAssertTrue(rendered.contains("[features]"))
+        XCTAssertTrue(rendered.contains("exclude = [\"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]"))
+        // Personal auth/provider overrides must be stripped.
+        XCTAssertFalse(rendered.contains("gpt-personal-old"))
+        XCTAssertFalse(rendered.contains("forced_login_method"))
+        XCTAssertFalse(rendered.contains("keyring"))
+        XCTAssertFalse(rendered.contains("profile = \"work\""))
+        XCTAssertFalse(rendered.contains("old.invalid"))
+        XCTAssertFalse(rendered.contains("dot.invalid"))
+        XCTAssertFalse(rendered.contains("old-table.invalid"))
+        XCTAssertFalse(rendered.contains("SHOULD_DROP"))
+        XCTAssertFalse(rendered.contains("OLD_ONLY"))
+        XCTAssertFalse(rendered.contains("switchbox-team"))
+        // TOML ordering: preserved root keys must appear before [shell_environment_policy], tables after.
+        let effortRange = try XCTUnwrap(rendered.range(of: "model_reasoning_effort = \"high\""))
+        let envRange = try XCTUnwrap(rendered.range(of: "[shell_environment_policy]"))
+        let mcpRange = try XCTUnwrap(rendered.range(of: "[mcp_servers.demo]"))
+        XCTAssertLessThan(effortRange.lowerBound, envRange.lowerBound)
+        XCTAssertLessThan(envRange.lowerBound, mcpRange.lowerBound)
+
+        // Malformed personal TOML with unclosed triple-quote must fall back cleanly without throwing.
+        let malformed = "approval_policy = \"\"\"\nunclosed string"
+        let fallback = String(decoding: try CodexHistory.renderConfig(
+            home: home,
+            origin: "https://sub2.example.invalid",
+            defaultModel: "gpt-5.4",
+            sharedHistory: true,
+            personalConfig: malformed
+        ), as: UTF8.self)
+        XCTAssertTrue(fallback.contains("model_provider = \"openai\""))
+        XCTAssertFalse(fallback.contains("unclosed string"))
+    }
+
+    func testMergedPersonalConfigParsesInRealAppServer() throws {
+        guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
+            throw XCTSkip("Requires the Codex CLI fixture.")
+        }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        try history.prepareSharedHistory()
+        let personalTOML = """
+        model = "gpt-old"
+        model_reasoning_effort = "high"
+        approval_policy = "on-request"
+
+        [mcp_servers.demo]
+        command = "echo"
+        args = ["ok"]
+
+        [projects."/tmp/demo"]
+        trust_level = "trusted"
+        """
+        let mergedConfig = try CodexHistory.renderConfig(
+            home: history.shared, origin: "https://fixture.invalid",
+            defaultModel: "gpt-5.4", sharedHistory: true, personalConfig: personalTOML
+        )
+        let sharedAuth = try CodexHistory.renderAuth(key: "sk-synthetic-team-fixture")
+        _ = try CodexHistory.PreparedConfiguration(
+            home: history.shared, catalog: Self.syntheticCatalogJSON, config: mergedConfig, auth: sharedAuth
+        ).install()
+        let accountReply = try history.request(history.shared, "account/read", ["refreshToken": false])
+        let account = try XCTUnwrap(accountReply["account"] as? [String: Any],
+                                    "Expected apiKey account with merged config, got: \(accountReply)")
+        XCTAssertEqual(account["type"] as? String, "apiKey")
+        let modelsReply = try history.request(history.shared, "model/list", [:])
+        let models = (modelsReply["data"] as? [[String: Any]] ?? []).compactMap { $0["model"] as? String ?? $0["id"] as? String }
+        XCTAssertTrue(models.contains("gpt-5.4"), "Expected gpt-5.4 in merged config model/list, got: \(modelsReply)")
+    }
+
     private func writeChat(_ id: String, title: String, root: URL, provider: String = "openai") throws -> URL {
         let timestamp = "2024-09-13T09:00:00.000Z"
         let folder = root.appendingPathComponent("sessions/2024/09/13")

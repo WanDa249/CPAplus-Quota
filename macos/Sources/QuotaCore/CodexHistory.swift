@@ -563,6 +563,95 @@ public struct CodexHistory {
         } else {
             try files.createSymbolicLink(atPath: linkIndex.path, withDestinationPath: resolvedIndex.path)
         }
+        // Best-effort sharing of personal Codex ecosystem (skills, rules, AGENTS instructions).
+        linkOptionalSharedDirectory(relativePath: "skills", createPersonalIfMissing: true)
+        linkOptionalSharedDirectory(relativePath: "rules", createPersonalIfMissing: true)
+        linkOptionalSharedDirectory(relativePath: "vendor_imports/skills", createPersonalIfMissing: false)
+        linkOptionalSharedFile(relativePath: "AGENTS.md")
+        linkOptionalSharedFile(relativePath: "AGENTS.override.md")
+    }
+
+    private func linkOptionalSharedDirectory(relativePath: String, createPersonalIfMissing: Bool) {
+        let target = personal.appendingPathComponent(relativePath, isDirectory: true)
+        let link = shared.appendingPathComponent(relativePath, isDirectory: true)
+        let targetIsSymlink = (try? files.destinationOfSymbolicLink(atPath: target.path)) != nil
+        var isTargetDir: ObjCBool = false
+        let targetExists = files.fileExists(atPath: target.path, isDirectory: &isTargetDir)
+        if !targetExists && !targetIsSymlink {
+            if createPersonalIfMissing {
+                do {
+                    try files.createDirectory(at: target, withIntermediateDirectories: true)
+                    isTargetDir = true
+                } catch {
+                    Self.recordDiagnostic("optional shared dir create failed (\(relativePath)): \(error.localizedDescription)")
+                    return
+                }
+            } else {
+                if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                    try? files.removeItem(at: link)
+                }
+                return
+            }
+        }
+        let resolvedTarget = target.resolvingSymlinksInPath()
+        var resolvedIsDir: ObjCBool = false
+        guard files.fileExists(atPath: resolvedTarget.path, isDirectory: &resolvedIsDir), resolvedIsDir.boolValue else {
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                try? files.removeItem(at: link)
+            }
+            Self.recordDiagnostic("optional shared dir unavailable (\(relativePath))")
+            return
+        }
+        do {
+            try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                if link.resolvingSymlinksInPath().path != resolvedTarget.path {
+                    try files.removeItem(at: link)
+                    try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+                }
+            } else if files.fileExists(atPath: link.path) {
+                var isLinkDir: ObjCBool = false
+                if files.fileExists(atPath: link.path, isDirectory: &isLinkDir), isLinkDir.boolValue,
+                   let items = try? files.contentsOfDirectory(atPath: link.path), items.isEmpty {
+                    try files.removeItem(at: link)
+                    try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+                } else {
+                    Self.recordDiagnostic("optional shared dir skipped due to existing content (\(relativePath))")
+                }
+            } else {
+                try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+            }
+        } catch {
+            Self.recordDiagnostic("optional shared dir link failed (\(relativePath)): \(error.localizedDescription)")
+        }
+    }
+
+    private func linkOptionalSharedFile(relativePath: String) {
+        let target = personal.appendingPathComponent(relativePath)
+        let link = shared.appendingPathComponent(relativePath)
+        let resolvedTarget = target.resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard files.fileExists(atPath: resolvedTarget.path, isDirectory: &isDir), !isDir.boolValue else {
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                try? files.removeItem(at: link)
+            }
+            return
+        }
+        do {
+            try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                if link.resolvingSymlinksInPath().path != resolvedTarget.path {
+                    try files.removeItem(at: link)
+                    try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+                }
+            } else if files.fileExists(atPath: link.path) {
+                Self.recordDiagnostic("optional shared file skipped due to existing file (\(relativePath))")
+            } else {
+                try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+            }
+        } catch {
+            Self.recordDiagnostic("optional shared file link failed (\(relativePath)): \(error.localizedDescription)")
+        }
     }
 
     public func validateLegacyRecovery(from home: URL) throws {
@@ -893,8 +982,22 @@ public struct CodexHistory {
         usableManifest["models"] = available
         let usableCatalog = try JSONSerialization.data(withJSONObject: usableManifest)
         try Task.checkCancellation()
+        let personalConfig: String?
+        if home == shared {
+            let personalConfigURL = personal.appendingPathComponent("config.toml")
+            if let values = try? personalConfigURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true, (values.fileSize ?? 0) <= 256 * 1024,
+               let data = try? Data(contentsOf: personalConfigURL),
+               let text = String(data: data, encoding: .utf8) {
+                personalConfig = text
+            } else {
+                personalConfig = nil
+            }
+        } else {
+            personalConfig = nil
+        }
         let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel,
-                                           sharedHistory: home == shared)
+                                           sharedHistory: home == shared, personalConfig: personalConfig)
         let auth = home == shared ? try Self.renderAuth(key: key) : nil
         return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth)
     }
@@ -919,22 +1022,288 @@ public struct CodexHistory {
         return data
     }
 
-    public static func renderConfig(home: URL, origin: String, defaultModel: String, sharedHistory: Bool = false) throws -> Data {
+    static func extractPreservedPersonalConfig(_ raw: String) -> (rootLines: [String], tableLines: [String])? {
+        let managedRootKeys: Set<String> = [
+            "model_provider", "model", "model_catalog_json", "model_catalog_url",
+            "openai_base_url", "chatgpt_base_url", "forced_login_method",
+            "cli_auth_credentials_store", "profile", "model_providers", "shell_environment_policy"
+        ]
+        func isManagedTablePath(_ path: [String]) -> Bool {
+            guard let first = path.first else { return false }
+            if first == "shell_environment_policy" { return true }
+            if first == "model_providers", path.count >= 2,
+               path[1] == "openai" || path[1] == "switchbox-team" {
+                return true
+            }
+            return false
+        }
+        func parseSegments(_ text: Substring) -> [String]? {
+            var segments: [String] = []
+            var i = text.startIndex
+            while i < text.endIndex {
+                while i < text.endIndex && (text[i] == " " || text[i] == "\t") {
+                    i = text.index(after: i)
+                }
+                guard i < text.endIndex else { break }
+                let ch = text[i]
+                if ch == "\"" || ch == "'" {
+                    let quote = ch
+                    i = text.index(after: i)
+                    var seg = ""
+                    var closed = false
+                    while i < text.endIndex {
+                        let c = text[i]
+                        if quote == "\"" && c == "\\" {
+                            let next = text.index(after: i)
+                            guard next < text.endIndex else { return nil }
+                            seg.append(text[next])
+                            i = text.index(after: next)
+                            continue
+                        }
+                        if c == quote {
+                            closed = true
+                            i = text.index(after: i)
+                            break
+                        }
+                        seg.append(c)
+                        i = text.index(after: i)
+                    }
+                    guard closed else { return nil }
+                    segments.append(seg)
+                } else {
+                    let start = i
+                    while i < text.endIndex && (text[i].isLetter || text[i].isNumber || text[i] == "_" || text[i] == "-") {
+                        i = text.index(after: i)
+                    }
+                    guard i > start else { return nil }
+                    segments.append(String(text[start..<i]))
+                }
+                while i < text.endIndex && (text[i] == " " || text[i] == "\t") {
+                    i = text.index(after: i)
+                }
+                if i < text.endIndex {
+                    guard text[i] == "." else { return nil }
+                    i = text.index(after: i)
+                    if i == text.endIndex { return nil }
+                }
+            }
+            return segments.isEmpty ? nil : segments
+        }
+        func parseTableHeader(_ trimmed: Substring) -> [String]? {
+            guard trimmed.hasPrefix("[") else { return nil }
+            let isArray = trimmed.hasPrefix("[[")
+            let openCount = isArray ? 2 : 1
+            let closeToken = isArray ? "]]" : "]"
+            var i = trimmed.index(trimmed.startIndex, offsetBy: openCount)
+            var quote: Character?
+            var closeStart: String.Index?
+            while i < trimmed.endIndex {
+                let c = trimmed[i]
+                if let q = quote {
+                    if q == "\"" && c == "\\" {
+                        let next = trimmed.index(after: i)
+                        if next < trimmed.endIndex { i = trimmed.index(after: next); continue }
+                    }
+                    if c == q { quote = nil }
+                } else {
+                    if c == "\"" || c == "'" {
+                        quote = c
+                    } else if c == "]" {
+                        if isArray {
+                            let next = trimmed.index(after: i)
+                            if next < trimmed.endIndex && trimmed[next] == "]" {
+                                closeStart = i
+                                break
+                            }
+                            return nil
+                        } else {
+                            closeStart = i
+                            break
+                        }
+                    } else if c == "#" {
+                        return nil
+                    }
+                }
+                i = trimmed.index(after: i)
+            }
+            guard let end = closeStart else { return nil }
+            let after = trimmed.index(end, offsetBy: closeToken.count)
+            let trailing = trimmed[after...].drop(while: { $0 == " " || $0 == "\t" })
+            guard trailing.isEmpty || trailing.hasPrefix("#") else { return nil }
+            return parseSegments(trimmed[trimmed.index(trimmed.startIndex, offsetBy: openCount)..<end])
+        }
+        func parseAssignmentKey(_ trimmed: Substring) -> [String]? {
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix("[") else { return nil }
+            var i = trimmed.startIndex
+            var quote: Character?
+            while i < trimmed.endIndex {
+                let c = trimmed[i]
+                if let q = quote {
+                    if q == "\"" && c == "\\" {
+                        let next = trimmed.index(after: i)
+                        if next < trimmed.endIndex { i = trimmed.index(after: next); continue }
+                    }
+                    if c == q { quote = nil }
+                } else {
+                    if c == "\"" || c == "'" { quote = c }
+                    else if c == "=" {
+                        return parseSegments(trimmed[..<i])
+                    } else if c == "#" {
+                        return nil
+                    }
+                }
+                i = trimmed.index(after: i)
+            }
+            return nil
+        }
+        func advanceState(_ text: Substring, tripleQuote: inout String?, bracketDepth: inout Int, trackDepth: Bool) {
+            var i = text.startIndex
+            var singleLineQuote: Character?
+            while i < text.endIndex {
+                if let tq = tripleQuote {
+                    if tq == "\"\"\"" && text[i] == "\\" {
+                        let next = text.index(after: i)
+                        if next < text.endIndex { i = text.index(after: next); continue }
+                    }
+                    if text[i...].hasPrefix(tq) {
+                        tripleQuote = nil
+                        i = text.index(i, offsetBy: 3)
+                        continue
+                    }
+                    i = text.index(after: i)
+                    continue
+                }
+                if let sq = singleLineQuote {
+                    if sq == "\"" && text[i] == "\\" {
+                        let next = text.index(after: i)
+                        if next < text.endIndex { i = text.index(after: next); continue }
+                    }
+                    if text[i] == sq { singleLineQuote = nil }
+                    i = text.index(after: i)
+                    continue
+                }
+                let c = text[i]
+                if c == "#" { break }
+                if text[i...].hasPrefix("\"\"\"") {
+                    tripleQuote = "\"\"\""
+                    i = text.index(i, offsetBy: 3)
+                    continue
+                }
+                if text[i...].hasPrefix("'''") {
+                    tripleQuote = "'''"
+                    i = text.index(i, offsetBy: 3)
+                    continue
+                }
+                if c == "\"" || c == "'" {
+                    singleLineQuote = c
+                    i = text.index(after: i)
+                    continue
+                }
+                if trackDepth {
+                    if c == "[" || c == "{" { bracketDepth += 1 }
+                    else if (c == "]" || c == "}") && bracketDepth > 0 { bracketDepth -= 1 }
+                }
+                i = text.index(after: i)
+            }
+        }
+        func trimBlankLines(_ lines: [String]) -> [String] {
+            var start = 0
+            var end = lines.count
+            while start < end && lines[start].trimmingCharacters(in: .whitespaces).isEmpty { start += 1 }
+            while end > start && lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty { end -= 1 }
+            return Array(lines[start..<end])
+        }
+
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var rootLines: [String] = []
+        var tableLines: [String] = []
+        var inRoot = true
+        var skipTable = false
+        var skipRootContinuation = false
+        var tripleQuote: String?
+        var bracketDepth = 0
+
+        for line in normalized.components(separatedBy: "\n") {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if tripleQuote != nil {
+                advanceState(line[...], tripleQuote: &tripleQuote, bracketDepth: &bracketDepth, trackDepth: skipRootContinuation)
+                if skipRootContinuation {
+                    if tripleQuote == nil && bracketDepth == 0 { skipRootContinuation = false }
+                    continue
+                }
+                if inRoot { rootLines.append(line) }
+                else if !skipTable { tableLines.append(line) }
+                continue
+            }
+            if inRoot && skipRootContinuation {
+                advanceState(line[...], tripleQuote: &tripleQuote, bracketDepth: &bracketDepth, trackDepth: true)
+                if tripleQuote == nil && bracketDepth == 0 { skipRootContinuation = false }
+                continue
+            }
+            if let tablePath = parseTableHeader(trimmed) {
+                inRoot = false
+                skipTable = isManagedTablePath(tablePath)
+                if !skipTable { tableLines.append(line) }
+                continue
+            }
+            if inRoot {
+                if let keyPath = parseAssignmentKey(trimmed) {
+                    let isManaged = (keyPath.count == 1 && managedRootKeys.contains(keyPath[0]))
+                        || isManagedTablePath(keyPath)
+                    if isManaged, let eqIndex = line.firstIndex(of: "=") {
+                        let rhs = line[line.index(after: eqIndex)...]
+                        bracketDepth = 0
+                        advanceState(rhs, tripleQuote: &tripleQuote, bracketDepth: &bracketDepth, trackDepth: true)
+                        if tripleQuote != nil || bracketDepth > 0 { skipRootContinuation = true }
+                        continue
+                    }
+                }
+                advanceState(line[...], tripleQuote: &tripleQuote, bracketDepth: &bracketDepth, trackDepth: false)
+                rootLines.append(line)
+            } else {
+                advanceState(line[...], tripleQuote: &tripleQuote, bracketDepth: &bracketDepth, trackDepth: false)
+                if !skipTable { tableLines.append(line) }
+            }
+        }
+        guard tripleQuote == nil && !skipRootContinuation else { return nil }
+        return (trimBlankLines(rootLines), trimBlankLines(tableLines))
+    }
+
+    public static func renderConfig(home: URL, origin: String, defaultModel: String,
+                                    sharedHistory: Bool = false, personalConfig: String? = nil) throws -> Data {
         let catalogURL = home.appendingPathComponent("switchbox-models.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let catalogPath = String(decoding: try encoder.encode(catalogURL.path), as: UTF8.self)
         if sharedHistory {
-            return Data("""
-            model_provider = "openai"
-            model = "\(defaultModel)"
-            model_catalog_json = \(catalogPath)
-            openai_base_url = "\(origin)/v1"
-            cli_auth_credentials_store = "file"
-
+            var sections: [String] = [
+                """
+                model_provider = "openai"
+                model = "\(defaultModel)"
+                model_catalog_json = \(catalogPath)
+                openai_base_url = "\(origin)/v1"
+                cli_auth_credentials_store = "file"
+                """
+            ]
+            var preservedTables: [String] = []
+            if let personalConfig {
+                if let preserved = extractPreservedPersonalConfig(personalConfig) {
+                    if !preserved.rootLines.isEmpty {
+                        sections.append(preserved.rootLines.joined(separator: "\n"))
+                    }
+                    preservedTables = preserved.tableLines
+                } else {
+                    Self.recordDiagnostic("个人 config.toml 无法安全合并，已使用默认团队配置")
+                }
+            }
+            sections.append("""
             [shell_environment_policy]
             exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SWITCHBOX_MODEL_KEY"]
-            """.utf8)
+            """)
+            if !preservedTables.isEmpty {
+                sections.append(preservedTables.joined(separator: "\n"))
+            }
+            return Data((sections.joined(separator: "\n\n") + "\n").utf8)
         }
         // Always point custom providers at the local switchbox-models.json snapshot written on
         // launch; Codex CLI >= 0.173 returns an empty model/list when only model_catalog_url is

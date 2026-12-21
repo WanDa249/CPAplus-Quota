@@ -296,4 +296,18 @@ final class MemberTests: XCTestCase {
         XCTAssertTrue(report.contains("Command + Q"))
         XCTAssertTrue(report.contains("[进程日志]"))
     }
+
+    func testParseLatestMacVersionAndSemverComparison() {
+        let checksums = """
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SwitchboxQuota-0.1.21-beta-macos-universal-UNSIGNED.zip
+        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SwitchboxQuota-0.1.23-beta-macos-universal-UNSIGNED.zip
+        cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SwitchboxQuota-0.1.22-beta-macos-universal-UNSIGNED.zip
+        """
+        XCTAssertEqual(MemberAPI.parseLatestMacVersion(from: checksums), "0.1.23-beta")
+        XCTAssertNil(MemberAPI.parseLatestMacVersion(from: "no matching files"))
+        XCTAssertFalse(MemberAPI.isNewerVersion("0.1.23-beta", than: "0.1.23"))
+        XCTAssertTrue(MemberAPI.isNewerVersion("0.1.24-beta", than: "0.1.23"))
+        XCTAssertTrue(MemberAPI.isNewerVersion("0.2.0-beta", than: "0.1.99"))
+        XCTAssertFalse(MemberAPI.isNewerVersion("0.1.22-beta", than: "0.1.23"))
+    }
 }

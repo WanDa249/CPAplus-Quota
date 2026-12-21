@@ -331,4 +331,60 @@ public final class MemberAPI {
         if allowEmpty, let value = Empty() as? T { return value }
         throw APIError.invalidResponse
     }
+
+    public static func parseLatestMacVersion(from checksumsText: String) -> String? {
+        let pattern = #"SwitchboxQuota-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-macos-universal-UNSIGNED\.zip"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let fullRange = NSRange(checksumsText.startIndex..<checksumsText.endIndex, in: checksumsText)
+        var best: String?
+        for match in regex.matches(in: checksumsText, range: fullRange) {
+            guard match.numberOfRanges >= 2,
+                  let range = Range(match.range(at: 1), in: checksumsText) else { continue }
+            let candidate = String(checksumsText[range])
+            if let current = best {
+                if isNewerVersion(candidate, than: current) { best = candidate }
+            } else {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private static func numericVersionTuple(_ version: String) -> (Int, Int, Int)? {
+        let core = version.split(separator: "-", maxSplits: 1).first.map(String.init) ?? version
+        let parts = core.split(separator: ".").compactMap { Int($0) }
+        guard parts.count >= 3 else { return nil }
+        return (parts[0], parts[1], parts[2])
+    }
+
+    public static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        guard let a = numericVersionTuple(candidate), let b = numericVersionTuple(current) else { return false }
+        return a > b
+    }
+
+    public func latestMacVersion(load: () throws -> String?, save: (String) throws -> Void) async throws -> String? {
+        try await withFreshToken(load: load, save: save) {
+            guard let url = URL(string: origin + "/downloads/mac/SHA256SUMS.txt"),
+                  let token = bearer else { throw APIError.invalidEndpoint }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+            request.setValue("sb_dl_token=\(token)", forHTTPHeaderField: "Cookie")
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            switch http.statusCode {
+            case 200:
+                return Self.parseLatestMacVersion(from: String(decoding: data, as: UTF8.self))
+            case 404:
+                return nil
+            case 401:
+                throw APIError.unauthorized
+            case 403:
+                throw APIError.forbidden
+            case 300..<400:
+                throw APIError.redirect
+            default:
+                throw APIError.http(http.statusCode, QuotaAPI.retryDelay(http.value(forHTTPHeaderField: "Retry-After")))
+            }
+        }
+    }
 }

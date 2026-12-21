@@ -89,25 +89,25 @@ enum PreviewRenderer {
             )
             snapshot(
                 CodexView.preview(store: healthyStore),
-                size: NSSize(width: 492, height: 0),
+                size: NSSize(width: 540, height: 0),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-\(suffix).png")
             )
             snapshot(
                 CodexView.previewBusy(store: healthyStore),
-                size: NSSize(width: 492, height: 0),
+                size: NSSize(width: 540, height: 0),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-busy-\(suffix).png")
             )
             snapshot(
                 CodexView.previewHistory(store: healthyStore),
-                size: NSSize(width: 492, height: 0),
+                size: NSSize(width: 540, height: 0),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-history-\(suffix).png")
             )
             snapshot(
                 CodexView.previewMissingDesktop(store: healthyStore),
-                size: NSSize(width: 492, height: 0),
+                size: NSSize(width: 540, height: 0),
                 isDark: isDark,
                 to: directory.appendingPathComponent("codex-missing-\(suffix).png")
             )

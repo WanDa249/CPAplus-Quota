@@ -165,12 +165,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        applyCodexRunningState(knownRunning: running)
+        applyCodexRunningState(knownCandidates: candidates.filter { app in
+            if let cached = identities[app.processIdentifier], cached.0 == app.launchDate { return cached.1 }
+            return false
+        })
     }
-    private func applyCodexRunningState(knownRunning: Bool? = nil) {
-        let running = knownRunning ?? identities.values.contains(where: { $0.1 })
+    private func isRecordedTeamCodex(_ app: NSRunningApplication) -> Bool {
+        guard let launchDate = app.launchDate else { return false }
+        for (key, value) in Brand.defaults.dictionaryRepresentation() where key.hasPrefix("teamProcess:") {
+            guard let record = value as? [String: Any],
+                  (record["pid"] as? Int) == Int(app.processIdentifier),
+                  let saved = record["started"] as? Date,
+                  abs(saved.timeIntervalSince(launchDate)) < 2.0 else { continue }
+            return true
+        }
+        return false
+    }
+    private func applyCodexRunningState(knownCandidates: [NSRunningApplication]? = nil) {
+        let verifiedApps = knownCandidates ?? NSWorkspace.shared.runningApplications.filter { app in
+            guard app.bundleIdentifier == CodexIdentity.bundleID, !app.isTerminated,
+                  let cached = identities[app.processIdentifier], cached.0 == app.launchDate else { return false }
+            return cached.1
+        }
+        let running = !verifiedApps.isEmpty
+        let mode: QuotaStore.CodexRunMode
+        if !running {
+            mode = .stopped
+        } else if verifiedApps.contains(where: { isRecordedTeamCodex($0) }) {
+            mode = .team
+        } else {
+            mode = .official
+        }
         let becameVisible = running && !store.codexRunning
         if running != store.codexRunning { store.codexRunning = running }
+        if mode != store.codexRunMode { store.codexRunMode = mode }
         updateItem()
         if becameVisible { store.read(force: true) }
     }
@@ -191,7 +219,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let title = " " + store.title
         let brand = store.memberMode ? "Switchbox" : "CPAplus"
-        let tip = brand + " · " + (store.memberMode ? store.title : (store.account.map(store.label) ?? "设置"))
+        let modeSuffix: String
+        switch store.codexRunMode {
+        case .team: modeSuffix = " · 团队 Codex 运行中"
+        case .official: modeSuffix = " · 个人 Codex 运行中"
+        case .stopped: modeSuffix = ""
+        }
+        let tip = brand + " · " + (store.memberMode ? store.title : (store.account.map(store.label) ?? "设置")) + modeSuffix
         let nextSig = (visible, title, tip)
         if let prev = lastMenuBarSignature, prev == nextSig {
             return
@@ -302,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let thread { configuration.arguments = ["codex://threads/" + thread.uuidString.lowercased()] }
         let started = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         guard !started.isTerminated else { throw CodexHistory.Failure.officialLaunch }
+        scanCodex()
     }
 
     private func showCodex(preselectedDeviceID: Int? = nil) {
@@ -314,8 +349,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codex?.close()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 492, height: 360),
-                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
+                              styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.minSize = NSSize(width: 492, height: 360)
         window.title = "Switchbox"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -332,7 +368,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             preselectedDeviceID: preselectedDeviceID,
             confirmQuit: { [weak self] in
-                self?.confirmLaunch(title: "切换到团队 Codex？", detail: "将关闭当前 Codex 窗口。请先保存正在进行的工作。") ?? false
+                guard let self else { return false }
+                let detail: String
+                switch self.store.codexRunMode {
+                case .team:
+                    detail = "将重启当前团队 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
+                case .official:
+                    detail = "将关闭正在运行的个人 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
+                case .stopped:
+                    detail = "将关闭当前 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
+                }
+                return self.confirmLaunch(title: "切换到团队 Codex？", detail: detail)
             },
             close: { [weak window] in window?.performClose(nil) }
         ))

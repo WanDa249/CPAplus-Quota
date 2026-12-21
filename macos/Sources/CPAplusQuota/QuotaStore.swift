@@ -6,6 +6,7 @@ import QuotaCore
 @MainActor
 final class QuotaStore: ObservableObject {
     enum Activity { case reading, refreshing, selecting }
+    enum CodexRunMode: Equatable { case stopped, team, official }
     static let defaultHostedOrigin = Brand.cpaOnly ? "" : Brand.hostedOrigin
     @Published private(set) var memberMode: Bool = {
         if Brand.cpaOnly || Brand.memberOnly { return Brand.memberOnly }
@@ -16,6 +17,10 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var memberLoaded = false
     @Published private(set) var memberUpdatedAt: Date?
     @Published private(set) var memberSigningIn = false
+    @Published private(set) var availableUpdateVersion: String?
+    @Published private(set) var checkingUpdate = false
+    @Published private(set) var updateCheckMessage = ""
+    private var lastUpdateCheckAt = Date.distantPast
     private var memberAPI: MemberAPI?
     @Published private(set) var codexSessionID = UUID()
     private var deviceRequestID: UUID?
@@ -30,6 +35,7 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var activity: Activity?
     @Published var connectionFailed = false
     @Published var codexRunning = false
+    @Published var codexRunMode: CodexRunMode = .stopped
     @Published var origin: String = {
         let saved = Brand.defaults.string(forKey: "server")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return saved.isEmpty ? defaultHostedOrigin : saved
@@ -205,6 +211,9 @@ final class QuotaStore: ObservableObject {
         result = nil
         message = ""
         connectionFailed = false
+        availableUpdateVersion = nil
+        updateCheckMessage = ""
+        lastUpdateCheckAt = Date.distantPast
         gate = RequestGate()
         origin = next.origin
         defaults.set(origin, forKey: "server")
@@ -233,6 +242,9 @@ final class QuotaStore: ObservableObject {
         codexSessionID = UUID()
         memberBalance = nil
         memberLoaded = false
+        availableUpdateVersion = nil
+        updateCheckMessage = ""
+        lastUpdateCheckAt = Date.distantPast
         message = ""
         connectionFailed = false
         lastMemberPollAt = Date.distantPast
@@ -354,6 +366,9 @@ final class QuotaStore: ObservableObject {
         memberAPI = nil
         memberBalance = nil
         memberLoaded = false
+        availableUpdateVersion = nil
+        updateCheckMessage = ""
+        lastUpdateCheckAt = Date.distantPast
         defaults.set(false, forKey: "memberMode")
         key = nextKey
         api = nextAPI
@@ -409,6 +424,9 @@ final class QuotaStore: ObservableObject {
                     self.message = ""
                     self.connectionFailed = false
                     self.gate.success()
+                    if Date().timeIntervalSince(self.lastUpdateCheckAt) >= 6 * 3600 {
+                        self.checkForUpdates(manual: false)
+                    }
                 } catch {
                     guard let self, !Task.isCancelled, version == self.generation else { return }
                     let apiError = error as? APIError
@@ -428,6 +446,42 @@ final class QuotaStore: ObservableObject {
             }
         } else {
             request(refresh: false)
+        }
+    }
+    func checkForUpdates(manual: Bool = false) {
+        guard !Brand.isFixture, memberMode, let client = memberAPI, !checkingUpdate, !memberSigningIn else {
+            if manual && !checkingUpdate {
+                updateCheckMessage = "请先登录团队账号后再检查更新"
+            }
+            return
+        }
+        if !manual && Date().timeIntervalSince(lastUpdateCheckAt) < 6 * 3600 { return }
+        lastUpdateCheckAt = Date()
+        checkingUpdate = true
+        if manual { updateCheckMessage = "正在检查更新…" }
+        let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.23"
+        let session = codexSessionID
+        let expectedOrigin = client.origin
+        Task { [weak self] in
+            defer { self?.checkingUpdate = false }
+            do {
+                guard let self else { return }
+                let latest = try await client.latestMacVersion(
+                    load: { try self.memberKeychain.read(origin: expectedOrigin) },
+                    save: { try self.memberKeychain.save($0, origin: expectedOrigin) }
+                )
+                guard self.codexSessionID == session, self.origin == expectedOrigin else { return }
+                if let latest, MemberAPI.isNewerVersion(latest, than: currentVersion) {
+                    self.availableUpdateVersion = latest
+                    self.updateCheckMessage = "发现新版本 v\(latest)"
+                } else {
+                    self.availableUpdateVersion = nil
+                    if manual { self.updateCheckMessage = "已是最新版本（v\(currentVersion)）" }
+                }
+            } catch {
+                guard let self, self.codexSessionID == session else { return }
+                if manual { self.updateCheckMessage = "暂时无法检查更新" }
+            }
         }
     }
     func refresh() {

@@ -153,7 +153,7 @@ struct CodexView: View {
         .padding(.top, 28)
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
-        .frame(width: 492)
+        .frame(minWidth: 492, idealWidth: 540, maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
         .background(NativeMacSurface(material: .windowBackground))
         .tint(AtelierTheme.accentControl)
@@ -197,15 +197,21 @@ struct CodexView: View {
             .background(AtelierTheme.BannerTone.info.fill)
             .clipShape(Capsule())
         } else {
+            let mode = store?.codexRunMode ?? .stopped
+            let isTeam = mode == .team
+            let label = mode == .team ? "团队 Codex 运行中" : (mode == .official ? "个人 Codex 运行中" : "桌面应用已验证")
+            let icon = mode == .stopped ? "checkmark.seal.fill" : "circle.fill"
             HStack(spacing: 4) {
-                Image(systemName: "checkmark.seal.fill")
-                Text("桌面应用已验证")
+                Image(systemName: icon)
+                    .font(mode == .stopped ? .caption2.weight(.medium) : .system(size: 6.5))
+                    .foregroundStyle(isTeam ? AtelierTheme.accent : (mode == .official ? Color(nsColor: .systemOrange) : AtelierTheme.BannerTone.info.text))
+                Text(label)
             }
             .font(.caption2.weight(.medium))
-            .foregroundStyle(AtelierTheme.BannerTone.info.text)
+            .foregroundStyle(mode == .official ? .secondary : AtelierTheme.BannerTone.info.text)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(AtelierTheme.BannerTone.info.fill)
+            .background(mode == .official ? Color.primary.opacity(0.06) : AtelierTheme.BannerTone.info.fill)
             .clipShape(Capsule())
         }
     }
@@ -240,10 +246,26 @@ struct CodexView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Link(destination: URL(string: "https://developers.openai.com/codex/app/")!) {
-                        Label("前往 OpenAI 官方下载页面", systemImage: "arrow.up.right.square")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(AtelierTheme.accent)
+                    let mirrorURL = origin.isEmpty ? nil : URL(string: origin + "/mac")
+                    HStack(spacing: 14) {
+                        if let mirrorURL {
+                            Link(destination: mirrorURL) {
+                                Label("前往团队镜像页下载 Codex（免梯子）", systemImage: "arrow.down.circle.fill")
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(AtelierTheme.accent)
+                            }
+                            Link(destination: URL(string: "https://developers.openai.com/codex/app/")!) {
+                                Text("OpenAI 官网下载")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Link(destination: URL(string: "https://developers.openai.com/codex/app/")!) {
+                                Label("前往 OpenAI 官方下载页面", systemImage: "arrow.up.right.square")
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(AtelierTheme.accent)
+                            }
+                        }
                     }
                     .padding(.top, 2)
                 }
@@ -453,7 +475,9 @@ struct CodexView: View {
                         } else {
                             MacSearchField(placeholder: "搜索聊天标题或项目目录", text: $search, disabled: busy)
                             HStack(spacing: 8) {
-                                Text("已选 \(selected.count) / \(visible.count)")
+                                Text(usesSharedHistory
+                                     ? (selected.isEmpty ? "请选择 1 条聊天（共 \(visible.count) 条）" : "已选 1 条（共 \(visible.count) 条）")
+                                     : "已选 \(selected.count) / \(visible.count)")
                                     .font(.caption2.weight(.medium).monospacedDigit())
                                     .foregroundStyle(selected.isEmpty ? Color.secondary : AtelierTheme.accent)
                                     .padding(.horizontal, 7.5)
@@ -488,7 +512,9 @@ struct CodexView: View {
                                             }
                                         } content: {
                                             HStack(alignment: .top, spacing: 9) {
-                                                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                                Image(systemName: usesSharedHistory
+                                                      ? (isSelected ? "checkmark.circle.fill" : "circle")
+                                                      : (isSelected ? "checkmark.square.fill" : "square"))
                                                     .font(.system(size: 14, weight: .medium))
                                                     .foregroundStyle(isSelected ? AtelierTheme.accentControl : Color.secondary.opacity(0.65))
                                                     .padding(.top, 1)
@@ -526,7 +552,7 @@ struct CodexView: View {
                                     }
                                 }
                             }
-                            .frame(height: 152)
+                            .frame(height: 232)
                             .background(Color.primary.opacity(0.025))
                             .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
                             .overlay(
@@ -599,7 +625,7 @@ struct CodexView: View {
             } else {
                 if failedStep != nil {
                     Button {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.22"
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.23"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,
@@ -1100,10 +1126,12 @@ struct CodexView: View {
             try checkSession()
             guard !existingPIDs.contains(started.processIdentifier) else { throw CodexIdentity.QuitFailure.refused }
             guard !started.isTerminated else { throw CodexHistory.Failure.launch }
-            if Brand.memberOnly, let startedAt = started.launchDate {
+            if !Brand.isFixture, let startedAt = started.launchDate {
                 Brand.defaults.set(["pid": Int(started.processIdentifier), "started": startedAt],
                                    forKey: "teamProcess:" + home.path)
             }
+            store?.codexRunMode = .team
+            store?.codexRunning = true
         } catch {
             if !existingPIDs.contains(started.processIdentifier) { _ = started.terminate() }
             throw error
