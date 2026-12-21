@@ -159,7 +159,7 @@ public struct CodexHistory {
     }
 
     private func runSession(_ home: URL, _ arguments: [String], key: String? = nil,
-                            work: ((String, Object, Bool) throws -> Object) -> Void) throws {
+                            work: ((String, Object, Bool) throws -> Object) throws -> Void) throws {
         let process = Process()
         let input = Pipe(), output = Pipe(), errPipe = Pipe()
         process.executableURL = cli
@@ -1107,9 +1107,11 @@ public struct CodexHistory {
             try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
             do {
                 try files.linkItem(at: staged, to: destination)
-            } catch let err as NSError where err.code == NSFileWriteFileExistsError || err.code == EEXIST {
+            } catch let err as NSError where (err.domain == NSCocoaErrorDomain && err.code == NSFileWriteFileExistsError)
+                || (err.domain == NSPOSIXErrorDomain && err.code == Int(EEXIST)) {
                 if let existing = try? rollout(destination),
-                   ((existing.payload["id"] ?? existing.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id {
+                   ((existing.payload["id"] as? String) ?? (existing.payload["session_id"] as? String))
+                    .flatMap(UUID.init(uuidString:)) == chat.id {
                     return paginated
                 }
                 throw err
