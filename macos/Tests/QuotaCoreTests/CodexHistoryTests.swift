@@ -225,7 +225,7 @@ final class CodexHistoryTests: XCTestCase {
         let context = history.launchEnvironment(home: history.shared, key: "synthetic-only")
         XCTAssertEqual(context["CODEX_HOME"], history.shared.path)
         XCTAssertEqual(context["CODEX_SQLITE_HOME"], history.personal.path)
-        XCTAssertEqual(context["CODEX_API_KEY"], "synthetic-only")
+        XCTAssertNil(context["CODEX_API_KEY"])
         XCTAssertNil(context["OPENAI_API_KEY"])
         XCTAssertNil(context["SWITCHBOX_MODEL_KEY"])
         let rendered = String(decoding: try CodexHistory.renderConfig(
@@ -233,9 +233,28 @@ final class CodexHistoryTests: XCTestCase {
         ), as: UTF8.self)
         XCTAssertTrue(rendered.contains("model_provider = \"openai\""))
         XCTAssertTrue(rendered.contains("openai_base_url = \"https://fixture.invalid/v1\""))
-        XCTAssertTrue(rendered.contains("forced_login_method = \"api\""))
-        XCTAssertTrue(rendered.contains("cli_auth_credentials_store = \"ephemeral\""))
+        XCTAssertTrue(rendered.contains("cli_auth_credentials_store = \"file\""))
+        XCTAssertFalse(rendered.contains("forced_login_method"))
+        XCTAssertFalse(rendered.contains("ephemeral"))
         XCTAssertFalse(rendered.contains("synthetic-only"))
+        let authData = try CodexHistory.renderAuth(key: "synthetic-only")
+        let authJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: authData) as? [String: Any])
+        XCTAssertEqual(authJSON["auth_mode"] as? String, "apikey")
+        XCTAssertEqual(authJSON["OPENAI_API_KEY"] as? String, "synthetic-only")
+        let prepared = CodexHistory.PreparedConfiguration(
+            home: history.shared,
+            catalog: Data("{\"models\":[]}".utf8),
+            config: Data(rendered.utf8),
+            auth: authData
+        )
+        let backup = try prepared.install()
+        let authURL = history.shared.appendingPathComponent("auth.json")
+        let perms = try XCTUnwrap(files.attributesOfItem(atPath: authURL.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(perms.intValue & 0o777, 0o600)
+        XCTAssertEqual(try Data(contentsOf: authURL), authData)
+        try backup.restore()
+        XCTAssertFalse(files.fileExists(atPath: authURL.path))
+        XCTAssertFalse(files.fileExists(atPath: history.personal.appendingPathComponent("auth.json").path))
         XCTAssertEqual(try Data(contentsOf: config), originalConfig)
         XCTAssertNil(history.launchEnvironment(home: history.team, key: "synthetic-only")["CODEX_API_KEY"])
     }
@@ -253,22 +272,108 @@ final class CodexHistoryTests: XCTestCase {
         let title = "one synthetic shared conversation"
         let original = try writeChat(id, title: title, root: history.personal)
         try history.prepareSharedHistory()
-        let config = """
+        let sharedConfig = try CodexHistory.renderConfig(
+            home: history.shared, origin: "https://fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: true
+        )
+        let authData = try CodexHistory.renderAuth(key: "sk-synthetic-team-only")
+        try sharedConfig.write(to: history.shared.appendingPathComponent("config.toml"), options: .atomic)
+        try authData.write(to: history.shared.appendingPathComponent("auth.json"), options: .atomic)
+        try Data("{\"models\":[]}".utf8).write(to: history.shared.appendingPathComponent("switchbox-models.json"), options: .atomic)
+        let personalConfig = """
         model_provider = "openai"
         model = "gpt-5.4"
         openai_base_url = "http://127.0.0.1:1/v1"
-        cli_auth_credentials_store = "ephemeral"
+        cli_auth_credentials_store = "file"
         """
+        try personalConfig.write(to: history.personal.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         for home in [history.shared, history.personal] {
-            try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-            let resumed = try history.request(home, "thread/resume", ["threadId": id, "modelProvider": "openai"],
-                                              key: home == history.shared ? "synthetic-team-only" : nil)
+            let resumed = try history.request(home, "thread/resume", ["threadId": id, "modelProvider": "openai"])
             let thread = try XCTUnwrap(resumed["thread"] as? [String: Any])
             XCTAssertEqual(thread["id"] as? String, id)
             XCTAssertTrue(String(decoding: try JSONSerialization.data(withJSONObject: resumed), as: UTF8.self).contains(title))
         }
         let link = history.shared.appendingPathComponent("sessions/2024/09/13/" + original.lastPathComponent)
         XCTAssertEqual(link.resolvingSymlinksInPath().path, original.resolvingSymlinksInPath().path)
+    }
+
+    func testSharedHistoryAuthenticatesRealAppServerWithoutLoginWall() throws {
+        guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
+            throw XCTSkip("Requires the Codex CLI fixture.")
+        }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: URL(fileURLWithPath: executable),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        let id = "0191f2d4-3412-7123-8123-123456789abe"
+        let title = "synthetic auth wall regression"
+        _ = try writeChat(id, title: title, root: history.personal)
+        let personalConfigURL = history.personal.appendingPathComponent("config.toml")
+        let personalConfig = Data("model = \"original-personal\"\n".utf8)
+        try personalConfig.write(to: personalConfigURL)
+        let catalog = Data("""
+        {
+          "models": [
+            {
+              "slug": "gpt-5.4",
+              "display_name": "GPT-5.4",
+              "description": "Synthetic regression model",
+              "default_reasoning_level": "medium",
+              "supported_reasoning_levels": [{"effort": "medium", "description": "Balanced"}],
+              "shell_type": "shell_command",
+              "visibility": "list",
+              "supported_in_api": true,
+              "priority": 1,
+              "base_instructions": "Synthetic",
+              "model_messages": {
+                "instructions_template": "Synthetic",
+                "instructions_variables": {}
+              },
+              "supports_reasoning_summaries": false,
+              "support_verbosity": false,
+              "truncation_policy": {"mode": "bytes", "limit": 10000},
+              "supports_parallel_tool_calls": true,
+              "experimental_supported_tools": [],
+              "context_window": 272000,
+              "effective_context_window_percent": 95,
+              "input_modalities": ["text"]
+            }
+          ]
+        }
+        """.utf8)
+        try history.prepareSharedHistory()
+        let sharedConfig = try CodexHistory.renderConfig(
+            home: history.shared, origin: "https://fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: true
+        )
+        let sharedAuth = try CodexHistory.renderAuth(key: "sk-synthetic-team-fixture")
+        _ = try CodexHistory.PreparedConfiguration(
+            home: history.shared, catalog: catalog, config: sharedConfig, auth: sharedAuth
+        ).install()
+        let sharedAccountReply = try history.request(history.shared, "account/read", ["refreshToken": false])
+        let sharedAccount = try XCTUnwrap(sharedAccountReply["account"] as? [String: Any],
+                                          "Expected apiKey account from shared auth.json, got: \(sharedAccountReply)")
+        XCTAssertEqual(sharedAccount["type"] as? String, "apiKey")
+        let sharedModelsReply = try history.request(history.shared, "model/list", [:])
+        let sharedModels = (sharedModelsReply["data"] as? [[String: Any]] ?? []).compactMap { $0["model"] as? String ?? $0["id"] as? String }
+        XCTAssertTrue(sharedModels.contains("gpt-5.4"), "Expected gpt-5.4 in shared model/list, got: \(sharedModelsReply)")
+        let resumed = try history.request(history.shared, "thread/resume", ["threadId": id, "modelProvider": "openai"])
+        XCTAssertEqual((resumed["thread"] as? [String: Any])?["id"] as? String, id)
+        XCTAssertEqual(try Data(contentsOf: personalConfigURL), personalConfig)
+        XCTAssertFalse(files.fileExists(atPath: history.personal.appendingPathComponent("auth.json").path))
+
+        let cleanConfig = try CodexHistory.renderConfig(
+            home: history.clean, origin: "https://fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: false
+        )
+        _ = try CodexHistory.PreparedConfiguration(
+            home: history.clean, catalog: catalog, config: cleanConfig
+        ).install()
+        let cleanAccountReply = try history.request(history.clean, "account/read", ["refreshToken": false],
+                                                    key: "sk-synthetic-team-fixture")
+        XCTAssertEqual(cleanAccountReply["requiresOpenaiAuth"] as? Bool, false,
+                       "Expected requiresOpenaiAuth=false for clean home, got: \(cleanAccountReply)")
+        let cleanModelsReply = try history.request(history.clean, "model/list", [:], key: "sk-synthetic-team-fixture")
+        let cleanModels = (cleanModelsReply["data"] as? [[String: Any]] ?? []).compactMap { $0["model"] as? String ?? $0["id"] as? String }
+        XCTAssertTrue(cleanModels.contains("gpt-5.4"), "Expected gpt-5.4 in clean model/list, got: \(cleanModelsReply)")
     }
 
     func testConfigurationRestorePreservesPreviousFilesAndPersonalHistory() throws {

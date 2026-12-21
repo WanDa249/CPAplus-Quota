@@ -132,9 +132,7 @@ public struct CodexHistory {
         if home == personal || home == shared {
             env["CODEX_SQLITE_HOME"] = personalSQLiteHome.path
         }
-        if home == shared {
-            env["CODEX_API_KEY"] = key
-        } else {
+        if home != shared && home != personal {
             env["SWITCHBOX_MODEL_KEY"] = key
         }
         return env
@@ -735,25 +733,74 @@ public struct CodexHistory {
         return lines.joined(separator: "\n")
     }
 
+    private static func writeAtomically(_ data: Data, to url: URL, mode: Int) throws {
+        let parent = url.deletingLastPathComponent()
+        let staged = parent.appendingPathComponent(".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
+        let fd = Darwin.open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(mode))
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+            try? FileManager.default.removeItem(at: staged)
+        }
+        guard Darwin.fchmod(fd, mode_t(mode)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                offset += written
+            }
+        }
+        closed = true
+        guard Darwin.close(fd) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard Darwin.rename(staged.path, url.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
     public struct PreparedConfiguration {
         let home: URL
         let catalog: Data
         let config: Data
+        let auth: Data?
+
+        public init(home: URL, catalog: Data, config: Data, auth: Data? = nil) {
+            self.home = home
+            self.catalog = catalog
+            self.config = config
+            self.auth = auth
+        }
 
         public func install() throws -> ConfigurationBackup {
             try Task.checkCancellation()
             let files = FileManager.default
             try files.createDirectory(at: home, withIntermediateDirectories: true)
-            let targets = [(home.appendingPathComponent("switchbox-models.json"), catalog),
-                           (home.appendingPathComponent("config.toml"), config)]
-            let entries = try targets.map { url, contents in
+            var targets: [(URL, Data, Int)] = [
+                (home.appendingPathComponent("switchbox-models.json"), catalog, 0o644)
+            ]
+            if let auth {
+                targets.append((home.appendingPathComponent("auth.json"), auth, 0o600))
+            }
+            targets.append((home.appendingPathComponent("config.toml"), config, 0o600))
+            let entries = try targets.map { url, contents, mode in
                 let previous: Data? = files.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
-                return ConfigurationBackup.Entry(url: url, installed: contents, previous: previous)
+                return ConfigurationBackup.Entry(url: url, installed: contents, previous: previous, mode: mode)
             }
             var written: [ConfigurationBackup.Entry] = []
             do {
                 for entry in entries {
-                    try entry.installed.write(to: entry.url, options: .atomic)
+                    try CodexHistory.writeAtomically(entry.installed, to: entry.url, mode: entry.mode)
                     written.append(entry)
                 }
             } catch {
@@ -769,6 +816,7 @@ public struct CodexHistory {
             let url: URL
             let installed: Data
             let previous: Data?
+            let mode: Int
         }
         let entries: [Entry]
 
@@ -782,7 +830,7 @@ public struct CodexHistory {
                         continue
                     }
                     if let previous = entry.previous {
-                        try previous.write(to: entry.url, options: .atomic)
+                        try CodexHistory.writeAtomically(previous, to: entry.url, mode: entry.mode)
                     } else {
                         try FileManager.default.removeItem(at: entry.url)
                     }
@@ -847,7 +895,8 @@ public struct CodexHistory {
         try Task.checkCancellation()
         let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel,
                                            sharedHistory: home == shared)
-        return PreparedConfiguration(home: home, catalog: usableCatalog, config: config)
+        let auth = home == shared ? try Self.renderAuth(key: key) : nil
+        return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth)
     }
 
     static func catalogClientVersion(_ output: String) -> String? {
@@ -856,6 +905,18 @@ public struct CodexHistory {
               parts[1].range(of: #"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$"#,
                              options: .regularExpression) != nil else { return nil }
         return String(parts[1])
+    }
+
+    // Match Cockpit Tools' API-key auth.json format so Codex Desktop authenticates directly
+    // from CODEX_HOME/auth.json without showing the "Sign in with an API key" gate.
+    public static func renderAuth(key: String) throws -> Data {
+        let payload: [String: String] = [
+            "auth_mode": "apikey",
+            "OPENAI_API_KEY": key
+        ]
+        var data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+        data.append(0x0A)
+        return data
     }
 
     public static func renderConfig(home: URL, origin: String, defaultModel: String, sharedHistory: Bool = false) throws -> Data {
@@ -869,11 +930,10 @@ public struct CodexHistory {
             model = "\(defaultModel)"
             model_catalog_json = \(catalogPath)
             openai_base_url = "\(origin)/v1"
-            forced_login_method = "api"
-            cli_auth_credentials_store = "ephemeral"
+            cli_auth_credentials_store = "file"
 
             [shell_environment_policy]
-            exclude = ["CODEX_API_KEY", "SWITCHBOX_MODEL_KEY"]
+            exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SWITCHBOX_MODEL_KEY"]
             """.utf8)
         }
         // Always point custom providers at the local switchbox-models.json snapshot written on
@@ -894,7 +954,7 @@ public struct CodexHistory {
         requires_openai_auth = false
 
         [shell_environment_policy]
-        exclude = ["CODEX_API_KEY", "SWITCHBOX_MODEL_KEY"]
+        exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SWITCHBOX_MODEL_KEY"]
         """
         return Data(config.utf8)
     }

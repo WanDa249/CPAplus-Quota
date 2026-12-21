@@ -1,4 +1,4 @@
 {
   "cpa": {"name": "CPAplusQuota", "windows": "0.1.8-beta", "macos": "0.1.10-beta"},
-  "switchbox": {"name": "SwitchboxQuota", "windows": "0.1.54-beta", "macos": "0.1.21-beta"}
+  "switchbox": {"name": "SwitchboxQuota", "windows": "0.1.54-beta", "macos": "0.1.22-beta"}
 }
