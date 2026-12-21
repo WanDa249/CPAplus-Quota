@@ -84,11 +84,20 @@ internal static class ModelCatalogRegressionTest
             string joined = string.Join(" ", overrides);
             Assert(joined.Contains("model_catalog_json="), "CodexDesktop overrides missing model_catalog_json: " + joined);
             Assert(!joined.Contains("model_catalog_url"), "CodexDesktop overrides must NOT contain model_catalog_url: " + joined);
+
+            // 6. Prerelease client_version is preserved and supported_in_api:false entries are filtered out
+            string mixedJson = "{\"models\":[{\"slug\":\"gpt-hidden\",\"visibility\":\"hide\"},{\"slug\":\"gpt-no-api\",\"visibility\":\"list\",\"supported_in_api\":false},{\"slug\":\"gpt-ok\",\"visibility\":\"list\",\"supported_in_api\":true}]}";
+            string filteredModel = conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.179.0-alpha.5.1", new FakeCatalogHandler(mixedJson), CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Assert(filteredModel == "gpt-ok", "Expected gpt-ok after filtering, got " + filteredModel);
+            string filteredCatalog = File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json"));
+            Assert(!filteredCatalog.Contains("gpt-no-api") && !filteredCatalog.Contains("gpt-hidden") && filteredCatalog.Contains("gpt-ok"),
+                "Filtered catalog mismatch: " + filteredCatalog);
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (5/5)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (6/6)");
         return 0;
     }
 }

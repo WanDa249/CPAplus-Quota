@@ -494,7 +494,7 @@ struct SettingsView: View {
     @State private var feedback = ""
 
     private var appVersionNumber: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.17"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.21"
     }
 
     static func previewLogin(store: QuotaStore) -> SettingsView {

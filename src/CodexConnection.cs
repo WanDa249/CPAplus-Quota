@@ -141,7 +141,7 @@ internal sealed class CodexConnection
                 process.Kill();
                 throw new InvalidOperationException("Codex version check timed out.");
             }
-            var match=Regex.Match(process.StandardOutput.ReadToEnd(),@"\bcodex-cli\s+([0-9]+\.[0-9]+\.[0-9]+)");
+            var match=Regex.Match(process.StandardOutput.ReadToEnd(),@"\bcodex-cli\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)");
             if(process.ExitCode!=0||!match.Success) throw new InvalidOperationException("Failed to identify the Codex executable.");
             return match.Groups[1].Value;
         }
@@ -166,7 +166,7 @@ internal sealed class CodexConnection
     }
 
     public sealed class Manifest { public Model[] models {get;set;} }
-    public sealed class Model { public string slug {get;set;} public string visibility {get;set;} }
+    public sealed class Model { public string slug {get;set;} public string visibility {get;set;} public bool? supported_in_api {get;set;} }
     public sealed class CatalogError { public string code {get;set;} }
 
     internal static bool SupportsRemoteCatalog(string version)
@@ -194,26 +194,50 @@ internal sealed class CodexConnection
 
     private async Task<string> FetchCatalogAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation,Action<Action> deferWrite)
     {
-        if(!QuotaApi.IsValidKey(key)||!Regex.IsMatch(version,@"\A[0-9]+\.[0-9]+\.[0-9]+\z"))
+        if(!QuotaApi.IsValidKey(key)||!Regex.IsMatch(version,@"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z"))
             throw new ArgumentException("Invalid Codex connection values.");
         CheckOwnership();
         string json;
-        using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(12),MaxResponseContentBufferSize=8*1024*1024})
-        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+version)){
+        using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024})
+        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))){
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
             using(var reply=await client.SendAsync(request,cancellation)){
                 json=await reply.Content.ReadAsStringAsync();
                 if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        var manifest=new JavaScriptSerializer {MaxJsonLength=8*1024*1024}.Deserialize<Manifest>(json);
+        var serializer=new JavaScriptSerializer {MaxJsonLength=8*1024*1024};
+        var manifest=serializer.Deserialize<Manifest>(json);
         var models=manifest==null?null:manifest.models;
-        var model=models==null?null:models.FirstOrDefault(m=>m!=null&&m.slug!=null&&
-            Regex.IsMatch(m.slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&(m.visibility==null||m.visibility=="list"));
+        var valid=models==null?new Model[0]:models.Where(m=>m!=null&&m.slug!=null&&
+            Regex.IsMatch(m.slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&
+            (m.visibility==null||m.visibility=="list")&&
+            m.supported_in_api!=false).ToArray();
+        var model=valid.FirstOrDefault();
         if(model==null)throw new CodexSetupException("团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
-        if(deferWrite==null) SaveCatalog(json,model.slug,version);
-        else deferWrite(()=>SaveCatalog(json,model.slug,version));
+        string catalogJson=json;
+        if(models!=null&&valid.Length!=models.Length) {
+            var rawDoc=serializer.Deserialize<Dictionary<string,object>>(json);
+            var rawList=rawDoc!=null&&rawDoc.ContainsKey("models")?rawDoc["models"] as System.Collections.ArrayList:null;
+            if(rawList!=null) {
+                var filtered=new System.Collections.ArrayList();
+                foreach(object entry in rawList) {
+                    var dict=entry as Dictionary<string,object>;
+                    if(dict==null)continue;
+                    string slug=dict.ContainsKey("slug")?Convert.ToString(dict["slug"]):null;
+                    string vis=dict.ContainsKey("visibility")&&dict["visibility"]!=null?Convert.ToString(dict["visibility"]):null;
+                    bool apiOk=!dict.ContainsKey("supported_in_api")||dict["supported_in_api"]==null||!Equals(dict["supported_in_api"],false);
+                    if(slug!=null&&Regex.IsMatch(slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&(vis==null||vis=="list")&&apiOk)
+                        filtered.Add(dict);
+                }
+                rawDoc["models"]=filtered;
+                catalogJson=serializer.Serialize(rawDoc);
+            }
+        }
+        if(deferWrite==null) SaveCatalog(catalogJson,model.slug,version);
+        else deferWrite(()=>SaveCatalog(catalogJson,model.slug,version));
         return model.slug;
     }
 

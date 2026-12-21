@@ -424,6 +424,81 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertFalse(rendered.contains("model_catalog_url"))
         XCTAssertTrue(rendered.contains("base_url = \"https://team.example.invalid/v1\""))
         XCTAssertTrue(rendered.contains("requires_openai_auth = false"))
+        XCTAssertTrue(rendered.contains("[shell_environment_policy]"))
+        XCTAssertTrue(rendered.contains("SWITCHBOX_MODEL_KEY"))
+    }
+
+    func testSharedHistorySharesAndMergesSessionIndexAndNewestTimestamp() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: root.appendingPathComponent("unused"),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        let id = "0191f2d4-3412-7123-8123-123456789abd"
+        try files.createDirectory(at: history.shared, withIntermediateDirectories: true)
+        let sharedIndex = history.shared.appendingPathComponent("session_index.jsonl")
+        let personalIndex = history.personal.appendingPathComponent("session_index.jsonl")
+        // Fractional seconds must beat whole-second timestamp even though '.' < 'Z' in ASCII.
+        try """
+        {"id":"\(id)","thread_name":"旧标题","updated_at":"2026-12-20T10:00:00Z"}
+        """.write(to: personalIndex, atomically: true, encoding: .utf8)
+        try """
+        {"id":"\(id)","thread_name":"新标题","updated_at":"2026-12-20T10:00:00.500Z"}
+        """.write(to: sharedIndex, atomically: true, encoding: .utf8)
+        // Also place an empty directory at shared/sessions to test safe self-healing.
+        try files.createDirectory(at: history.shared.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+
+        try history.prepareSharedHistory()
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: sharedIndex.path),
+                       personalIndex.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: history.shared.appendingPathComponent("sessions").path),
+                       history.personal.appendingPathComponent("sessions").resolvingSymlinksInPath().path)
+        let merged = try String(contentsOf: personalIndex, encoding: .utf8)
+        XCTAssertTrue(merged.contains("新标题"))
+    }
+
+    func testStoredChatIDsRecognizesZstAndPreservesNestedArchiveOnMigration() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: root.appendingPathComponent("unused"),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        let zstID = try XCTUnwrap(UUID(uuidString: "0191f2d4-3412-7123-8123-123456789aaa"))
+        let zstFolder = history.personal.appendingPathComponent("sessions/2026/12/20", isDirectory: true)
+        try files.createDirectory(at: zstFolder, withIntermediateDirectories: true)
+        let zstFile = zstFolder.appendingPathComponent("rollout-2026-12-20T10-00-00-\(zstID.uuidString.lowercased()).jsonl.zst")
+        try Data([0x28, 0xb5, 0x2f, 0xfd]).write(to: zstFile)
+        // Duplicate plain .jsonl in old team folder must be skipped because canonical already has .jsonl.zst.
+        _ = try writeChat(zstID.uuidString.lowercased(), title: "dup", root: history.team)
+        // Nested archived chat must migrate into archived_sessions and sync its custom title.
+        let archivedID = "0191f2d4-3412-7123-8123-123456789bbb"
+        let nestedDir = history.team.appendingPathComponent("archived_sessions/2026/12/18", isDirectory: true)
+        try files.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let plainChat = try writeChat(archivedID, title: "fallback", root: history.team)
+        let nestedTarget = nestedDir.appendingPathComponent(plainChat.lastPathComponent)
+        try files.moveItem(at: plainChat, to: nestedTarget)
+        try """
+        {"id":"\(archivedID)","thread_name":"归档自定义标题","updated_at":"2026-12-18T12:00:00Z"}
+        """.write(to: history.team.appendingPathComponent("session_index.jsonl"), atomically: true, encoding: .utf8)
+
+        let failed = try history.migrateVerifiedChatsToSharedHistory()
+        XCTAssertTrue(failed.isEmpty)
+        XCTAssertTrue(history.storedChatIDs(in: history.personal).contains(zstID))
+        let migratedArchive = history.personal.appendingPathComponent("archived_sessions/" + plainChat.lastPathComponent)
+        XCTAssertTrue(files.fileExists(atPath: migratedArchive.path))
+        let personalIndex = try String(contentsOf: history.personal.appendingPathComponent("session_index.jsonl"), encoding: .utf8)
+        XCTAssertTrue(personalIndex.contains("归档自定义标题"))
+        let dupInPersonal = try XCTUnwrap(files.enumerator(atPath: history.personal.appendingPathComponent("sessions").path))
+            .compactMap { $0 as? String }.filter { $0.contains(zstID.uuidString.lowercased()) }
+        XCTAssertEqual(dupInPersonal.count, 1)
+    }
+
+    func testClassifyCatalogFailureMapsBusinessCodes() {
+        XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 429, body: Data(#"{"code":"INTERNAL_BUDGET_EXHAUSTED"}"#.utf8)), .budgetExhausted)
+        XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 429, body: Data(#"{"code":"INTERNAL_KEY_BUDGET_EXHAUSTED"}"#.utf8)), .keyBudgetExhausted)
+        XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 403, body: Data(#"{"code":"API_KEY_EXPIRED"}"#.utf8)), .keyUnavailable)
+        XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 403, body: Data(#"{"code":"GROUP_NOT_ALLOWED"}"#.utf8)), .permissionDenied)
+        XCTAssertEqual(CodexHistory.classifyCatalogFailure(status: 503, body: Data(#"{"error":{"message":"unavailable"}}"#.utf8)), .catalog)
     }
 
     private func writeChat(_ id: String, title: String, root: URL, provider: String = "openai") throws -> URL {

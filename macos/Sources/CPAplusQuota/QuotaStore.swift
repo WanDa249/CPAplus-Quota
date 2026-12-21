@@ -276,9 +276,15 @@ final class QuotaStore: ObservableObject {
         session: UUID, origin expectedOrigin: String,
         _ work: (MemberAPI, () throws -> String?, (String) throws -> Void) async throws -> T
     ) async throws -> T {
+        let deadline = Date().addingTimeInterval(15)
+        while deviceRequestID != nil {
+            try checkCodexSession(session, origin: expectedOrigin)
+            guard Date() < deadline else { throw APIError.invalidResponse }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         try checkCodexSession(session, origin: expectedOrigin)
         guard memberMode, let client = memberAPI, client.origin == expectedOrigin else { throw APIError.unauthorized }
-        guard deviceRequestID == nil, !memberSigningIn else { throw APIError.invalidResponse }
+        guard !memberSigningIn else { throw APIError.invalidResponse }
         let requestID = UUID()
         deviceRequestID = requestID
         defer { if deviceRequestID == requestID { deviceRequestID = nil } }

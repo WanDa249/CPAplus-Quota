@@ -121,52 +121,70 @@ internal static class CodexHistorySwitch
                 foreach(string root in new[]{"sessions","archived_sessions"}) {
                     foreach(string path in Rollouts(Path.Combine(home,root))) {
                         cancellation.ThrowIfCancellationRequested();
-                        string plain=rollouts.PlainPath(path);
-                        using(var input=File.OpenRead(plain)) {
-                            var first=new List<byte>();
-                            int value;
-                            while((value=input.ReadByte())>=0&&value!=10) {
-                                if(first.Count>=1024*1024)throw new IOException("Oversized Codex rollout header.");
-                                first.Add((byte)value);
-                            }
-                            if(value<0)throw new IOException("Incomplete Codex rollout header.");
-                            var record=json.DeserializeObject(Utf8.GetString(first.ToArray()).TrimStart('\uFEFF')) as Dictionary<string,object>;
-                            object payload,type;
-                            if(record==null||!record.TryGetValue("type",out type)||!Equals(type,"session_meta")||
-                               !record.TryGetValue("payload",out payload))throw new IOException("Unknown Codex rollout header.");
-                            var metadata=(Dictionary<string,object>)payload;
-                            object idValue,providerValue;
-                            Guid id;
-                            if(!metadata.TryGetValue("id",out idValue)||!Guid.TryParse(Convert.ToString(idValue),out id))
-                                throw new IOException("Missing Codex session identifier.");
-                            string key=id.ToString("D");
-                            string current=metadata.TryGetValue("model_provider",out providerValue)?Convert.ToString(providerValue):"openai";
-                            if(String.IsNullOrEmpty(current))current="openai";
+                        try {
+                            string plain=rollouts.PlainPath(path);
+                            Dictionary<string,object> record;
+                            Dictionary<string,object> metadata;
+                            string key;
+                            string current;
                             string target;
-                            if(team) {
-                                if(current!=Team)original[key]=current;
-                                target=Team;
-                            } else if(official) {
-                                if(current!=Team&&current!="openai")original[key]=current;
-                                target="openai";
-                            } else if(current!=Team||!original.TryGetValue(key,out target))target=current==Team?"openai":current;
-                            if(targets.ContainsKey(key)&&targets[key]!=target)throw new IOException("Conflicting Codex session provider.");
-                            targets[key]=target;
-                            if(current==target)continue;
-                            metadata["model_provider"]=target;
-                            string patch=Path.Combine(stage,replacements.Count+".plain");
-                            using(var output=File.Create(patch)) {
-                                byte[] header=Utf8.GetBytes(json.Serialize(record)+(first.LastOrDefault()==13?"\r\n":"\n"));
-                                output.Write(header,0,header.Length);
-                                input.CopyTo(output);
-                                output.Flush(true);
+                            string newline;
+                            using(var input=File.OpenRead(plain)) {
+                                var first=new List<byte>();
+                                int value;
+                                while((value=input.ReadByte())>=0&&value!=10) {
+                                    if(first.Count>=1024*1024)throw new IOException("Oversized Codex rollout header.");
+                                    first.Add((byte)value);
+                                }
+                                if(value<0)throw new IOException("Incomplete Codex rollout header.");
+                                record=json.DeserializeObject(Utf8.GetString(first.ToArray()).TrimStart('\uFEFF')) as Dictionary<string,object>;
+                                object payload,type;
+                                if(record==null||!record.TryGetValue("type",out type)||!Equals(type,"session_meta")||
+                                   !record.TryGetValue("payload",out payload))throw new IOException("Unknown Codex rollout header.");
+                                metadata=payload as Dictionary<string,object>;
+                                if(metadata==null)throw new IOException("Unknown Codex rollout payload.");
+                                object idValue,providerValue;
+                                if(!metadata.TryGetValue("id",out idValue)&&!metadata.TryGetValue("session_id",out idValue))
+                                    throw new IOException("Missing Codex session identifier.");
+                                Guid id;
+                                if(!Guid.TryParse(Convert.ToString(idValue),out id))
+                                    throw new IOException("Invalid Codex session identifier.");
+                                key=id.ToString("D");
+                                current=metadata.TryGetValue("model_provider",out providerValue)?Convert.ToString(providerValue):"openai";
+                                if(String.IsNullOrEmpty(current))current="openai";
+                                if(team) {
+                                    if(current!=Team)original[key]=current;
+                                    target=Team;
+                                } else if(official) {
+                                    if(current!=Team&&current!="openai")original[key]=current;
+                                    target="openai";
+                                } else if(current!=Team||!original.TryGetValue(key,out target))target=current==Team?"openai":current;
+                                if(targets.ContainsKey(key)&&targets[key]!=target)continue;
+                                targets[key]=target;
+                                if(current==target)continue;
+                                newline=first.LastOrDefault()==13?"\r\n":"\n";
+                                metadata["model_provider"]=target;
+                                string patch=Path.Combine(stage,replacements.Count+".plain");
+                                using(var output=File.Create(patch)) {
+                                    byte[] header=Utf8.GetBytes(json.Serialize(record)+newline);
+                                    output.Write(header,0,header.Length);
+                                    CopyRolloutBodyWithSettings(input,output,json,target);
+                                    output.Flush(true);
+                                }
+                                string staged=Path.Combine(stage,replacements.Count+".next");
+                                if(path.EndsWith(".zst",StringComparison.OrdinalIgnoreCase)) {
+                                    rollouts.Compress(patch,staged);
+                                    File.Delete(patch);
+                                } else File.Move(patch,staged);
+                                replacements.Add(path);
                             }
-                            string staged=Path.Combine(stage,replacements.Count+".next");
-                            if(path.EndsWith(".zst",StringComparison.OrdinalIgnoreCase)) {
-                                rollouts.Compress(patch,staged);
-                                File.Delete(patch);
-                            } else File.Move(patch,staged);
-                            replacements.Add(path);
+                        } catch(OperationCanceledException) {
+                            throw;
+                        } catch(IOException) {
+                            // Leave unreadable or corrupt individual rollouts untouched so switching can proceed.
+                        } catch(ArgumentException) {
+                        } catch(InvalidOperationException) {
+                        } catch(InvalidCastException) {
                         }
                     }
                 }
@@ -320,6 +338,46 @@ internal static class CodexHistorySwitch
 
     private static string Literal(string value) {return "'"+value.Replace("'","''")+"'";}
 
+    private static void CopyRolloutBodyWithSettings(Stream input,Stream output,JavaScriptSerializer json,string provider)
+    {
+        var reader=new StreamReader(input,new UTF8Encoding(false),false,65536,true);
+        string line;
+        while((line=reader.ReadLine())!=null) {
+            string rewritten=line;
+            if(line.IndexOf("\"thread_settings_applied\"",StringComparison.Ordinal)>=0) {
+                try {
+                    var entry=json.DeserializeObject(line) as Dictionary<string,object>;
+                    object payloadObj,typeObj,settingsObj;
+                    if(entry!=null&&entry.TryGetValue("payload",out payloadObj)) {
+                        var ev=payloadObj as Dictionary<string,object>;
+                        if(ev!=null&&ev.TryGetValue("type",out typeObj)&&Equals(typeObj,"thread_settings_applied")&&
+                           ev.TryGetValue("thread_settings",out settingsObj)) {
+                            var settings=settingsObj as Dictionary<string,object>;
+                            if(settings!=null) {
+                                settings["model_provider_id"]=provider;
+                                rewritten=json.Serialize(entry);
+                            }
+                        }
+                    }
+                } catch(ArgumentException) { }
+                catch(InvalidOperationException) { }
+            }
+            byte[] bytes=Utf8.GetBytes(rewritten+"\n");
+            output.Write(bytes,0,bytes.Length);
+        }
+    }
+
+    private static string PtrToStringUtf8(IntPtr pointer)
+    {
+        if(pointer==IntPtr.Zero)return null;
+        int length=0;
+        while(Marshal.ReadByte(pointer,length)!=0)length++;
+        if(length==0)return "";
+        var bytes=new byte[length];
+        Marshal.Copy(pointer,bytes,0,length);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
     private sealed class HistoryDatabase : IDisposable
     {
         private IntPtr handle;
@@ -333,6 +391,8 @@ internal static class CodexHistorySwitch
 
         internal HistoryDatabase(string path) {
             if(sqlite3_open_v2(Arg(path),out handle,2,IntPtr.Zero)!=0) {Dispose();throw new IOException("Unable to open Codex history database.");}
+            try { Exec("PRAGMA busy_timeout=5000;",null); }
+            catch(IOException) { }
         }
         private static byte[] Arg(string value) {return Utf8.GetBytes(value+"\0");}
         private void Exec(string sql,Row callback) {
@@ -347,8 +407,8 @@ internal static class CodexHistorySwitch
             if(!found)return false;
             bool changed=false;
             Exec("SELECT id,COALESCE(model_provider,'') FROM threads",delegate(IntPtr context,int count,IntPtr values,IntPtr columns) {
-                string id=Marshal.PtrToStringAnsi(Marshal.ReadIntPtr(values));
-                string provider=Marshal.PtrToStringAnsi(Marshal.ReadIntPtr(values,IntPtr.Size));
+                string id=PtrToStringUtf8(Marshal.ReadIntPtr(values));
+                string provider=PtrToStringUtf8(Marshal.ReadIntPtr(values,IntPtr.Size));
                 string target;
                 if(id!=null&&targets.TryGetValue(id,out target)&&provider!=target)changed=true;
                 return 0;

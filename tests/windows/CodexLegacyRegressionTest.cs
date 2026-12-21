@@ -110,6 +110,24 @@ internal static class CodexLegacyRegressionTest
               File.ReadAllText(child)==originalChild,"pending legacy transaction restores config and rollout from its journal");
         CodexHistorySwitch.RecoverPending(personal);
         Check(File.ReadAllText(copied)==history && File.ReadAllText(parent)==originalParent,"repeat recovery leaves managed import and unrelated history intact");
+
+        string switchHome = Path.Combine(fixture, "switch-home");
+        string switchSessions = Path.Combine(switchHome, "sessions");
+        Directory.CreateDirectory(switchSessions);
+        // Corrupt/0-byte rollout must be skipped rather than blocking switching.
+        string corrupt = Path.Combine(switchSessions, "rollout-2026-12-21T00-00-00-33333333-3333-4333-8333-333333333333.jsonl");
+        File.WriteAllText(corrupt, "");
+        string validId = "44444444-4444-4444-8444-444444444444";
+        string valid = Path.Combine(switchSessions, "rollout-2026-12-21T00-00-00-" + validId + ".jsonl");
+        File.WriteAllLines(valid, new[] {
+            Json.Serialize(new { type = "session_meta", payload = new { session_id = validId, model_provider = "openai" } }),
+            Json.Serialize(new { type = "event_msg", payload = new { type = "thread_settings_applied", thread_settings = new { model_provider_id = "openai" } } })
+        });
+        CodexHistorySwitch.Switch(switchHome, true);
+        string switched = File.ReadAllText(valid);
+        Check(switched.Contains("\"model_provider\":\"sub2-team\"") && switched.Contains("\"model_provider_id\":\"sub2-team\""),
+            "switch updates session_id rollout and thread_settings_applied despite a corrupt file");
+        Check(File.ReadAllText(corrupt) == "", "corrupt rollout is left untouched");
     }
 
     public static int Main(string[] args)

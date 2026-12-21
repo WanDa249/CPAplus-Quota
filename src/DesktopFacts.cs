@@ -28,11 +28,38 @@ internal static class DesktopFacts
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr hwnd,int command);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] internal static extern IntPtr MonitorFromPoint(Point pt,uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor,int dpiType,out uint dpiX,out uint dpiY);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern int GetClassName(IntPtr hwnd,StringBuilder text,int size);
     [DllImport("user32.dll")] internal static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,WinEvent callback,uint pid,uint thread,uint flags);
     [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
     [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+
+    internal static double MonitorScale(Point point)
+    {
+        try {
+            IntPtr monitor=MonitorFromPoint(point,2); // MONITOR_DEFAULTTONEAREST
+            if(monitor!=IntPtr.Zero) {
+                uint dx,dy;
+                if(GetDpiForMonitor(monitor,0,out dx,out dy)==0&&dx>=96)return 96.0/dx;
+            }
+        } catch(DllNotFoundException) { }
+        catch(EntryPointNotFoundException) { }
+        return 1.0;
+    }
+
+    internal static double WindowScale(IntPtr hwnd)
+    {
+        try {
+            if(hwnd!=IntPtr.Zero) {
+                uint dpi=GetDpiForWindow(hwnd);
+                if(dpi>=96)return 96.0/dpi;
+            }
+        } catch(DllNotFoundException) { }
+        catch(EntryPointNotFoundException) { }
+        return 1.0;
+    }
     [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern int GetPackageFamilyName(IntPtr process,ref uint size,StringBuilder name);

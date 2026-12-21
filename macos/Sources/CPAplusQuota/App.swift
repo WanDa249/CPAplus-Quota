@@ -97,11 +97,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scanCodex()
         updateItem()
         store.read()
+        if Brand.memberOnly && !Brand.isFixture {
+            warnIfLegacyMemberAppRunning()
+        }
         if !store.configured { showSettings() }
         if CommandLine.arguments.contains("--smoke-test") {
             // CI verifies launch/exit only. This is not desktop interaction acceptance.
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { NSApp.terminate(nil) }
         }
+    }
+    private func warnIfLegacyMemberAppRunning() {
+        let legacyApps = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == Brand.legacyDomain && !$0.isTerminated
+        }
+        guard !legacyApps.isEmpty,
+              let old = Brand.defaults.persistentDomain(forName: Brand.legacyDomain),
+              (old["memberMode"] as? Bool) == true else { return }
+        let alert = NSAlert()
+        alert.messageText = "检测到旧版 CPAplus 仍在运行"
+        alert.informativeText = "旧版未拆分应用与当前 Switchbox 共用成员登录凭据，同时运行可能导致登录状态互踢。请退出旧版 CPAplusQuota 并在系统登录项中停用旧版。"
+        alert.addButton(withTitle: "知道了")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !Brand.cpaOnly, let handoff = urls.lazy.compactMap({ CodexHandoff(url: $0) }).first else { return }
@@ -258,16 +275,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func launchOfficialCodex(_ app: URL, thread: UUID? = nil) async throws {
+        let runningOfficial = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated
+        }
+        if runningOfficial {
+            if let thread, let deepLink = URL(string: "codex://threads/" + thread.uuidString.lowercased()) {
+                NSWorkspace.shared.open(deepLink)
+                return
+            }
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = false
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+            return
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        let teamEnvironment = ["SWITCHBOX_MODEL_KEY", "SUB2_CODEX_API_KEY", "CODEX_ELECTRON_USER_DATA_PATH",
-                               "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH"]
+        let teamEnvironment: Set<String> = [
+            "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+            "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_ELECTRON_USER_DATA_PATH",
+            "SUB2_CODEX_API_KEY", "CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH",
+            "SWITCHBOX_MODEL_KEY"
+        ]
         configuration.environment = ProcessInfo.processInfo.environment.filter {
             !teamEnvironment.contains($0.key)
         }
         if let thread { configuration.arguments = ["codex://threads/" + thread.uuidString.lowercased()] }
         let started = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-        guard !started.isTerminated else { throw CodexHistory.Failure.launch }
+        guard !started.isTerminated else { throw CodexHistory.Failure.officialLaunch }
     }
 
     private func showCodex(preselectedDeviceID: Int? = nil) {

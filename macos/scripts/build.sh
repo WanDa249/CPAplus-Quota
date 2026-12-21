@@ -26,10 +26,11 @@ brand, name, version, output = sys.argv[1:]
 with open("Resources/Info.plist", "rb") as source:
     value = plistlib.load(source)
 bundle = "io.github.WanDa249." + name
+major, minor, patch = (int(p) for p in version.split("-")[0].split(".")[:3])
 value.update(CFBundleIdentifier=bundle, CFBundleName=name, CFBundleExecutable=name,
              CFBundleDisplayName=("CPAplus" if brand == "cpa" else "Switchbox") + " 额度助手",
              CFBundleShortVersionString=version.split("-")[0],
-             CFBundleVersion=version.split("-")[0].split(".")[-1])
+             CFBundleVersion=str(major * 10000 + minor * 100 + patch))
 if brand == "cpa":
     value.pop("CFBundleURLTypes", None)
 else:

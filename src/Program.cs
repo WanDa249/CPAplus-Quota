@@ -48,6 +48,17 @@ internal static class Program
         catch(InvalidOperationException) {return false;}
         catch(ArgumentException) {return false;}
     }
+    private static void WarnIfLegacyMemberRunning()
+    {
+#if SWITCHBOX_BRAND && !QUOTA_FIXTURE
+        if(DesktopFacts.FindWindow(null,"CPAplusQuota.UIHost.20261019")==IntPtr.Zero)return;
+        using(var legacy=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Brand.LegacySettingsPath)) {
+            if(legacy!=null&&String.Equals(legacy.GetValue("QuotaSource") as string,"Sub2",StringComparison.Ordinal)) {
+                MessageBox.Show("检测到旧版 CPAplus 仍在以团队成员模式运行，两进程共用登录凭据可能导致互踢下线。请先在托盘退出旧版助手。",Brand.Title);
+            }
+        }
+#endif
+    }
     internal static readonly uint ShowMessage = RegisterWindowMessage(Brand.Message("Show"));
     internal static readonly uint ExitMessage = RegisterWindowMessage(Brand.Message("Exit"));
     internal static readonly uint CodexSetupMessage = RegisterWindowMessage(Brand.Message("Sub2CodexSetup.Bound"));
@@ -116,6 +127,7 @@ internal static class Program
                 return;
             }
             LegacySettings.Import();
+            if(!args.Contains("--background"))WarnIfLegacyMemberRunning();
             bool showInitial=args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
             // Diagnostic evidence is opt-in in the separate test runner.
             using (var context = new TrayContext(showInitial,codexKeyId,member,openCodex,configureCodexAddress,startTeamSetup)) Application.Run(context);

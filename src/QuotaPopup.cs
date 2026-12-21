@@ -86,7 +86,7 @@ internal sealed class QuotaPopup : Window
         SyncAdaptiveScaleFromScreen();
         using(var stream=GetType().Assembly.GetManifestResourceStream("QuotaPopup.xaml"))root=(System.Windows.Controls.Border)XamlReader.Load(stream);
         Content=root;
-        edgeDock=new PopupEdgeDock(this,delegate {return busy||editingKey||confirmOpen||(cockpitSession!=null&&cockpitSession.State==SwitchRunState.Running)||IsMouseCaptureWithin||B<StackPanel>("SettingsPage").Visibility==Visibility.Visible||B<StackPanel>("SwitchCockpitPage").Visibility==Visibility.Visible;},delegate {return B<CheckBox>("PinSetting").IsChecked==true;},Resource("Accent"),dockAnimation);
+        edgeDock=new PopupEdgeDock(this,delegate {return busy||editingKey||confirmOpen||codexActions!=null||(cockpitSession!=null&&cockpitSession.State==SwitchRunState.Running)||IsMouseCaptureWithin||B<StackPanel>("SettingsPage").Visibility==Visibility.Visible||B<StackPanel>("HistoryPage").Visibility==Visibility.Visible||B<StackPanel>("SwitchCockpitPage").Visibility==Visibility.Visible;},delegate {return B<CheckBox>("PinSetting").IsChecked==true;},Resource("Accent"),dockAnimation);
         B<CheckBox>("EdgeSetting").IsChecked=edgeDock.Enabled;
         B<CheckBox>("EdgeSetting").Click+=delegate {edgeDock.SetEnabled(B<CheckBox>("EdgeSetting").IsChecked==true);};
         B<CheckBox>("ConfirmSwitchSetting").IsChecked=!ServiceEndpoint.SkipCodexSwitchConfirm;
@@ -931,6 +931,7 @@ internal sealed class QuotaPopup : Window
                     Math.Max(work.Top+margin,Math.Min(proposed,work.Bottom-position.height-margin));
                 resizeLift=bottomAnchored?0:resizeTop-top;
                 if(top!=proposed){if((position.flags&2)!=0)position.x=current.left;position.y=top;position.flags&=~2u;}
+                if(edgeDock.Docked)edgeDock.ClearStaleTabBounds();
                 Marshal.StructureToPtr(position,lParam,false);
             }
         }
@@ -980,25 +981,43 @@ internal sealed class QuotaPopup : Window
     private void PositionPopup(bool updateScale=true)
     {
         var handle=new WindowInteropHelper(this).Handle;
+        var cursor=System.Windows.Forms.Cursor.Position;
         var screen=userPositioned&&handle!=IntPtr.Zero
             ?System.Windows.Forms.Screen.FromHandle(handle)
-            :System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            :System.Windows.Forms.Screen.FromPoint(cursor);
         var area=screen.WorkingArea;
-        var source=handle==IntPtr.Zero?null:HwndSource.FromHwnd(handle);
-        var scale=source==null?Matrix.Identity:source.CompositionTarget.TransformFromDevice;
-        double workW=area.Width*scale.M11,workH=area.Height*scale.M22;
-        double dpiScale=scale.M11>0?1.0/scale.M11:1.0;
+        double fromDevice=userPositioned&&handle!=IntPtr.Zero
+            ?DesktopFacts.WindowScale(handle)
+            :DesktopFacts.MonitorScale(new System.Drawing.Point(area.Left+area.Width/2,area.Top+area.Height/2));
+        if(fromDevice<=0)fromDevice=1.0;
+        double workW=area.Width*fromDevice,workH=area.Height*fromDevice;
+        double dpiScale=1.0/fromDevice;
         if(updateScale&&!viewportOverride)ApplyAdaptiveScale(workW,workH,dpiScale);
         double gap=dockGap;
         MaxHeight=Math.Min(Math.Max(260,workH-gap*2),Math.Min(540,Math.Max(380,Math.Floor(workH*0.56))));
         B<ScrollViewer>("OtherScroll").MaxHeight=Math.Max(84,Math.Min(168,MaxHeight-230));
-        double left=area.Left*scale.M11+gap,top=area.Top*scale.M22+gap;
-        double right=Math.Max(left,area.Right*scale.M11-Width-gap),bottom=Math.Max(top,area.Bottom*scale.M22-Math.Min(Height,MaxHeight)-gap);
-        Left=userPositioned?Math.Max(left,Math.Min(Left,right)):right;
-        double requestedTop=Top+resizeLift*scale.M22;
-        Top=userPositioned?Math.Max(top,Math.Min(requestedTop,bottom)):bottom;
-        resizeLift=userPositioned?(int)Math.Round((requestedTop-Top)/scale.M22):0;
+        int pxGap=(int)Math.Ceiling(gap/fromDevice);
+        int pxW=(int)Math.Round(Width/fromDevice);
+        int pxH=(int)Math.Round(Math.Min(Height,MaxHeight)/fromDevice);
+        int leftPx=area.Left+pxGap,topPx=area.Top+pxGap;
+        int rightPx=Math.Max(leftPx,area.Right-pxW-pxGap),bottomPx=Math.Max(topPx,area.Bottom-pxH-pxGap);
+        WindowRect current;
+        if(userPositioned&&handle!=IntPtr.Zero&&GetWindowRect(handle,out current)) {
+            int nx=Math.Max(leftPx,Math.Min(current.left,rightPx));
+            int requestedTopPx=current.top+resizeLift;
+            int ny=Math.Max(topPx,Math.Min(requestedTopPx,bottomPx));
+            resizeLift=requestedTopPx-ny;
+            DesktopFacts.SetWindowPos(handle,IntPtr.Zero,nx,ny,0,0,0x15);
+        } else if(handle!=IntPtr.Zero) {
+            resizeLift=0;
+            DesktopFacts.SetWindowPos(handle,IntPtr.Zero,rightPx,bottomPx,0,0,0x15);
+        } else {
+            double left=area.Left*fromDevice+gap,top=area.Top*fromDevice+gap;
+            double right=Math.Max(left,area.Right*fromDevice-Width-gap),bottom=Math.Max(top,area.Bottom*fromDevice-Math.Min(Height,MaxHeight)-gap);
+            Left=right;Top=bottom;resizeLift=0;
+        }
     }
+    private int resizeVersion;
     private void MeasurePopup()
     {
         var header=B<DockPanel>("PopupHeader");
@@ -1030,10 +1049,11 @@ internal sealed class QuotaPopup : Window
         desiredHeight=target;double current=ActualHeight;
         if(IsVisible&&current>0){
             WindowRect bounds;GetWindowRect(new WindowInteropHelper(this).Handle,out bounds);resizeBottom=bounds.bottom;resizeTop=bounds.top+resizeLift;resizing=true;
+            int version=++resizeVersion;
             var animation=new DoubleAnimation(current,target,TimeSpan.FromMilliseconds(220)) {EasingFunction=new ExponentialEase {Exponent=4,EasingMode=EasingMode.EaseOut}};
-            animation.Completed+=delegate {Height=desiredHeight;BeginAnimation(HeightProperty,null);resizing=false;};
+            animation.Completed+=delegate {if(closing||version!=resizeVersion)return;Height=desiredHeight;BeginAnimation(HeightProperty,null);resizing=false;};
             BeginAnimation(HeightProperty,animation);
-        }else {Height=target;BeginAnimation(HeightProperty,null);}
+        }else {resizeVersion++;Height=target;BeginAnimation(HeightProperty,null);resizing=false;}
     }
     internal void SetData(QuotaResult next){data=next;B<TextBlock>("FailureText").Text="";B<TextBlock>("FailureText").Visibility=Visibility.Hidden;Render();}
     internal void SetAccounts(QuotaResult next,string alias){selected=alias;SetData(next);}

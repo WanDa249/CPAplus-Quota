@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 
 public struct CodexHistory {
@@ -25,8 +26,10 @@ public struct CodexHistory {
         public let home: URL
     }
 
-    public enum Failure: LocalizedError {
-        case history, sharedDirectory, selectedChatRecovery, officialConflict, catalog, noUsableModels, launch, switchInProgress, configurationRecovery
+    public enum Failure: LocalizedError, Equatable {
+        case history, sharedDirectory, selectedChatRecovery, officialConflict, catalog, noUsableModels
+        case budgetExhausted, keyBudgetExhausted, keyUnavailable, concurrencyLimit, permissionDenied
+        case launch, officialLaunch, switchInProgress, configurationRecovery
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
@@ -35,11 +38,59 @@ public struct CodexHistory {
             case .officialConflict: return "官方历史中已有同一会话 ID。已保留两个空间里的记录。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
             case .noUsableModels: return "当前设备暂无可用模型。请稍后刷新重试。"
+            case .budgetExhausted: return "团队 Codex 当前可用额度不足。请查看额度明细或改用官方连接打开。"
+            case .keyBudgetExhausted: return "本设备的团队额度不足。请联系团队管理员核对设备限额。"
+            case .keyUnavailable: return "当前设备密钥已失效或已停用。请刷新设备列表或重新绑定。"
+            case .concurrencyLimit: return "团队请求已达并发上限。请等当前请求完成后重试。"
+            case .permissionDenied: return "当前账号没有可用的 GPT 分组权限或订阅。请联系管理员核对。"
             case .launch: return "团队 Codex 启动后立即退出。请检查官方 Codex 是否可正常打开，再重试团队连接。"
+            case .officialLaunch: return "官方 Codex 启动后立即退出。请检查官方 Codex 是否可正常打开后重试。"
             case .switchInProgress: return "上一次 Codex 切换正在收尾，请稍后重试。"
             case .configurationRecovery: return "未能恢复团队 Codex 配置。个人环境未修改，请检查团队目录权限后重试。"
             }
         }
+    }
+
+    private static let diagnosticLock = NSLock()
+    private static var lastDiagnosticValue: String?
+
+    private static func recordDiagnostic(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        diagnosticLock.lock()
+        lastDiagnosticValue = String(trimmed.prefix(500))
+        diagnosticLock.unlock()
+    }
+
+    public static func takeLastDiagnostic() -> String? {
+        diagnosticLock.lock()
+        defer { diagnosticLock.unlock() }
+        let value = lastDiagnosticValue
+        lastDiagnosticValue = nil
+        return value
+    }
+
+    static func classifyCatalogFailure(status: Int, body: Data) -> Failure {
+        if body.count <= 8192,
+           let obj = try? JSONSerialization.jsonObject(with: body) as? Object,
+           let code = (obj["code"] as? String) ?? ((obj["error"] as? Object)?["code"] as? String) {
+            switch code {
+            case "API_KEY_EXPIRED", "API_KEY_DISABLED", "INVALID_API_KEY":
+                return .keyUnavailable
+            case "INSUFFICIENT_BALANCE", "API_KEY_QUOTA_EXHAUSTED", "INTERNAL_BUDGET_EXHAUSTED":
+                return .budgetExhausted
+            case "INTERNAL_KEY_BUDGET_EXHAUSTED":
+                return .keyBudgetExhausted
+            case "INTERNAL_BUDGET_CONCURRENCY_LIMIT":
+                return .concurrencyLimit
+            case "SUBSCRIPTION_NOT_FOUND", "SUBSCRIPTION_INVALID", "GROUP_NOT_ALLOWED", "INTERNAL_BUDGET_PERMISSION_REVOKED":
+                return .permissionDenied
+            default:
+                break
+            }
+        }
+        if status == 401 { return .keyUnavailable }
+        return .catalog
     }
 
     public let personal: URL
@@ -95,61 +146,132 @@ public struct CodexHistory {
         return env
     }
 
-    private func run(_ home: URL, _ arguments: [String], key: String? = nil,
-                     requests: [(String, Object)] = [], allowRejected: Bool = false) throws -> [Object] {
+    private static func terminateProcess(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let deadline = Date().addingTimeInterval(1.5)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+
+    private func runSession(_ home: URL, _ arguments: [String], key: String? = nil,
+                            work: ((String, Object, Bool) throws -> Object) -> Void) throws {
         let process = Process()
-        let input = Pipe(), output = Pipe()
+        let input = Pipe(), output = Pipe(), errPipe = Pipe()
         process.executableURL = cli
         process.arguments = arguments
         process.environment = environment(home, key: key)
         process.currentDirectoryURL = home
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errPipe
         try process.run()
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 25, execute: timeout)
-        defer { timeout.cancel() }
-        if !requests.isEmpty {
-            defer {
-                try? input.fileHandleForWriting.close()
-                if process.isRunning { process.terminate() }
-                process.waitUntilExit()
+        let stderrLock = NSLock()
+        var stderrBuffer = Data()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                return
             }
-            var buffered = Data()
-            func reply(_ expected: Int) throws -> Object {
-                while true {
-                    if let newline = buffered.firstIndex(of: 10) {
-                        let line = Data(buffered[..<newline])
-                        buffered.removeSubrange(...newline)
-                        if let frame = try? JSONSerialization.jsonObject(with: line) as? Object,
-                           frame["id"] as? Int == expected {
-                            if allowRejected && expected != 0 && frame["error"] != nil { return ["switchboxRejected": true] }
-                            guard let result = frame["result"] as? Object else { throw Failure.history }
-                            return result
+            stderrLock.lock()
+            if stderrBuffer.count < 4096 {
+                stderrBuffer.append(chunk.prefix(4096 - stderrBuffer.count))
+            }
+            stderrLock.unlock()
+        }
+        let timeout = DispatchWorkItem { Self.terminateProcess(process) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 25, execute: timeout)
+        defer {
+            timeout.cancel()
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            try? input.fileHandleForWriting.close()
+            if process.isRunning { Self.terminateProcess(process) }
+            process.waitUntilExit()
+        }
+        var buffered = Data()
+        var nextID = 1
+        func captureStderr() -> String {
+            stderrLock.lock()
+            let text = String(decoding: stderrBuffer, as: UTF8.self)
+            stderrLock.unlock()
+            return text
+        }
+        func reply(_ expected: Int, allowRejected: Bool) throws -> Object {
+            while true {
+                if let newline = buffered.firstIndex(of: 10) {
+                    let line = Data(buffered[..<newline])
+                    buffered.removeSubrange(...newline)
+                    if let frame = try? JSONSerialization.jsonObject(with: line) as? Object,
+                       frame["id"] as? Int == expected {
+                        if let rpcErr = frame["error"] {
+                            if allowRejected && expected != 0 { return ["switchboxRejected": true] }
+                            Self.recordDiagnostic("app-server RPC error: \(rpcErr)")
+                            throw Failure.history
                         }
-                    } else {
-                        let chunk = output.fileHandleForReading.availableData
-                        guard !chunk.isEmpty else { throw Failure.history }
-                        buffered.append(chunk)
+                        guard let result = frame["result"] as? Object else { throw Failure.history }
+                        return result
                     }
+                } else {
+                    let chunk = output.fileHandleForReading.availableData
+                    guard !chunk.isEmpty else {
+                        let detail = captureStderr()
+                        if !detail.isEmpty { Self.recordDiagnostic("app-server stderr: \(detail)") }
+                        throw Failure.history
+                    }
+                    buffered.append(chunk)
                 }
             }
-            try send(["id": 0, "method": "initialize", "params": [
-                "clientInfo": ["name": "switchbox_mac_assistant", "version": "1.0"],
-                "capabilities": ["experimentalApi": true]
-            ]], to: input)
-            _ = try reply(0)
-            try send(["method": "initialized"], to: input)
-            return try requests.enumerated().map { index, request in
-                try send(["id": index + 1, "method": request.0, "params": request.1], to: input)
-                return try reply(index + 1)
-            }
         }
+        try send(["id": 0, "method": "initialize", "params": [
+            "clientInfo": ["name": "switchbox_mac_assistant", "version": "1.0"],
+            "capabilities": ["experimentalApi": true]
+        ]], to: input)
+        _ = try reply(0, allowRejected: false)
+        try send(["method": "initialized"], to: input)
+        try work { method, params, allowRejected in
+            let id = nextID
+            nextID += 1
+            try send(["id": id, "method": method, "params": params], to: input)
+            return try reply(id, allowRejected: allowRejected)
+        }
+    }
+
+    private func run(_ home: URL, _ arguments: [String], key: String? = nil,
+                     requests: [(String, Object)] = [], allowRejected: Bool = false) throws -> [Object] {
+        if !requests.isEmpty {
+            var replies: [Object] = []
+            try runSession(home, arguments, key: key) { call in
+                replies = try requests.map { try call($0.0, $0.1, allowRejected) }
+            }
+            return replies
+        }
+        let process = Process()
+        let input = Pipe(), output = Pipe(), errPipe = Pipe()
+        process.executableURL = cli
+        process.arguments = arguments
+        process.environment = environment(home, key: key)
+        process.currentDirectoryURL = home
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errPipe
+        try process.run()
+        let timeout = DispatchWorkItem { Self.terminateProcess(process) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 25, execute: timeout)
+        defer { timeout.cancel() }
         try input.fileHandleForWriting.close()
         _ = output.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Failure.history }
+        guard process.terminationStatus == 0 else {
+            let errText = String(decoding: errData.prefix(4096), as: UTF8.self)
+            Self.recordDiagnostic("codex exit \(process.terminationStatus): \(errText)")
+            throw Failure.history
+        }
         return []
     }
 
@@ -165,14 +287,21 @@ public struct CodexHistory {
 
     private func list(_ home: URL, archived: Bool, key: String? = nil) throws -> [Object] {
         var rows: [Object] = []
-        var cursor: String?
-        repeat {
-            let page = try request(home, "thread/list", [
-                "modelProviders": [] as [String], "archived": archived, "limit": 100, "cursor": cursor as Any? ?? NSNull()
-            ], key: key)
-            rows += page["data"] as? [Object] ?? []
-            cursor = page["nextCursor"] as? String
-        } while cursor != nil
+        try runSession(home, ["-c", "features.plugins=false", "app-server"], key: key) { call in
+            var cursor: String?
+            var seenCursors = Set<String>()
+            repeat {
+                let page = try call("thread/list", [
+                    "modelProviders": [] as [String], "archived": archived, "limit": 100, "cursor": cursor as Any? ?? NSNull()
+                ], false)
+                rows += page["data"] as? [Object] ?? []
+                if let next = page["nextCursor"] as? String, !next.isEmpty, seenCursors.insert(next).inserted {
+                    cursor = next
+                } else {
+                    cursor = nil
+                }
+            } while cursor != nil
+        }
         return rows
     }
 
@@ -188,23 +317,39 @@ public struct CodexHistory {
         }
         var seen = Set<UUID>()
         return try (list(personal, archived: false) + list(personal, archived: true))
-            .sorted { ($0["updatedAt"] as? Int64 ?? 0) > ($1["updatedAt"] as? Int64 ?? 0) }
-            .compactMap { row in
+            .compactMap { row -> (Object, Date?)? in
+                let ts = Self.parseChatTimestamp(row["updatedAt"])
+                return (row, ts)
+            }
+            .sorted { ($0.1 ?? .distantPast) > ($1.1 ?? .distantPast) }
+            .compactMap { pair in
+                let row = pair.0
                 guard let raw = row["id"] as? String, let id = UUID(uuidString: raw),
                       let path = row["path"] as? String, path.hasPrefix("/"),
                       seen.insert(id).inserted else { return nil }
-                let updatedAt: Date? = (row["updatedAt"] as? Int64).map { rawTs in
-                    rawTs > 10_000_000_000 ? Date(timeIntervalSince1970: Double(rawTs) / 1000.0) : Date(timeIntervalSince1970: Double(rawTs))
-                }
                 let title = names[id]?.title ?? displayTitle(row["name"]) ?? previousNames[id]?.title ??
                     displayTitle(row["preview"]) ?? "未命名聊天"
                 return Chat(id: id, title: title,
                             path: URL(fileURLWithPath: path), project: row["cwd"] as? String ?? "",
-                            updatedAt: updatedAt, provider: row["modelProvider"] as? String)
+                            updatedAt: pair.1, provider: row["modelProvider"] as? String)
             }
     }
 
-    private struct IndexedName: Decodable {
+    private static func parseChatTimestamp(_ value: Any?) -> Date? {
+        if let raw = value as? Int64 {
+            return raw > 10_000_000_000 ? Date(timeIntervalSince1970: Double(raw) / 1000.0) : Date(timeIntervalSince1970: Double(raw))
+        }
+        if let raw = value as? NSNumber {
+            let d = raw.doubleValue
+            return d > 10_000_000_000 ? Date(timeIntervalSince1970: d / 1000.0) : Date(timeIntervalSince1970: d)
+        }
+        if let raw = value as? String {
+            return parseDate(raw)
+        }
+        return nil
+    }
+
+    private struct IndexedName: Codable {
         let id: UUID
         let thread_name: String
         let updated_at: String
@@ -212,7 +357,10 @@ public struct CodexHistory {
     }
 
     private func newestName(_ old: IndexedName, _ new: IndexedName) -> IndexedName {
-        old.updated_at > new.updated_at ? old : new
+        if let oldDate = parseDate(old.updated_at), let newDate = parseDate(new.updated_at) {
+            return oldDate > newDate ? old : new
+        }
+        return old.updated_at > new.updated_at ? old : new
     }
 
     private func displayTitle(_ value: Any?) -> String? {
@@ -222,9 +370,11 @@ public struct CodexHistory {
     }
 
     private func indexedChatNames(in home: URL) -> [UUID: IndexedName] {
-        let index = home.appendingPathComponent("session_index.jsonl")
-        guard hasNoSymlinkBelowPersonal(index),
-              (try? index.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+        indexedChatNames(at: home.appendingPathComponent("session_index.jsonl"))
+    }
+
+    private func indexedChatNames(at index: URL) -> [UUID: IndexedName] {
+        guard (try? index.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               let data = try? Data(contentsOf: index, options: .mappedIfSafe) else { return [:] }
         let decoder = JSONDecoder()
         var names: [UUID: IndexedName] = [:]
@@ -234,6 +384,54 @@ public struct CodexHistory {
             names[row.id] = names[row.id].map { newestName($0, row) } ?? row
         }
         return names
+    }
+
+    private func syncIndexedName(id: UUID, from sourceHome: URL, to destinationHome: URL) {
+        guard let candidate = indexedChatNames(in: sourceHome)[id], displayTitle(candidate.title) != nil else { return }
+        let destination = destinationHome.appendingPathComponent("session_index.jsonl")
+        let existing = indexedChatNames(at: destination)[id]
+        if let existing, newestName(existing, candidate).updated_at == existing.updated_at &&
+            newestName(existing, candidate).title == existing.title {
+            return
+        }
+        appendIndexedNames([candidate], to: destination)
+    }
+
+    private func appendIndexedNames(_ entries: [IndexedName], to destination: URL) {
+        guard !entries.isEmpty else { return }
+        let encoder = JSONEncoder()
+        var payload = Data()
+        for entry in entries {
+            guard let encoded = try? encoder.encode(entry) else { continue }
+            payload.append(encoded)
+            payload.append(10)
+        }
+        guard !payload.isEmpty else { return }
+        try? files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !files.fileExists(atPath: destination.path) {
+            try? payload.write(to: destination, options: .atomic)
+            return
+        }
+        guard let handle = try? FileHandle(forWritingTo: destination) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: payload)
+        } catch {
+            // Best-effort title sync must not fail chat migration.
+        }
+    }
+
+    private func mergeIndexedNames(from source: URL, into target: URL) throws {
+        let incoming = indexedChatNames(at: source)
+        guard !incoming.isEmpty else { return }
+        let existing = indexedChatNames(at: target)
+        let toAppend = incoming.values.filter { row in
+            guard let current = existing[row.id] else { return true }
+            let winner = newestName(current, row)
+            return winner.updated_at != current.updated_at || winner.title != current.title
+        }
+        appendIndexedNames(toAppend.sorted { $0.updated_at < $1.updated_at }, to: target)
     }
 
     public func legacyChats(in home: URL) throws -> [Chat] {
@@ -264,23 +462,32 @@ public struct CodexHistory {
         }
         let source = try storedChats(in: home)
         guard let chat = source.first(where: { $0.id == id }) else { throw Failure.history }
-        guard try !storedChats(in: personal).contains(where: { $0.id == id }) else { throw Failure.officialConflict }
-        let paths = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+        guard !storedChatIDs(in: personal).contains(id) else { throw Failure.officialConflict }
+        var paths = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+        for extra in (try? storedChats(in: personal)) ?? [] where paths[extra.id] == nil {
+            paths[extra.id] = extra.path
+        }
         _ = try transfer(chat, source: rollout(chat.path), paths: paths, destinationHome: personal,
                          provider: "openai", preserveDestination: true, preserveArchive: true)
+        syncIndexedName(id: id, from: home, to: personal)
     }
 
     // Verified member history joins the canonical store when switching providers.
     // Previously migrated UUIDs already belong to that store and are left intact.
     @discardableResult
     public func migrateVerifiedChatsToSharedHistory() throws -> Set<UUID> {
-        var canonicalIDs = Set(try storedChats(in: personal).map(\.id))
+        var canonicalIDs = storedChatIDs(in: personal)
         var failed = Set<UUID>()
         var history: [MemberChat] = []
-        var pathsByHome: [URL: [UUID: URL]] = [:]
+        var allPaths: [UUID: URL] = [:]
+        for extra in (try? storedChats(in: personal)) ?? [] {
+            allPaths[extra.id] = extra.path
+        }
         for home in [team, clean] where ownsMemberHome(home) {
             let source = try storedChats(in: home)
-            pathsByHome[home] = Dictionary(source.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            for item in source where allPaths[item.id] == nil {
+                allPaths[item.id] = item.path
+            }
             history += source.map { MemberChat(chat: $0, home: home) }
         }
         for row in history.sorted(by: { ($0.chat.updatedAt ?? .distantPast) > ($1.chat.updatedAt ?? .distantPast) }) {
@@ -288,8 +495,9 @@ public struct CodexHistory {
             guard !canonicalIDs.contains(chat.id) else { continue }
             try Task.checkCancellation()
             do {
-                _ = try transfer(chat, source: rollout(chat.path), paths: pathsByHome[row.home] ?? [:],
+                _ = try transfer(chat, source: rollout(chat.path), paths: allPaths,
                                  destinationHome: personal, provider: "openai", preserveDestination: true, preserveArchive: true)
+                syncIndexedName(id: chat.id, from: row.home, to: personal)
                 canonicalIDs.insert(chat.id)
                 failed.remove(chat.id)
             } catch is CancellationError {
@@ -307,16 +515,55 @@ public struct CodexHistory {
         for folder in ["sessions", "archived_sessions"] {
             let target = personal.appendingPathComponent(folder, isDirectory: true)
             let link = shared.appendingPathComponent(folder, isDirectory: true)
-            guard hasNoSymlinkBelowPersonal(target) else { throw Failure.sharedDirectory }
-            try files.createDirectory(at: target, withIntermediateDirectories: true)
+            let resolvedTarget: URL
+            if (try? files.destinationOfSymbolicLink(atPath: target.path)) != nil {
+                let candidate = target.resolvingSymlinksInPath()
+                var isDir: ObjCBool = false
+                guard files.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else {
+                    throw Failure.sharedDirectory
+                }
+                resolvedTarget = candidate
+            } else {
+                try files.createDirectory(at: target, withIntermediateDirectories: true)
+                resolvedTarget = target.resolvingSymlinksInPath()
+            }
             if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
-                guard link.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path else {
+                if link.resolvingSymlinksInPath().path != resolvedTarget.path {
+                    try files.removeItem(at: link)
+                    try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+                }
+            } else if files.fileExists(atPath: link.path) {
+                var isDir: ObjCBool = false
+                if files.fileExists(atPath: link.path, isDirectory: &isDir), isDir.boolValue,
+                   let items = try? files.contentsOfDirectory(atPath: link.path), items.isEmpty {
+                    try files.removeItem(at: link)
+                    try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
+                } else {
                     throw Failure.sharedDirectory
                 }
             } else {
-                guard !files.fileExists(atPath: link.path) else { throw Failure.sharedDirectory }
-                try files.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+                try files.createSymbolicLink(atPath: link.path, withDestinationPath: resolvedTarget.path)
             }
+        }
+        // Share session_index.jsonl so sidebar titles stay unified across official and team Codex.
+        let targetIndex = personal.appendingPathComponent("session_index.jsonl")
+        let linkIndex = shared.appendingPathComponent("session_index.jsonl")
+        try files.createDirectory(at: personal, withIntermediateDirectories: true)
+        if !files.fileExists(atPath: targetIndex.path) {
+            files.createFile(atPath: targetIndex.path, contents: Data())
+        }
+        let resolvedIndex = targetIndex.resolvingSymlinksInPath()
+        if (try? files.destinationOfSymbolicLink(atPath: linkIndex.path)) != nil {
+            if linkIndex.resolvingSymlinksInPath().path != resolvedIndex.path {
+                try files.removeItem(at: linkIndex)
+                try files.createSymbolicLink(atPath: linkIndex.path, withDestinationPath: resolvedIndex.path)
+            }
+        } else if files.fileExists(atPath: linkIndex.path) {
+            try mergeIndexedNames(from: linkIndex, into: resolvedIndex)
+            try files.removeItem(at: linkIndex)
+            try files.createSymbolicLink(atPath: linkIndex.path, withDestinationPath: resolvedIndex.path)
+        } else {
+            try files.createSymbolicLink(atPath: linkIndex.path, withDestinationPath: resolvedIndex.path)
         }
     }
 
@@ -335,6 +582,60 @@ public struct CodexHistory {
             if (try? files.destinationOfSymbolicLink(atPath: current.path)) != nil { return false }
         }
         return true
+    }
+
+    static func rolloutUUIDFromFilename(_ filename: String) -> UUID? {
+        var stem = filename
+        if stem.hasSuffix(".jsonl.zst") {
+            stem.removeLast(10)
+        } else if stem.hasSuffix(".jsonl") {
+            stem.removeLast(6)
+        } else {
+            return nil
+        }
+        guard stem.hasPrefix("rollout-") else { return nil }
+        let body = stem.dropFirst("rollout-".count)
+        if body.count >= 73, body[body.index(body.endIndex, offsetBy: -37)] == "_",
+           UUID(uuidString: String(body.suffix(36))) != nil {
+            let threadPart = body.dropLast(37)
+            if threadPart.count >= 36, let id = UUID(uuidString: String(threadPart.suffix(36))) {
+                return id
+            }
+        }
+        guard body.count >= 36 else { return nil }
+        return UUID(uuidString: String(body.suffix(36)))
+    }
+
+    public func storedChatIDs(in home: URL) -> Set<UUID> {
+        var ids = Set<UUID>()
+        for folder in ["sessions", "archived_sessions"] {
+            let directory = home.appendingPathComponent(folder, isDirectory: true)
+            guard let entries = files.enumerator(atPath: directory.path) else { continue }
+            for case let relative as String in entries {
+                let path = directory.appendingPathComponent(relative)
+                let name = path.lastPathComponent
+                guard name.hasPrefix("rollout-"),
+                      name.hasSuffix(".jsonl") || name.hasSuffix(".jsonl.zst") else { continue }
+                if let fromName = Self.rolloutUUIDFromFilename(name) {
+                    ids.insert(fromName)
+                    continue
+                }
+                if name.hasSuffix(".jsonl"),
+                   let handle = try? FileHandle(forReadingFrom: path) {
+                    defer { try? handle.close() }
+                    if let head = try? handle.read(upToCount: 256 * 1024),
+                       let first = head.split(separator: 10).first,
+                       let metadata = try? JSONSerialization.jsonObject(with: Data(first)) as? Object,
+                       metadata["type"] as? String == "session_meta",
+                       let payload = metadata["payload"] as? Object,
+                       let raw = (payload["id"] ?? payload["session_id"]) as? String,
+                       let id = UUID(uuidString: raw) {
+                        ids.insert(id)
+                    }
+                }
+            }
+        }
+        return ids
     }
 
     // Read rollouts directly so listing old chats cannot update an old Codex database.
@@ -360,19 +661,30 @@ public struct CodexHistory {
                       metadata["type"] as? String == "session_meta", let payload = metadata["payload"] as? Object,
                       let raw = (payload["id"] ?? payload["session_id"]) as? String,
                       let id = UUID(uuidString: raw) else { continue }
-                let title = rows.dropFirst().lazy.compactMap { line -> String? in
-                    guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? Object,
-                          let event = row["payload"] as? Object,
-                          event["type"] as? String == "user_message",
-                          let message = event["message"] as? String else { return nil }
-                    return String(message.prefix(100))
-                }.first
+                var title = Self.extractPreviewTitle(from: Array(rows.dropFirst()))
+                if title == nil {
+                    for _ in 0..<3 {
+                        guard let chunk = try? handle.read(upToCount: 1024 * 1024), !chunk.isEmpty else { break }
+                        title = Self.extractPreviewTitle(from: chunk.split(separator: 10))
+                        if title != nil { break }
+                    }
+                }
                 chats.append(Chat(id: id, title: names[id]?.title ?? displayTitle(payload["thread_name"]) ?? displayTitle(title) ?? "未命名聊天",
                                   path: path, project: payload["cwd"] as? String ?? "",
                                   updatedAt: info.contentModificationDate, provider: payload["model_provider"] as? String))
             }
         }
         return chats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+    }
+
+    private static func extractPreviewTitle(from rows: [Data.SubSequence]) -> String? {
+        rows.lazy.compactMap { line -> String? in
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? Object,
+                  let event = row["payload"] as? Object,
+                  event["type"] as? String == "user_message",
+                  let message = event["message"] as? String else { return nil }
+            return String(message.prefix(100))
+        }.first
     }
 
     public static func buildDiagnosticReport(
@@ -512,12 +824,15 @@ public struct CodexHistory {
         guard let url = components?.url else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var query = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        var query = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         query.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         query.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         let (catalog, response) = try await session.data(for: query)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let manifest = try JSONSerialization.jsonObject(with: catalog) as? Object,
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard statusCode == 200 else {
+            throw Self.classifyCatalogFailure(status: statusCode, body: catalog)
+        }
+        guard let manifest = try JSONSerialization.jsonObject(with: catalog) as? Object,
               let models = manifest["models"] as? [Object] else { throw Failure.catalog }
         let available = models.filter { item in
             guard item["visibility"] == nil || item["visibility"] as? String == "list",
@@ -577,6 +892,9 @@ public struct CodexHistory {
         wire_api = "responses"
         supports_websockets = false
         requires_openai_auth = false
+
+        [shell_environment_policy]
+        exclude = ["CODEX_API_KEY", "SWITCHBOX_MODEL_KEY"]
         """
         return Data(config.utf8)
     }
@@ -698,7 +1016,34 @@ public struct CodexHistory {
     private typealias Rollout = (metadata: Object, payload: Object, lines: [Data])
 
     private func rollout(_ url: URL) throws -> Rollout {
-        let lines = try Data(contentsOf: url).split(separator: 10).map { Data($0) }
+        let rawData: Data
+        if url.pathExtension == "zst" {
+            let candidates = ["/usr/bin/zstd", "/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"]
+            guard let zstdPath = candidates.first(where: { files.isExecutableFile(atPath: $0) }) else {
+                Self.recordDiagnostic("zstd decoder missing for \(url.lastPathComponent)")
+                throw Failure.history
+            }
+            let process = Process()
+            let output = Pipe(), errPipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: zstdPath)
+            process.arguments = ["-dc", "--", url.path]
+            process.standardOutput = output
+            process.standardError = errPipe
+            try process.run()
+            let timeout = DispatchWorkItem { Self.terminateProcess(process) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 25, execute: timeout)
+            defer { timeout.cancel() }
+            let decoded = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                Self.recordDiagnostic("zstd decode failed (\(process.terminationStatus)) for \(url.lastPathComponent)")
+                throw Failure.history
+            }
+            rawData = decoded
+        } else {
+            rawData = try Data(contentsOf: url)
+        }
+        let lines = rawData.split(separator: 10).map { Data($0) }
         guard let first = lines.first, let metadata = try JSONSerialization.jsonObject(with: first) as? Object,
               metadata["type"] as? String == "session_meta", let payload = metadata["payload"] as? Object else { throw Failure.history }
         return (metadata, payload, Array(lines.dropFirst()))
@@ -749,7 +1094,7 @@ public struct CodexHistory {
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.timeZone = TimeZone(secondsFromGMT: 0)
         clock.dateFormat = "yyyy/MM/dd"
-        let archived = preserveArchive && chat.path.deletingLastPathComponent().lastPathComponent == "archived_sessions"
+        let archived = preserveArchive && chat.path.pathComponents.contains("archived_sessions")
         let directory = destinationHome.appendingPathComponent(archived ? "archived_sessions" : "sessions/" + clock.string(from: Date()))
         try Task.checkCancellation()
         if preserveDestination, !hasNoSymlinkBelowPersonal(directory) { throw Failure.history }
@@ -760,7 +1105,15 @@ public struct CodexHistory {
             defer { try? files.removeItem(at: staged) }
             try data.write(to: staged, options: .withoutOverwriting)
             try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
-            try files.linkItem(at: staged, to: destination)
+            do {
+                try files.linkItem(at: staged, to: destination)
+            } catch let err as NSError where err.code == NSFileWriteFileExistsError || err.code == EEXIST {
+                if let existing = try? rollout(destination),
+                   ((existing.payload["id"] ?? existing.payload["session_id"]) as? String).flatMap(UUID.init(uuidString:)) == chat.id {
+                    return paginated
+                }
+                throw err
+            }
         } else {
             try data.write(to: destination, options: .atomic)
         }

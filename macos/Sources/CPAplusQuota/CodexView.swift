@@ -584,7 +584,11 @@ struct CodexView: View {
             if !enabled { selected.removeAll() }
             status = ""
             failedStep = nil
+            noUsableModels = false
         }
+        .onChange(of: selected) { _ in noUsableModels = false }
+        .onChange(of: selectedOptionID) { _ in noUsableModels = false }
+        .onChange(of: legacySource) { _ in noUsableModels = false }
     }
 
     private var actions: some View {
@@ -595,7 +599,7 @@ struct CodexView: View {
             } else {
                 if failedStep != nil {
                     Button {
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.17"
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.21"
                         let summary = steps.map { ($0.title, stepLabel($0.state) + ($0.detail.isEmpty ? "" : " — \($0.detail)")) }
                         let report = CodexHistory.buildDiagnosticReport(
                             appVersion: version,
@@ -878,7 +882,7 @@ struct CodexView: View {
             PipelineStep(id: "key", title: useOfficialConnection ? "确认历史归属" : "连接团队设备并获取模型"),
             PipelineStep(id: "quit", title: "检查已有 Codex 窗口"),
             PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置" : "写入配置并导入 \(choices.count) 条聊天"),
-            PipelineStep(id: "launch", title: "启动团队 Codex Desktop")
+            PipelineStep(id: "launch", title: useOfficialConnection ? "打开官方 Codex Desktop" : "启动团队 Codex Desktop")
         ]
         var currentStepId = "desktop"
         var backup: CodexHistory.ConfigurationBackup?
@@ -900,18 +904,29 @@ struct CodexView: View {
             currentStepId = "key"
             updateStep("key", state: .active, detail: "检查设备密钥和可用模型")
             let memberID: Int?
+            let hasManualKey = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if let store, store.memberMode {
-                guard let sessionID else { throw APIError.unauthorized }
-                memberID = try await store.codexMemberID(session: sessionID, origin: origin)
+                if let sessionID {
+                    if hasManualKey {
+                        memberID = try? await store.codexMemberID(session: sessionID, origin: origin)
+                    } else {
+                        memberID = try await store.codexMemberID(session: sessionID, origin: origin)
+                    }
+                } else if hasManualKey {
+                    memberID = nil
+                } else {
+                    throw APIError.unauthorized
+                }
             } else {
                 memberID = nil
             }
+            let effectiveShared = useShared && memberID != nil
             let history = try makeHistory(cli: cli, memberID: memberID)
-            if useShared && memberID == nil { throw APIError.unauthorized }
+            if useShared && !hasManualKey && memberID == nil { throw APIError.unauthorized }
             if let existingHome {
                 guard history.ownsMemberHome(existingHome) else { throw CodexHistory.Failure.history }
             }
-            let home = useShared ? history.shared : (choices.isEmpty && reopening == nil ? history.clean : history.team)
+            let home = effectiveShared ? history.shared : (choices.isEmpty && reopening == nil ? history.clean : history.team)
             if let recoverySource {
                 try history.validateLegacyRecovery(from: recoverySource)
             }
@@ -934,16 +949,21 @@ struct CodexView: View {
                 Brand.defaults.dictionary(forKey: "teamProcess:" + $0.path)
             }
             try await CodexIdentity.requestGracefulQuitOfRunningCodex(ownsWindow: { running in
-                guard Brand.memberOnly else { return true }
+                // Switching to team Codex must close ALL running Codex instances (including official)
+                // so two processes never write the shared SQLite/rollouts concurrently.
+                if !useOfficialConnection { return true }
+                // Switching to official only closes recorded team Codex windows (tolerant launchDate match).
                 guard let launchDate = running.launchDate else { return false }
                 return recorded.contains {
-                    ($0["pid"] as? Int) == Int(running.processIdentifier) && ($0["started"] as? Date) == launchDate
+                    guard ($0["pid"] as? Int) == Int(running.processIdentifier),
+                          let saved = $0["started"] as? Date else { return false }
+                    return abs(saved.timeIntervalSince(launchDate)) < 2.0
                 }
             }) {
                 if useOfficialConnection {
                     let alert = NSAlert()
                     alert.messageText = "用官方连接打开这条聊天？"
-                    alert.informativeText = "将使用官方 Codex 登录。切换前会请求当前 Codex 窗口正常退出。"
+                    alert.informativeText = "将使用官方 Codex 登录。切换前会请求当前团队 Codex 窗口正常退出。"
                     alert.addButton(withTitle: "打开")
                     alert.addButton(withTitle: "取消")
                     return alert.runModal() == .alertFirstButtonReturn
@@ -958,13 +978,22 @@ struct CodexView: View {
             currentStepId = "config"
             updateStep("config", state: .active, detail: useOfficialConnection ? "准备所选聊天" : "在独立目录写入团队配置")
             var pendingRecovery = 0
-            if useShared {
+            if effectiveShared {
                 if !useOfficialConnection { try history.prepareSharedHistory() }
                 let recover = Task.detached {
                     if let chat = sharedChat, let source = recoverySource {
-                        try history.copyChatToSharedHistory(id: chat.id, from: source, confirmedLegacy: true)
+                        do {
+                            try history.copyChatToSharedHistory(id: chat.id, from: source, confirmedLegacy: true)
+                        } catch CodexHistory.Failure.officialConflict {
+                            // If a previous attempt already copied this UUID without overwriting personal history,
+                            // allow retrying resume directly against the existing canonical copy.
+                        }
                     } else if useOfficialConnection, let chat = sharedChat, let source = existingHome {
-                        try history.copyChatToSharedHistory(id: chat.id, from: source)
+                        do {
+                            try history.copyChatToSharedHistory(id: chat.id, from: source)
+                        } catch CodexHistory.Failure.officialConflict {
+                            // Keep existing canonical copy and proceed to open it.
+                        }
                     }
                     if useOfficialConnection { return 0 }
                     let failed = try history.migrateVerifiedChatsToSharedHistory()
@@ -978,7 +1007,7 @@ struct CodexView: View {
             }
             backup = try configuration?.install()
             var importedIDs: [UUID] = []
-            if !useShared && !choices.isEmpty, let connection {
+            if !effectiveShared && !choices.isEmpty, let connection {
                 let importTask = Task.detached { try history.importChats(choices, key: connection.key, legacyHome: recoverySource) }
                 let result = try await withTaskCancellationHandler(operation: {
                     try await importTask.value
@@ -1003,7 +1032,7 @@ struct CodexView: View {
             try checkSession()
             let sharedDetail = pendingRecovery == 0 ? "共用聊天记录已就绪" :
                 "共用历史已就绪，\(pendingRecovery) 条待恢复的旧记录已保留"
-            updateStep("config", state: .done, detail: useShared ? sharedDetail :
+            updateStep("config", state: .done, detail: effectiveShared ? sharedDetail :
                 (choices.isEmpty ? "团队配置已写入" : "已导入 \(importedIDs.count) 条聊天"))
 
             currentStepId = "launch"
@@ -1015,14 +1044,17 @@ struct CodexView: View {
                 try await continueInOfficial(app, sharedChat.id)
             }
             backup = nil
-            if let id = connection?.id, let store, let sessionID {
-                try store.bindCodexDevice(id: id, session: sessionID, origin: origin)
-            }
             updateStep("launch", state: .done, detail: "已启动")
+            if let id = connection?.id, let store, let sessionID {
+                try? store.bindCodexDevice(id: id, session: sessionID, origin: origin)
+            }
             key = ""
             close()
         } catch {
             let failure = error
+            if let diag = CodexHistory.takeLastDiagnostic() {
+                appendLog("detail", diag)
+            }
             do {
                 try backup?.restore()
             } catch {
@@ -1035,8 +1067,13 @@ struct CodexView: View {
                 desktopIssue = issue
                 currentStepId = "desktop"
             }
-            if let issue = failure as? CodexHistory.Failure, case .noUsableModels = issue {
-                noUsableModels = true
+            if let issue = failure as? CodexHistory.Failure {
+                switch issue {
+                case .noUsableModels, .budgetExhausted, .keyBudgetExhausted, .permissionDenied:
+                    noUsableModels = true
+                default:
+                    break
+                }
             }
             if failure is CancellationError {
                 updateStep(currentStepId, state: .cancelled, detail: "切换已取消")

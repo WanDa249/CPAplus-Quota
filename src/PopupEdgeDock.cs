@@ -62,9 +62,12 @@ internal sealed class PopupEdgeDock : IDisposable
     {
         int left=Math.Abs(panel.Left-work.Left),right=Math.Abs(panel.Right-work.Right);
         int result=left<=threshold&&left<=right?-1:right<=threshold?1:0;
+        if(result==0)return 0;
+        // Avoid hiding behind a vertical taskbar attached to the left or right edge.
+        if((result<0&&work.Left>monitor.Left)||(result>0&&work.Right<monitor.Right))return 0;
         int x=result<0?monitor.Left-1:monitor.Right;
         // A shared monitor seam is not a hiding place: the panel would slide onto another screen.
-        if(result!=0&&screens.Any(s=>s!=monitor&&x>=s.Left&&x<s.Right&&panel.Top<s.Bottom&&panel.Bottom>s.Top))return 0;
+        if(screens.Any(s=>s!=monitor&&x>=s.Left&&x<s.Right&&panel.Top<s.Bottom&&panel.Bottom>s.Top))return 0;
         return result;
     }
     internal static Rectangle SnapBounds(Rectangle panel,Rectangle work,Rectangle monitor,Rectangle[] screens,int margin,int threshold)
@@ -99,13 +102,21 @@ internal sealed class PopupEdgeDock : IDisposable
         if(side==0)return;
         area=screen.WorkingArea;device=screen.DeviceName;
         expandedLeft=side<0?area.Left*scale.M11+12:area.Right*scale.M11-popup.Width-12;
-        popup.Left=expandedLeft;
-        popup.Top=Math.Max(area.Top*scale.M22+12,Math.Min(popup.Top,area.Bottom*scale.M22-popup.Height-12));
+        int px=side<0?area.Left+(int)Math.Ceiling(12/scale.M11):area.Right-(int)Math.Round(popup.Width/scale.M11)-(int)Math.Ceiling(12/scale.M11);
+        int py=Math.Max(area.Top+(int)Math.Ceiling(12/scale.M22),Math.Min(snapped.Top,area.Bottom-snapped.Height-(int)Math.Ceiling(12/scale.M22)));
+        DesktopFacts.SetWindowPos(handle,IntPtr.Zero,px,py,0,0,0x15); // SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE
         popup.Topmost=true;ResetDelay();nextEnvironmentCheck=0;timer.Start();
+    }
+    internal void ClearStaleTabBounds()
+    {
+        if(!stowed)tabBounds=Rectangle.Empty;
     }
     private Matrix Scale()
     {
-        var source=HwndSource.FromHwnd(new WindowInteropHelper(popup).Handle);
+        var handle=new WindowInteropHelper(popup).Handle;
+        double s=DesktopFacts.WindowScale(handle);
+        if(s>0&&Math.Abs(s-1.0)>0.001)return new Matrix(s,0,0,s,0,0);
+        var source=HwndSource.FromHwnd(handle);
         return source!=null&&source.CompositionTarget!=null?source.CompositionTarget.TransformFromDevice:Matrix.Identity;
     }
     internal int ClampTop(int top,int height)
@@ -180,7 +191,7 @@ internal sealed class PopupEdgeDock : IDisposable
         if(tab!=null)tab.Hide();stowed=false;ResetDelay();
         // Retain the offscreen start of a normal slide, but not a fullscreen suppression.
         var scale=Scale();popup.Left=side<0?area.Left*scale.M11-popup.Width:area.Right*scale.M11;
-        ShowWithoutActivation();Animate(expandedLeft,delegate {});
+        ShowWithoutActivation();Animate(expandedLeft,delegate {tabBounds=Rectangle.Empty;});
         if(activate)popup.Activate();
     }
     internal void Advance(System.Drawing.Point cursor,long now,bool fullscreen)
