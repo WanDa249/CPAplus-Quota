@@ -92,7 +92,7 @@ internal static class ServiceEndpoint
 
     internal static System.Net.Http.HttpClientHandler CreateHttpHandler()
     {
-        return new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false, UseProxy = UseSystemProxy };
+        return new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = UseSystemProxy };
     }
 
     internal static string Normalize(string value)

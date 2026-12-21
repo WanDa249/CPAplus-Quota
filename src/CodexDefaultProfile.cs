@@ -6,6 +6,8 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
+internal enum CodexRunMode { Stopped, Team, Official }
+
 internal static class CodexDefaultProfile
 {
     private static readonly string[] Settings={
@@ -102,5 +104,44 @@ internal static class CodexDefaultProfile
             }
         } catch(IOException){} catch(UnauthorizedAccessException){}
         return target;
+    }
+
+    internal static CodexRunMode DetectRunMode(bool codexRunning,string configToml)
+    {
+        if(!codexRunning)return CodexRunMode.Stopped;
+        if(String.IsNullOrEmpty(configToml))return CodexRunMode.Official;
+        foreach(string rawLine in Regex.Split(configToml,"\r\n|\n")) {
+            string line=rawLine.Trim();
+            if(line.Length==0||line.StartsWith("#"))continue;
+            if(line.StartsWith("["))break;
+            var match=Regex.Match(line,@"^(?:model_provider|""model_provider""|'model_provider')\s*=\s*(.+)$");
+            if(!match.Success)continue;
+            string value=match.Groups[1].Value.Trim();
+            if(value.StartsWith("\"")||value.StartsWith("'")) {
+                char q=value[0];
+                int end=value.IndexOf(q,1);
+                if(end>0)value=value.Substring(1,end-1);
+            } else {
+                int hash=value.IndexOf('#');
+                if(hash>=0)value=value.Substring(0,hash);
+                value=value.Trim();
+            }
+            return String.Equals(value,"sub2-team",StringComparison.OrdinalIgnoreCase)
+                ?CodexRunMode.Team:CodexRunMode.Official;
+        }
+        return CodexRunMode.Official;
+    }
+
+    internal static CodexRunMode ReadCurrentMode(bool codexRunning,string home)
+    {
+        if(!codexRunning)return CodexRunMode.Stopped;
+        try {
+            if(String.IsNullOrEmpty(home))return CodexRunMode.Official;
+            string path=Path.Combine(home,"config.toml");
+            if(!File.Exists(path))return CodexRunMode.Official;
+            return DetectRunMode(true,File.ReadAllText(path));
+        } catch(IOException) { return CodexRunMode.Official; }
+        catch(UnauthorizedAccessException) { return CodexRunMode.Official; }
+        catch(SystemException) { return CodexRunMode.Official; }
     }
 }

@@ -65,6 +65,7 @@ internal sealed class SwitchSession
     internal bool CommitLocked { get; set; }
     internal bool OfferRebind { get; set; }
     internal bool OfferRecoverHistory { get; set; }
+    internal bool OfferDownloadMirror { get; set; }
     internal Action RetryAction { get; set; }
     internal event Action Changed;
 
@@ -324,10 +325,11 @@ internal sealed class SwitchSession
         FailedStepLabel = failed == null ? "切换过程" : string.Format("步骤 {0} · {1}", failIdx + 1, failed.Title);
         FailedStepShortLabel = failed == null ? "异常" : string.Format("步骤 {0}", failIdx + 1);
 
-        bool rebind, recover;
-        TroubleshootHints = BuildTroubleshootHints(error, failed == null ? "" : failed.Key, ErrorSummary, out rebind, out recover);
+        bool rebind, recover, downloadMirror;
+        TroubleshootHints = BuildTroubleshootHints(error, failed == null ? "" : failed.Key, ErrorSummary, out rebind, out recover, out downloadMirror);
         OfferRebind = OfferRebind || rebind;
         OfferRecoverHistory = OfferRecoverHistory || recover || HasPendingHistory();
+        OfferDownloadMirror = OfferDownloadMirror || downloadMirror;
 
         Log("失败", FailedStepLabel + "：" + ErrorSummary);
         if (error != null)
@@ -396,10 +398,11 @@ internal sealed class SwitchSession
         catch (SystemException) { return false; }
     }
 
-    private static string[] BuildTroubleshootHints(Exception error, string stepKey, string msg, out bool offerRebind, out bool offerRecover)
+    private static string[] BuildTroubleshootHints(Exception error, string stepKey, string msg, out bool offerRebind, out bool offerRecover, out bool offerDownloadMirror)
     {
         offerRebind = false;
         offerRecover = false;
+        offerDownloadMirror = false;
         string text = msg ?? "";
 
         if (error is CodexDeviceUnavailableException || text.IndexOf("设备已失效", StringComparison.Ordinal) >= 0)
@@ -421,11 +424,12 @@ internal sealed class SwitchSession
                 "3. 如需追加配额，请联系团队管理员处理。"
             };
         }
-        if (text.IndexOf("Microsoft Store", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("未检测到可用", StringComparison.Ordinal) >= 0 || text.IndexOf("确认官方桌面应用已安装", StringComparison.Ordinal) >= 0)
+        if (text.IndexOf("Microsoft Store", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("未检测到可用", StringComparison.Ordinal) >= 0 || text.IndexOf("未检测到官方", StringComparison.Ordinal) >= 0 || text.IndexOf("确认官方桌面应用已安装", StringComparison.Ordinal) >= 0)
         {
+            offerDownloadMirror = true;
             return new[]
             {
-                "1. 打开 Microsoft Store 搜索并安装（或更新）官方 Codex 桌面应用。",
+                "1. 点击下方「站内镜像下载 Codex（免梯子）」前往团队首页下载安装包，或通过 Microsoft Store 安装。",
                 "2. 安装后先手动打开一次 Codex，确认应用能正常加载。",
                 "3. 回到此页面点击「重试切换」。"
             };

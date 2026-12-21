@@ -498,4 +498,81 @@ internal sealed class Sub2QuotaApi : IDisposable
         // Awaiters still release the gate while cancellation unwinds. It uses
         // only managed state because no caller requests AvailableWaitHandle.
     }
+
+    internal static string ParseWindowsVersion(string locationOrFilename)
+    {
+        if (String.IsNullOrWhiteSpace(locationOrFilename)) return null;
+        var match = System.Text.RegularExpressions.Regex.Match(
+            locationOrFilename,
+            @"SwitchboxQuota-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)\.exe",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    private static int[] NumericVersionParts(string version)
+    {
+        if (String.IsNullOrWhiteSpace(version)) return null;
+        string trimmed = version.Trim();
+        if (trimmed.StartsWith("v", StringComparison.OrdinalIgnoreCase)) trimmed = trimmed.Substring(1);
+        int dash = trimmed.IndexOf('-');
+        if (dash >= 0) trimmed = trimmed.Substring(0, dash);
+        string[] raw = trimmed.Split('.');
+        if (raw.Length < 3) return null;
+        int major, minor, patch;
+        if (!Int32.TryParse(raw[0], NumberStyles.None, CultureInfo.InvariantCulture, out major) ||
+            !Int32.TryParse(raw[1], NumberStyles.None, CultureInfo.InvariantCulture, out minor) ||
+            !Int32.TryParse(raw[2], NumberStyles.None, CultureInfo.InvariantCulture, out patch))
+            return null;
+        return new[] { major, minor, patch };
+    }
+
+    internal static bool IsNewerVersion(string candidate, string current)
+    {
+        int[] a = NumericVersionParts(candidate);
+        int[] b = NumericVersionParts(current);
+        if (a == null || b == null) return false;
+        for (int i = 0; i < 3; i++) {
+            if (a[i] != b[i]) return a[i] > b[i];
+        }
+        return false;
+    }
+
+    internal async Task<string> LatestWindowsVersionAsync(CancellationToken cancellation)
+    {
+        await session.WaitAsync(cancellation);
+        try {
+            try {
+                if (access == null || DateTimeOffset.UtcNow >= refreshAt)
+                    await RenewAsync(cancellation);
+                return await ProbeLatestWindowsVersionAsync(cancellation);
+            } catch (QuotaAuthException e) {
+                if (e.Unbound || access == null) throw;
+                access = null;
+            }
+            await RenewAsync(cancellation);
+            return await ProbeLatestWindowsVersionAsync(cancellation);
+        } finally { session.Release(); }
+    }
+
+    private async Task<string> ProbeLatestWindowsVersionAsync(CancellationToken cancellation)
+    {
+        string token = access;
+        if (String.IsNullOrEmpty(token)) throw new QuotaAuthException(false);
+        using (var request = new HttpRequestMessage(HttpMethod.Get, origin + "/downloads/SwitchboxQuota-0.1.21-beta.exe")) {
+            request.Headers.TryAddWithoutValidation("Cookie", "sb_dl_token=" + token);
+            request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+            using (var response = await GetTransport().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)) {
+                int code = (int)response.StatusCode;
+                if (code == 301 || code == 302 || code == 307 || code == 308) {
+                    var location = response.Headers.Location;
+                    return location == null ? null : ParseWindowsVersion(location.ToString());
+                }
+                if (code == 404 || code == 503) return null;
+                if (code == 401) throw new QuotaAuthException(false);
+                if (code == 403) throw new QuotaAuthException(true);
+                response.EnsureSuccessStatusCode();
+                return null;
+            }
+        }
+    }
 }

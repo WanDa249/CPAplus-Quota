@@ -421,6 +421,12 @@
       <Button x:Name="CloseButton" DockPanel.Dock="Right" Content="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontCloseIcon}" Foreground="{DynamicResource Muted}" ToolTip="收起" AutomationProperties.Name="收起" Width="{DynamicResource HeaderBtnSize}" Height="{DynamicResource HeaderBtnSize}" Padding="0"/>
       <Button x:Name="SettingsButton" DockPanel.Dock="Right" Content="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontHeaderIcon}" Foreground="{DynamicResource Muted}" ToolTip="设置" AutomationProperties.Name="设置" Width="{DynamicResource HeaderBtnSize}" Height="{DynamicResource HeaderBtnSize}" Padding="0" Margin="0,0,2,0"/>
       <Button x:Name="CodexHistoryButton" DockPanel.Dock="Right" Content="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontHeaderIcon}" Foreground="{DynamicResource Muted}" ToolTip="聊天记录" AutomationProperties.Name="聊天记录" Width="{DynamicResource HeaderBtnSize}" Height="{DynamicResource HeaderBtnSize}" Padding="0" Margin="0,0,2,0" Visibility="Collapsed"/>
+      <Border x:Name="CodexRunModeBadge" DockPanel.Dock="Right" Visibility="Collapsed" CornerRadius="9" Padding="6,1.5" Margin="0,0,4,0" VerticalAlignment="Center" BorderThickness="0.75" BorderBrush="{DynamicResource StatusBorder}" Background="{DynamicResource StatusSurface}">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Ellipse x:Name="CodexRunModeDot" Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center" Fill="{DynamicResource Accent}"/>
+          <TextBlock x:Name="CodexRunModeText" FontSize="10" FontWeight="Medium" Foreground="{DynamicResource Ink}"/>
+        </StackPanel>
+      </Border>
       <Button x:Name="BackButton" DockPanel.Dock="Left" Content="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontHeaderIcon}" ToolTip="返回额度" AutomationProperties.Name="返回额度" Width="{DynamicResource HeaderBtnSize}" Height="{DynamicResource HeaderBtnSize}" Padding="0" Margin="-4,0,5,0" Visibility="Collapsed"/>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <Border x:Name="SwitchboxMark" Width="{DynamicResource MarkSize}" Height="{DynamicResource MarkSize}" CornerRadius="6" Background="{DynamicResource MarkBgBrush}" BorderBrush="#30D8EFAE" BorderThickness="0.75" Margin="0,0,8,0" SnapsToDevicePixels="False">
@@ -453,6 +459,7 @@
         </Grid>
         <StackPanel x:Name="CockpitSecondaryRow" Margin="0,5,0,0">
           <WrapPanel x:Name="CockpitRecoveryRow" Margin="0,0,0,4" Visibility="Collapsed">
+            <Button x:Name="CockpitDownloadCodexButton" Style="{StaticResource TonalButton}" Content="站内镜像下载 Codex（免梯子）" Visibility="Collapsed" MinHeight="{DynamicResource SmallButtonHeight}" Margin="0,0,6,0"/>
             <Button x:Name="CockpitRebindButton" Style="{StaticResource TonalButton}" Content="重新选择团队设备" Visibility="Collapsed" MinHeight="{DynamicResource SmallButtonHeight}" Margin="0,0,6,0"/>
             <Button x:Name="CockpitRecoverButton" Style="{StaticResource TonalButton}" Content="恢复未完成切换" Visibility="Collapsed" MinHeight="{DynamicResource SmallButtonHeight}"/>
           </WrapPanel>
@@ -495,6 +502,7 @@
       </Button>
       <Button x:Name="HomeCancelCodex" Content="取消切换" Style="{StaticResource ActionButton}" Visibility="Collapsed" Margin="{DynamicResource CardGapMargin}"/>
       <Button x:Name="PendingHistoryLink" Content="有未完成的聊天切换 · 查看恢复" Style="{StaticResource ActionButton}" Visibility="Collapsed" Margin="{DynamicResource CardGapMargin}"/>
+      <Button x:Name="UpdateAvailableBanner" Style="{StaticResource ActionButton}" Visibility="Collapsed" Margin="{DynamicResource CardGapMargin}"/>
 
       <Grid>
         <Border CornerRadius="10" Background="{DynamicResource CardSurface}" Opacity="{DynamicResource CardShadowOpacity}" IsHitTestVisible="False">
@@ -875,7 +883,13 @@
       </Border>
 
       <TextBlock x:Name="SettingsNotice" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Visibility="Collapsed" Margin="2,6,2,0"/>
-      <TextBlock x:Name="SettingsVersionText" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Opacity="0.78" Margin="0,6,0,2"/>
+      <StackPanel Margin="0,6,0,2" HorizontalAlignment="Center">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+          <TextBlock x:Name="SettingsVersionText" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Opacity="0.78"/>
+          <Button x:Name="CheckUpdateButton" Content="检查更新" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Accent}" Background="Transparent" BorderBrush="Transparent" Padding="6,1" MinHeight="20" Margin="4,0,0,0" Cursor="Hand"/>
+        </StackPanel>
+        <TextBlock x:Name="UpdateStatusText" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Opacity="0.82" Margin="0,2,0,0" Visibility="Collapsed"/>
+      </StackPanel>
     </StackPanel>
 
     <!-- Cockpit-Style Live Switch Process & Troubleshooting View -->

@@ -56,7 +56,10 @@ internal sealed class QuotaPopup : Window
     internal event Action OfficialDeviceLoginRequested,OpenLegacyHistoryRequested,OpenIndependentChatRequested,RecoverHistoryRequested,RebindDeviceRequested,OpenTeamCliRequested;
     internal event Action OpenDefaultCodexRequested;
     internal event Action CancelCodexRequested;
+    internal event Action CheckUpdateRequested,OpenDownloadPageRequested;
     internal event Action<bool> DefaultCodexChanged;
+    private CodexRunMode codexRunMode=CodexRunMode.Stopped;
+    private string availableUpdateVersion;
     private string connectionSignInNotice;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,CancellationToken,Task<bool>> DetectSub2;
@@ -130,12 +133,17 @@ internal sealed class QuotaPopup : Window
         B<Button>("CancelCodex").Click+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
         B<Button>("HomeCancelCodex").Click+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
         B<Button>("PendingHistoryLink").Click+=delegate {ShowHistory();};
+        B<Button>("UpdateAvailableBanner").Click+=delegate {if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();};
+        B<Button>("CheckUpdateButton").Click+=delegate {
+            if(!string.IsNullOrEmpty(availableUpdateVersion)){if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();}
+            else if(CheckUpdateRequested!=null)CheckUpdateRequested();
+        };
         B<Button>("ConnectButton").Click+=delegate {
             if (ConfigureRequested!=null) ConfigureRequested(this,EventArgs.Empty);
         };
         B<Button>("TeamSetupButton").Click+=delegate {
             RequestConfirmedSwitch("确认切换到团队 Codex","使用团队周期额度运行 Codex 桌面应用",
-                new[]{"如 Codex 正在运行，将先请求其正常退出","自动备份当前聊天目录并写入团队网关配置","继续本机聊天时，对话上下文将发往团队网关"},
+                new[]{SwitchQuitBullet(true),"自动备份当前聊天目录并写入团队网关配置","继续本机聊天时，对话上下文将发往团队网关"},
                 delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();});
         };
         B<Button>("CodexHistoryButton").Click+=delegate {ShowHistory();};
@@ -147,12 +155,12 @@ internal sealed class QuotaPopup : Window
         B<Button>("OpenTeamCli").Click+=delegate {if(OpenTeamCliRequested!=null)OpenTeamCliRequested();};
         B<Button>("OfficialCodexButton").Click+=delegate {
             RequestConfirmedSwitch("确认切换到官方 Codex","使用个人 ChatGPT 账号登录并启动",
-                new[]{"如 Codex 正在运行，将先请求其正常退出","自动备份当前聊天目录并切回官方配置","切换后实时展示进程，异常时给出排查指引"},
+                new[]{SwitchQuitBullet(false),"自动备份当前聊天目录并切回官方配置","切换后实时展示进程，异常时给出排查指引"},
                 delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();});
         };
         B<Button>("OfficialDeviceLoginButton").Click+=delegate {
             RequestConfirmedSwitch("确认切换到官方 Codex（设备码）","切换官方配置并在终端完成 ChatGPT 设备码登录",
-                new[]{"如 Codex 正在运行，将先请求其正常退出","备份当前聊天目录并切回官方配置","随后启动终端等待你完成设备码授权"},
+                new[]{SwitchQuitBullet(false),"备份当前聊天目录并切回官方配置","随后启动终端等待你完成设备码授权"},
                 delegate {if(OfficialDeviceLoginRequested!=null)OfficialDeviceLoginRequested();});
         };
         B<Button>("ConfirmCancelButton").Click+=delegate {CloseSwitchConfirm();};
@@ -163,6 +171,7 @@ internal sealed class QuotaPopup : Window
         B<Button>("CockpitDoneButton").Click+=delegate {Settings(false);};
         B<Button>("CockpitBackSettingsButton").Click+=delegate {Settings(true);};
         B<Button>("CockpitCopyLogButton").Click+=delegate {CopyCockpitDiagnostics();};
+        B<Button>("CockpitDownloadCodexButton").Click+=delegate {if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();};
         B<Button>("CockpitRebindButton").Click+=delegate {if(RebindDeviceRequested!=null)RebindDeviceRequested();};
         B<Button>("CockpitRecoverButton").Click+=delegate {if(RecoverHistoryRequested!=null)RecoverHistoryRequested();};
         B<Button>("BackButton").Click+=delegate {NavigateBack();};
@@ -187,7 +196,7 @@ internal sealed class QuotaPopup : Window
         B<Button>("OpenDefaultCodex").Click+=delegate {
             bool isTeam=B<ComboBox>("DefaultCodex").SelectedIndex==1;
             RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以团队 Switchbox 模式启动":"将以官方 ChatGPT 模式启动",
-                new[]{"如 Codex 正在运行，将先请求其正常退出","自动切换至已设定的默认模式并启动窗口","可在进程面板实时查看步骤与排查信息"},
+                new[]{SwitchQuitBullet(isTeam),"自动切换至已设定的默认模式并启动窗口","可在进程面板实时查看步骤与排查信息"},
                 delegate {if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();});
         };
         B<ComboBox>("DefaultCodex").SelectionChanged+=delegate {if(!suppressingComboSync&&DefaultCodexChanged!=null)DefaultCodexChanged(B<ComboBox>("DefaultCodex").SelectedIndex==1);};
@@ -1372,6 +1381,49 @@ internal sealed class QuotaPopup : Window
     internal void SetDeviceRecovery(bool value){B<Button>("RebindDevice").Visibility=value?Visibility.Visible:Visibility.Collapsed;UpdateCodexInfoCardVisibility();}
     internal void SetCodexCancelable(bool value){B<Button>("HomeCancelCodex").Visibility=B<Button>("CancelCodex").Visibility=value?Visibility.Visible:Visibility.Collapsed;}
     internal void SetTeamWelcome(bool value){B<Button>("TeamWelcome").Visibility=value?Visibility.Visible:Visibility.Collapsed;}
+    private string SwitchQuitBullet(bool targetTeam)
+    {
+        if(codexRunMode==CodexRunMode.Team)
+            return targetTeam?"当前正在运行团队 Codex，将先重启窗口；如有回复正在生成请先等待完成":"当前正在运行团队 Codex，切换前将请求其正常退出；如有回复正在生成请先等待完成";
+        if(codexRunMode==CodexRunMode.Official)
+            return targetTeam?"当前正在运行个人 Codex，切换前将请求其正常退出；如有回复正在生成请先等待完成":"当前正在运行个人 Codex，将先重启窗口；如有回复正在生成请先等待完成";
+        return "如 Codex 正在运行，将先请求其正常退出；如有回复正在生成请先等待完成";
+    }
+    internal void SetCodexRunMode(CodexRunMode mode)
+    {
+        codexRunMode=mode;
+        var badge=B<Border>("CodexRunModeBadge");
+        if(mode==CodexRunMode.Stopped){badge.Visibility=Visibility.Collapsed;return;}
+        bool isTeam=mode==CodexRunMode.Team;
+        B<System.Windows.Shapes.Ellipse>("CodexRunModeDot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty,isTeam?"Accent":"Warning");
+        var label=B<TextBlock>("CodexRunModeText");
+        label.Text=isTeam?"团队 Codex":"个人 Codex";
+        label.SetResourceReference(TextBlock.ForegroundProperty,isTeam?"Accent":"Muted");
+        badge.SetResourceReference(Border.BackgroundProperty,isTeam?"StatusSurface":"Card");
+        badge.SetResourceReference(Border.BorderBrushProperty,isTeam?"StatusBorder":"Stroke");
+        badge.ToolTip=isTeam?"当前运行的 Codex 桌面应用正在使用团队连接":"当前运行的 Codex 桌面应用正在使用个人官方连接";
+        badge.Visibility=Visibility.Visible;
+    }
+    internal void SetUpdateState(string availableVersion,bool checking,string statusMessage)
+    {
+        availableUpdateVersion=availableVersion;
+        var banner=B<Button>("UpdateAvailableBanner");
+        var btn=B<Button>("CheckUpdateButton");
+        var statusText=B<TextBlock>("UpdateStatusText");
+        if(!string.IsNullOrEmpty(availableVersion)){
+            banner.Content="发现新版本 v"+availableVersion+" · 点击前往下载";
+            banner.Visibility=Visibility.Visible;
+            btn.Content="下载 v"+availableVersion;
+            btn.IsEnabled=true;
+            statusText.Visibility=Visibility.Collapsed;
+        }else{
+            banner.Visibility=Visibility.Collapsed;
+            btn.Content=checking?"检查中…":"检查更新";
+            btn.IsEnabled=!checking;
+            statusText.Text=statusMessage??"";
+            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
+        }
+    }
     internal void SetBusy(bool value)
     {
         busy=value;
@@ -1925,13 +1977,15 @@ internal sealed class QuotaPopup : Window
         B<Button>("CockpitCopyLogButton").Content=s.State==SwitchRunState.Failed?"复制排查日志":"复制日志";
         bool showRebind=failed&&s.OfferRebind;
         bool showRecover=failed&&s.OfferRecoverHistory;
+        bool showMirror=failed&&s.OfferDownloadMirror;
+        B<Button>("CockpitDownloadCodexButton").Visibility=showMirror?Visibility.Visible:Visibility.Collapsed;
         B<Button>("CockpitRebindButton").Visibility=showRebind?Visibility.Visible:Visibility.Collapsed;
         B<Button>("CockpitRecoverButton").Visibility=showRecover?Visibility.Visible:Visibility.Collapsed;
-        B<WrapPanel>("CockpitRecoveryRow").Visibility=(showRebind||showRecover)?Visibility.Visible:Visibility.Collapsed;
+        B<WrapPanel>("CockpitRecoveryRow").Visibility=(showRebind||showRecover||showMirror)?Visibility.Visible:Visibility.Collapsed;
         bool showBackLink=s.State!=SwitchRunState.Succeeded;
         B<Button>("CockpitBackSettingsButton").Visibility=showBackLink?Visibility.Visible:Visibility.Collapsed;
         B<Button>("CockpitBackSettingsButton").Content=s.State==SwitchRunState.Running?"后台继续 · 返回设置":"返回设置";
-        B<StackPanel>("CockpitSecondaryRow").Visibility=(showRebind||showRecover||showBackLink)?Visibility.Visible:Visibility.Collapsed;
+        B<StackPanel>("CockpitSecondaryRow").Visibility=(showRebind||showRecover||showMirror||showBackLink)?Visibility.Visible:Visibility.Collapsed;
         B<Button>("ViewSwitchCockpit").Visibility=Visibility.Visible;
         B<Button>("ViewSwitchCockpit").Content=s.State==SwitchRunState.Running?"查看实时切换进程":s.State==SwitchRunState.Failed?"查看失败详情与排查指引":"查看切换进程日志";
         UpdateCodexInfoCardVisibility();

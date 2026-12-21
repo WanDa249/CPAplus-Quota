@@ -160,6 +160,82 @@ internal sealed class TrayContext : ApplicationContext
     private bool sub2Rejected;
     private bool sub2SigningOut;
     private bool HasConnection { get { return useSub2 ? sub2Connected : key != null; } }
+    private CodexRunMode currentCodexMode = CodexRunMode.Stopped;
+    private DateTimeOffset lastUpdateCheckAt = DateTimeOffset.MinValue;
+    private bool checkingUpdate;
+    private string availableUpdateVersion;
+    private string updateStatusMessage;
+    private static string TruncateTray(string text) { return text.Length <= 63 ? text : text.Substring(0, 63); }
+    private string ModeTraySuffix()
+    {
+        if (currentCodexMode == CodexRunMode.Team) return " · 团队 Codex";
+        if (currentCodexMode == CodexRunMode.Official) return " · 个人 Codex";
+        return "";
+    }
+    private void SyncCodexRunMode()
+    {
+        var mode = CodexDefaultProfile.ReadCurrentMode(desktop.CodexRunning, CodexConnection.Home());
+        currentCodexMode = mode;
+        form.SetCodexRunMode(mode);
+        strip.SetCodexRunMode(mode);
+    }
+    private void OpenOriginPage(string relativePath)
+    {
+        try {
+            string candidate = sub2 != null ? sub2.Origin : (ServiceEndpoint.Sub2Server ?? ServiceEndpoint.HostedOrigin);
+            if (string.IsNullOrEmpty(candidate)) return;
+            string origin = ServiceEndpoint.Normalize(candidate);
+            string url = origin + relativePath;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        } catch (ArgumentException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+    }
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (exiting || checkingUpdate) return;
+#if QUOTA_FIXTURE
+        if (!manual) return;
+#endif
+        if (!useSub2 || sub2 == null || !sub2Connected) {
+            if (manual) {
+                updateStatusMessage = "请先登录团队账号后再检查更新";
+                form.SetUpdateState(null, false, updateStatusMessage);
+            }
+            return;
+        }
+        if (!manual && (DateTimeOffset.UtcNow - lastUpdateCheckAt) < TimeSpan.FromHours(6)) return;
+        lastUpdateCheckAt = DateTimeOffset.UtcNow;
+        checkingUpdate = true;
+        if (manual) {
+            updateStatusMessage = "正在检查更新…";
+            form.SetUpdateState(availableUpdateVersion, true, updateStatusMessage);
+        }
+        var client = sub2;
+        try {
+            string latest = await client.LatestWindowsVersionAsync(CancellationToken.None);
+            if (exiting || sub2 != client || !sub2Connected) return;
+            if (!string.IsNullOrEmpty(latest) && Sub2QuotaApi.IsNewerVersion(latest, UiFonts.AppVersion)) {
+                availableUpdateVersion = latest;
+                updateStatusMessage = "发现新版本 v" + latest;
+            } else {
+                availableUpdateVersion = null;
+                updateStatusMessage = manual ? ("已是最新版本（v" + UiFonts.AppVersion + "）") : null;
+            }
+        } catch (QuotaAuthException) {
+            if (manual) updateStatusMessage = "登录已失效，请重新登录后再检查更新";
+        } catch (System.Net.Http.HttpRequestException) {
+            if (manual) updateStatusMessage = "暂时无法检查更新";
+        } catch (OperationCanceledException) {
+            if (manual) updateStatusMessage = "检查更新超时";
+        } catch (SystemException) {
+            if (manual) updateStatusMessage = "暂时无法检查更新";
+        } finally {
+            checkingUpdate = false;
+            if (!exiting && sub2 == client)
+                form.SetUpdateState(availableUpdateVersion, false, updateStatusMessage);
+        }
+    }
     private string SourceLabel { get { return Brand.QuotaTitle; } }
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 15000 };
     private TrayMenuItem pinMenu;
@@ -256,6 +332,8 @@ internal sealed class TrayContext : ApplicationContext
                 activeCockpit.AppendStatus("取消","已请求停止切换，正在等待当前操作安全返回…");
             }
         };
+        form.CheckUpdateRequested+=async delegate {await CheckForUpdatesAsync(true);};
+        form.OpenDownloadPageRequested+=delegate {OpenOriginPage("/dashboard");};
         form.ProxySettingChanged+=delegate {
             var oldApi=api;api=new QuotaApi();oldApi.Dispose();
             if(sub2!=null)sub2.InvalidateTransport();
@@ -299,8 +377,11 @@ internal sealed class TrayContext : ApplicationContext
             if(strip.CurrentData!=null)form.ShowAccounts(strip.CurrentData,strip.SelectedAlias);
             form.SetPaused(!active);
             form.SetDefaultCodex(ReadDefaultCodex());
+            form.SetCodexRunMode(currentCodexMode);
+            form.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage);
         };
-        desktop.CodexRunningChanged+=delegate {UpdateActivity();};
+        desktop.CodexRunningChanged+=delegate {SyncCodexRunMode();UpdateActivity();};
+        SyncCodexRunMode();
         UpdateActivity();
         if(sub2Connected) RegisterBrowserConnection(false);
         if (show) form.ShowPopup();
@@ -311,7 +392,7 @@ internal sealed class TrayContext : ApplicationContext
         if (!HasConnection) form.SetStatus(Brand.MemberOnly||useSub2?"请连接 Switchbox 成员账号。":"请在设置中配置服务地址并连接密钥。", false);
     }
 
-    private void UpdateActivity(){SetActive(useSub2||desktop.CodexRunning||desktop.Mode==VisibilityMode.Always);}
+    private void UpdateActivity(){SyncCodexRunMode();SetActive(useSub2||desktop.CodexRunning||desktop.Mode==VisibilityMode.Always);}
     private bool activityConnected;
     internal void SetActive(bool value)
     {
@@ -352,9 +433,13 @@ internal sealed class TrayContext : ApplicationContext
     private void ResetSource()
     {
         activityInitialized = false;
+        availableUpdateVersion = null;
+        updateStatusMessage = null;
+        lastUpdateCheckAt = DateTimeOffset.MinValue;
         form.KeySaved();
         form.SetSource(useSub2?sub2.Origin:null,sub2Connected,key);
-        tray.Text = SourceLabel;
+        form.SetUpdateState(null,false,null);
+        tray.Text = TruncateTray(SourceLabel+ModeTraySuffix());
         UpdateActivity();
         if (!HasConnection) form.SetStatus(Brand.MemberOnly||useSub2?"请连接 Switchbox 成员账号。":"请连接 CPA 密钥。", false);
     }
@@ -645,7 +730,7 @@ internal sealed class TrayContext : ApplicationContext
             exe=action==CodexAction.Cli?exe??CodexDesktop.BundledCli(app):CodexDesktop.BundledCli(app)??exe;
             if((action==CodexAction.Cli&&exe==null)||(action!=CodexAction.Cli&&app==null)) {
                 string missing=action==CodexAction.Cli?"未检测到 Codex CLI。安装后再试。":
-                    "未检测到可用的 Codex 桌面应用。请在 Microsoft Store 安装或更新 Codex，再点「打开团队 Codex」。";
+                    "未检测到可用的 Codex 桌面应用。请先前往团队首页（免梯子站内镜像）或 Microsoft Store 安装 Codex，再点「打开团队 Codex」。";
                 form.SetCodexStatus(missing,true);
                 if(cockpit!=null)cockpit.CompleteFailed(new CodexSetupException(missing),missing);
                 return;
@@ -719,6 +804,7 @@ internal sealed class TrayContext : ApplicationContext
                         }
                     },cancellation,()=>{BeginCodexCommit();saveTeamBinding();});
                     form.SetDeviceRecovery(false);
+                    SyncCodexRunMode();
                     form.SetCodexStatus("已打开团队 Codex。");
                     if(cockpit!=null)cockpit.CompleteSuccess("已切换到团队 Codex，桌面窗口正在启动。");
                 }
@@ -789,7 +875,7 @@ internal sealed class TrayContext : ApplicationContext
             cockpit=SwitchSession.CreateOfficial(deviceLogin,delegate {OpenPersonalCodex(true,deviceLogin);});
             activeCockpit=cockpit;
             form.ShowSwitchCockpit(cockpit);
-            cockpit.StartStep("detect","定位本机配置目录与 Microsoft Store 安装路径…");
+            cockpit.StartStep("detect","定位本机配置目录与 Codex 桌面应用安装路径…");
         }
         var cancellation=officialLogin?BeginCodexCancellation():CancellationToken.None;
         bool quitRequested=false;
@@ -803,7 +889,7 @@ internal sealed class TrayContext : ApplicationContext
                 string officialApp=FindRunningCodexDesktop()??(foundExe==null?null:CodexDesktop.AdjacentDesktop(foundExe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
                 cancellation.ThrowIfCancellationRequested();
                 if(exiting)return;
-                if(officialApp==null)throw new CodexSetupException("请先从 Microsoft Store 安装 Codex 桌面应用。");
+                if(officialApp==null)throw new CodexSetupException("未检测到官方 Codex 桌面应用。请先前往团队首页（免梯子站内镜像）或 Microsoft Store 安装。");
                 if(cockpit!=null){
                     cockpit.CompleteStep("detect","已找到 Codex 桌面应用");
                     cockpit.StartStep("quit","检查是否有运行中的旧 Codex 窗口…");
@@ -853,6 +939,7 @@ internal sealed class TrayContext : ApplicationContext
                 }
                 if(cockpit!=null)cockpit.StartStep("launch","正在拉起官方 Codex 桌面窗口…");
                 CodexDesktop.StartHistoryDesktop(official,nativeHome,officialApp);
+                SyncCodexRunMode();
                 form.SetCodexStatus("已打开官方 Codex。");
                 if(cockpit!=null)cockpit.CompleteSuccess("已切换到官方 Codex，窗口正在启动。");
                 return;
@@ -991,8 +1078,10 @@ internal sealed class TrayContext : ApplicationContext
             if(data.selection!=null&&data.selection.mode=="manual")strip.SelectAccount(data.selection.alias);
             else if(data.selection!=null)strip.SelectDefaultAccount();
             form.ShowAccounts(data,strip.SelectedAlias);
+            SyncCodexRunMode();
             if(manual)form.SetReadFeedback(useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data));
-            tray.Text = useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号";
+            tray.Text = TruncateTray((useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号")+ModeTraySuffix());
+            if(useSub2&&(DateTimeOffset.UtcNow-lastUpdateCheckAt)>=TimeSpan.FromHours(6)){var _=CheckForUpdatesAsync(false);}
         }
         catch (QuotaAuthException error)
         {

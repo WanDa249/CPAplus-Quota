@@ -18,6 +18,9 @@ internal sealed class QuotaForm : Form
     private string codexStatus;
     private int codexStatusVersion;
     private bool codexStatusError,codexBusy,codexCancelable,deviceRecovery,teamWelcome;
+    private CodexRunMode codexRunMode=CodexRunMode.Stopped;
+    private string availableUpdateVersion,updateStatusMessage;
+    private bool checkingUpdate;
     internal bool PopupInitialized {get{return popup!=null;}}
     internal string ServerDraft {get{return popup==null?"":popup.ServerDraft;}}
     internal bool AllowClose;
@@ -32,6 +35,7 @@ internal sealed class QuotaForm : Form
     internal event Action OpenDefaultCodexRequested,ConfigureCodexAddressRequested;
     internal event Action CancelCodexRequested;
     internal event Action StartTeamSetupRequested;
+    internal event Action CheckUpdateRequested,OpenDownloadPageRequested;
     internal event Action<bool> DefaultCodexChanged;
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
@@ -59,6 +63,8 @@ internal sealed class QuotaForm : Form
         popup.EnableBrowserConnectionRequested+=delegate {if(EnableBrowserConnectionRequested!=null)EnableBrowserConnectionRequested();};
         popup.OpenDefaultCodexRequested+=delegate {if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();};
         popup.CancelCodexRequested+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
+        popup.CheckUpdateRequested+=delegate {if(CheckUpdateRequested!=null)CheckUpdateRequested();};
+        popup.OpenDownloadPageRequested+=delegate {if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();};
         popup.DefaultCodexChanged+=delegate(bool team) {if(DefaultCodexChanged!=null)DefaultCodexChanged(team);};
         popup.ReuseSub2Session=ReuseSub2Session;
         popup.AuthenticateSub2=AuthenticateSub2;
@@ -81,6 +87,8 @@ internal sealed class QuotaForm : Form
         popup.SetCodexCancelable(codexCancelable);
         popup.SetDeviceRecovery(deviceRecovery);
         popup.SetTeamWelcome(teamWelcome);
+        popup.SetCodexRunMode(codexRunMode);
+        popup.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage);
     }
     internal void ShowSettings(){EnsurePopup();popup.ShowSettings();}
     internal void ShowHistory(){EnsurePopup();popup.ShowHistory();}
@@ -106,6 +114,11 @@ internal sealed class QuotaForm : Form
     internal void SetDeviceRecovery(bool value){deviceRecovery=value;if(popup!=null)popup.SetDeviceRecovery(value);}
     internal void SetCodexCancelable(bool value){codexCancelable=value;if(popup!=null)popup.SetCodexCancelable(value);}
     internal void SetTeamWelcome(bool value){teamWelcome=value;if(popup!=null)popup.SetTeamWelcome(value);}
+    internal void SetCodexRunMode(CodexRunMode mode){codexRunMode=mode;if(popup!=null)popup.SetCodexRunMode(mode);}
+    internal void SetUpdateState(string availableVersion,bool checking,string statusMessage){
+        availableUpdateVersion=availableVersion;checkingUpdate=checking;updateStatusMessage=statusMessage;
+        if(popup!=null)popup.SetUpdateState(availableVersion,checking,statusMessage);
+    }
     internal void SetBusy(bool value){if(popup!=null)popup.SetBusy(value);}
     internal void ClearAccounts(){status=null;if(popup!=null)popup.ClearData();}
     internal void ShowAccounts(QuotaResult data,string primaryAlias){status=null;if(popup!=null)popup.SetAccounts(data,primaryAlias);}

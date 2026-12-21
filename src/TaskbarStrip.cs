@@ -48,6 +48,7 @@ internal sealed class TaskbarStrip : Form
     private Rectangle lastBounds,lastBar;
     private int lastFreeLeft,lastTrayLeft,lastDpi;
     private string lastText;
+    private CodexRunMode codexRunMode = CodexRunMode.Stopped;
     private bool hovered,popupOpen,lastLight,lastShowDot,cachedLightTheme;
     private float pillLevel,lastPillLevel=-1f;
     private readonly Timer pillTimer=new Timer {Interval=24};
@@ -106,15 +107,24 @@ internal sealed class TaskbarStrip : Form
     protected override void WndProc(ref Message m){if(m.Msg==0x21){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
     internal void RestoreLayer(){if(Visible)DesktopFacts.SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x1|0x2|0x10|0x200);}
 
+    internal void SetCodexRunMode(CodexRunMode mode)
+    {
+        if(codexRunMode==mode)return;
+        codexRunMode=mode;
+        UpdateData(data,error);
+    }
+
     internal void UpdateData(QuotaResult next,string failure)
     {
         string previous=selected;
         data=next;error=failure;
         var a=Account();
-        if(a==null){tooltip.SetToolTip(this,failure??"当前无绑定账号");return;}
+        string modeLine=codexRunMode==CodexRunMode.Team?"当前模式：团队 Codex":(codexRunMode==CodexRunMode.Official?"当前模式：个人 Codex":null);
+        if(a==null){tooltip.SetToolTip(this,modeLine==null?(failure??"当前无绑定账号"):((failure??"当前无绑定账号")+"\n"+modeLine));return;}
         selected=a.alias;
         if(previous!=selected&&AccountSelected!=null)AccountSelected(selected);
         var text=new StringBuilder(AccountNames.Label(a)+"\n");
+        if(modeLine!=null)text.Append(modeLine+"\n");
         if(!string.IsNullOrEmpty(failure))text.Append(failure+" · 显示上次结果\n");
         text.Append(a.personalQuota?AccountPresentation.State(a):a.frozen?"已冻结":a.disabled?"已停用":a.available?"可用":"当前不可用");
         if(a.stale)text.Append(" · 额度信息已过期");

@@ -72,6 +72,44 @@ internal static class MemberSessionRegressionTest
             await client.ForgetAsync(token, () => bindingsCleared = true);
             Check(bindingsCleared && saved == null && fixture.Replies.Count == 0, "sign-out removes member session and device binding");
         }
+
+        // Run-mode detection from root config.toml
+        Check(CodexDefaultProfile.DetectRunMode(false, "model_provider = \"sub2-team\"") == CodexRunMode.Stopped, "stopped codex returns Stopped");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"sub2-team\"\n") == CodexRunMode.Team, "team provider returns Team");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"openai\"\n[foo]\nmodel_provider = \"sub2-team\"\n") == CodexRunMode.Official, "root provider ignores table sections");
+        Check(CodexDefaultProfile.DetectRunMode(true, "# model_provider = \"sub2-team\"\n") == CodexRunMode.Official, "commented provider ignored");
+        Check(CodexDefaultProfile.DetectRunMode(true, "") == CodexRunMode.Official, "empty config returns Official when running");
+
+        // Windows version parsing & comparison
+        Check(Sub2QuotaApi.ParseWindowsVersion("https://sub2.ecanda.top/downloads/SwitchboxQuota-0.1.57-beta.exe") == "0.1.57-beta", "parse full redirect URL");
+        Check(Sub2QuotaApi.ParseWindowsVersion("/downloads/SwitchboxQuota-0.2.0.exe") == "0.2.0", "parse relative exe path");
+        Check(Sub2QuotaApi.ParseWindowsVersion("/downloads/other.zip") == null, "non-matching path returns null");
+        Check(!Sub2QuotaApi.IsNewerVersion("0.1.56-beta", "0.1.56"), "same version with beta suffix is not newer");
+        Check(Sub2QuotaApi.IsNewerVersion("0.1.57-beta", "0.1.56-beta"), "higher patch is newer");
+        Check(Sub2QuotaApi.IsNewerVersion("0.2.0-beta", "0.1.99-beta"), "higher minor is newer");
+        Check(!Sub2QuotaApi.IsNewerVersion("0.1.55-beta", "0.1.56-beta"), "lower patch is not newer");
+
+        // Update check redirect + Cookie header + 401 refresh retry
+        var updateFixture = new Fixture();
+        string updateRefresh = "upd-refresh";
+        updateFixture.Reply(HttpMethod.Post, "/auth/refresh", Tokens.Replace("fixture-", "upd1-"));
+        updateFixture.Replies.Enqueue(request => {
+            Check(request.RequestUri.AbsolutePath == "/downloads/SwitchboxQuota-0.1.21-beta.exe", "update probe hits stable redirect");
+            Check(request.Headers.Contains("Cookie") && request.Headers.GetValues("Cookie").Single() == "sb_dl_token=upd1-access", "update probe sends sb_dl_token cookie");
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        });
+        updateFixture.Reply(HttpMethod.Post, "/auth/refresh", Tokens.Replace("fixture-", "upd2-"));
+        updateFixture.Replies.Enqueue(request => {
+            Check(request.Headers.GetValues("Cookie").Single() == "sb_dl_token=upd2-access", "update probe retries with refreshed cookie");
+            var reply = new HttpResponseMessage(HttpStatusCode.Found);
+            reply.Headers.Location = new Uri(Origin + "/downloads/SwitchboxQuota-0.1.57-beta.exe");
+            return reply;
+        });
+        using (var updateClient = new Sub2QuotaApi(updateFixture, Origin, () => updateRefresh, value => updateRefresh = value))
+        {
+            string latest = await updateClient.LatestWindowsVersionAsync(token);
+            Check(latest == "0.1.57-beta" && updateRefresh == "upd2-refresh" && updateFixture.Replies.Count == 0, "update check parses 302 after 401 refresh");
+        }
     }
 
     public static void Main()
