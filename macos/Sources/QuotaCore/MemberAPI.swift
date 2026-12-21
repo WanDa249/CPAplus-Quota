@@ -332,7 +332,7 @@ public final class MemberAPI {
         throw APIError.invalidResponse
     }
 
-    public static func parseLatestMacVersion(from checksumsText: String) -> String? {
+    public nonisolated static func parseLatestMacVersion(from checksumsText: String) -> String? {
         let pattern = #"SwitchboxQuota-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-macos-universal-UNSIGNED\.zip"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let fullRange = NSRange(checksumsText.startIndex..<checksumsText.endIndex, in: checksumsText)
@@ -350,14 +350,14 @@ public final class MemberAPI {
         return best
     }
 
-    private static func numericVersionTuple(_ version: String) -> (Int, Int, Int)? {
+    private nonisolated static func numericVersionTuple(_ version: String) -> (Int, Int, Int)? {
         let core = version.split(separator: "-", maxSplits: 1).first.map(String.init) ?? version
         let parts = core.split(separator: ".").compactMap { Int($0) }
         guard parts.count >= 3 else { return nil }
         return (parts[0], parts[1], parts[2])
     }
 
-    public static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+    public nonisolated static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
         guard let a = numericVersionTuple(candidate), let b = numericVersionTuple(current) else { return false }
         return a > b
     }

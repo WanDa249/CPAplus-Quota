@@ -148,11 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         identities = identities.filter { pids.contains($0.key) }
         verifyingPids = verifyingPids.intersection(pids)
 
-        var running = false
+        var verifiedCandidates: [NSRunningApplication] = []
         for app in candidates {
             let pid = app.processIdentifier
             if let cached = identities[pid], cached.0 == app.launchDate {
-                if cached.1 { running = true }
+                if cached.1 { verifiedCandidates.append(app) }
             } else if let url = app.bundleURL, !verifyingPids.contains(pid) {
                 verifyingPids.insert(pid)
                 let launchDate = app.launchDate
@@ -165,10 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        applyCodexRunningState(knownCandidates: candidates.filter { app in
-            if let cached = identities[app.processIdentifier], cached.0 == app.launchDate { return cached.1 }
-            return false
-        })
+        applyCodexRunningState(knownCandidates: verifiedCandidates)
     }
     private func isRecordedTeamCodex(_ app: NSRunningApplication) -> Bool {
         guard let launchDate = app.launchDate else { return false }
