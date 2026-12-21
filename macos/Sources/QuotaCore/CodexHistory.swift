@@ -26,10 +26,12 @@ public struct CodexHistory {
     }
 
     public enum Failure: LocalizedError {
-        case history, officialConflict, catalog, noUsableModels, launch, switchInProgress, configurationRecovery
+        case history, sharedDirectory, selectedChatRecovery, officialConflict, catalog, noUsableModels, launch, switchInProgress, configurationRecovery
         public var errorDescription: String? {
             switch self {
             case .history: return "无法读取或导入这条 Codex 聊天。请检查 Codex 版本，关闭正在使用该团队聊天的窗口后重试。"
+            case .sharedDirectory: return "无法连接 Codex 共用聊天目录。请复制诊断以便检查目录。"
+            case .selectedChatRecovery: return "所选旧聊天未能恢复，原记录已保留。你仍可新建对话或打开其他聊天。"
             case .officialConflict: return "官方历史中已有同一会话 ID。已保留两个空间里的记录。"
             case .catalog: return "无法读取团队模型列表。请检查 GPT 分组密钥和网络。"
             case .noUsableModels: return "当前设备暂无可用模型。请稍后刷新重试。"
@@ -270,8 +272,10 @@ public struct CodexHistory {
 
     // Verified member history joins the canonical store when switching providers.
     // Previously migrated UUIDs already belong to that store and are left intact.
-    public func migrateVerifiedChatsToSharedHistory() throws {
+    @discardableResult
+    public func migrateVerifiedChatsToSharedHistory() throws -> Set<UUID> {
         var canonicalIDs = Set(try storedChats(in: personal).map(\.id))
+        var failed = Set<UUID>()
         var history: [MemberChat] = []
         var pathsByHome: [URL: [UUID: URL]] = [:]
         for home in [team, clean] where ownsMemberHome(home) {
@@ -283,24 +287,34 @@ public struct CodexHistory {
             let chat = row.chat
             guard !canonicalIDs.contains(chat.id) else { continue }
             try Task.checkCancellation()
-            _ = try transfer(chat, source: rollout(chat.path), paths: pathsByHome[row.home] ?? [:],
-                             destinationHome: personal, provider: "openai", preserveDestination: true, preserveArchive: true)
-            canonicalIDs.insert(chat.id)
+            do {
+                _ = try transfer(chat, source: rollout(chat.path), paths: pathsByHome[row.home] ?? [:],
+                                 destinationHome: personal, provider: "openai", preserveDestination: true, preserveArchive: true)
+                canonicalIDs.insert(chat.id)
+                failed.remove(chat.id)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failed.insert(chat.id)
+            }
         }
+        return failed
     }
 
     public func prepareSharedHistory() throws {
-        guard scope != siteScope, hasNoSymlinkBelowPersonal(shared) else { throw Failure.history }
+        guard scope != siteScope, hasNoSymlinkBelowPersonal(shared) else { throw Failure.sharedDirectory }
         try files.createDirectory(at: shared, withIntermediateDirectories: true)
         for folder in ["sessions", "archived_sessions"] {
             let target = personal.appendingPathComponent(folder, isDirectory: true)
             let link = shared.appendingPathComponent(folder, isDirectory: true)
-            guard hasNoSymlinkBelowPersonal(target) else { throw Failure.history }
+            guard hasNoSymlinkBelowPersonal(target) else { throw Failure.sharedDirectory }
             try files.createDirectory(at: target, withIntermediateDirectories: true)
-            if let destination = try? files.destinationOfSymbolicLink(atPath: link.path) {
-                guard destination == target.path else { throw Failure.history }
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                guard link.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path else {
+                    throw Failure.sharedDirectory
+                }
             } else {
-                guard !files.fileExists(atPath: link.path) else { throw Failure.history }
+                guard !files.fileExists(atPath: link.path) else { throw Failure.sharedDirectory }
                 try files.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
             }
         }

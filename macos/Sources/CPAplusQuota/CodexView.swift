@@ -957,6 +957,7 @@ struct CodexView: View {
 
             currentStepId = "config"
             updateStep("config", state: .active, detail: useOfficialConnection ? "准备所选聊天" : "在独立目录写入团队配置")
+            var pendingRecovery = 0
             if useShared {
                 if !useOfficialConnection { try history.prepareSharedHistory() }
                 let recover = Task.detached {
@@ -965,9 +966,14 @@ struct CodexView: View {
                     } else if useOfficialConnection, let chat = sharedChat, let source = existingHome {
                         try history.copyChatToSharedHistory(id: chat.id, from: source)
                     }
-                    if !useOfficialConnection { try history.migrateVerifiedChatsToSharedHistory() }
+                    if useOfficialConnection { return 0 }
+                    let failed = try history.migrateVerifiedChatsToSharedHistory()
+                    if let chat = sharedChat, failed.contains(chat.id) {
+                        throw CodexHistory.Failure.selectedChatRecovery
+                    }
+                    return failed.count
                 }
-                try await withTaskCancellationHandler(operation: { try await recover.value }, onCancel: { recover.cancel() })
+                pendingRecovery = try await withTaskCancellationHandler(operation: { try await recover.value }, onCancel: { recover.cancel() })
                 try checkSession()
             }
             backup = try configuration?.install()
@@ -995,7 +1001,9 @@ struct CodexView: View {
                 importedIDs = result.imported
             }
             try checkSession()
-            updateStep("config", state: .done, detail: useShared ? "共用聊天记录已就绪" :
+            let sharedDetail = pendingRecovery == 0 ? "共用聊天记录已就绪" :
+                "共用历史已就绪，\(pendingRecovery) 条待恢复的旧记录已保留"
+            updateStep("config", state: .done, detail: useShared ? sharedDetail :
                 (choices.isEmpty ? "团队配置已写入" : "已导入 \(importedIDs.count) 条聊天"))
 
             currentStepId = "launch"

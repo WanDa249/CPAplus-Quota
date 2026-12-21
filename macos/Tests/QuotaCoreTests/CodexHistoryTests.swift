@@ -161,6 +161,44 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertNil(CodexHistory.catalogClientVersion("other-cli 0.179.0"))
     }
 
+    func testMissingLegacyParentLeavesSourceAndDoesNotBlockSharedHistory() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let history = CodexHistory(personal: root, cli: root.appendingPathComponent("unused"),
+                                   origin: "https://fixture.invalid", memberID: 17)
+        let broken = UUID()
+        let recoverable = UUID()
+        let badPath = try writeChat(broken.uuidString.lowercased(), title: "unlinked chat", root: history.clean)
+        let rows = try Data(contentsOf: badPath).split(separator: 10)
+        var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(rows.first))) as? [String: Any])
+        var payload = try XCTUnwrap(metadata["payload"] as? [String: Any])
+        payload["history_base"] = ["thread_id": UUID().uuidString.lowercased(), "end_ordinal_exclusive": 2]
+        metadata["payload"] = payload
+        var source = try JSONSerialization.data(withJSONObject: metadata)
+        source.append(10)
+        for row in rows.dropFirst() {
+            source.append(Data(row))
+            source.append(10)
+        }
+        try source.write(to: badPath)
+        let goodPath = try writeChat(recoverable.uuidString.lowercased(), title: "recoverable", root: history.clean)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 100)], ofItemAtPath: goodPath.path)
+
+        try history.prepareSharedHistory()
+        XCTAssertEqual(try history.migrateVerifiedChatsToSharedHistory(), Set([broken]))
+        XCTAssertEqual(try history.migrateVerifiedChatsToSharedHistory(), Set([broken]))
+        XCTAssertEqual(try Data(contentsOf: badPath), source)
+
+        let sessions = try XCTUnwrap(files.enumerator(atPath: history.personal.appendingPathComponent("sessions").path))
+        let copied = sessions.compactMap { $0 as? String }.filter { $0.hasSuffix(".jsonl") }
+        XCTAssertEqual(copied.count, 1)
+        XCTAssertTrue(copied[0].hasSuffix(recoverable.uuidString.lowercased() + ".jsonl"))
+        let new = try writeChat(UUID().uuidString.lowercased(), title: "new shared chat", root: history.shared)
+        let canonical = history.personal.appendingPathComponent("sessions/2024/09/13/" + new.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: canonical), try Data(contentsOf: new))
+    }
+
     func testSharedHistoryKeepsTwoConfigurationsAndOneHistoryLocation() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
