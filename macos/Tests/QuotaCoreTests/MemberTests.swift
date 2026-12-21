@@ -304,6 +304,11 @@ final class MemberTests: XCTestCase {
         cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SwitchboxQuota-0.1.22-beta-macos-universal-UNSIGNED.zip
         """
         XCTAssertEqual(MemberAPI.parseLatestMacVersion(from: checksums), "0.1.23-beta")
+        let release = MemberAPI.parseLatestMacRelease(from: checksums)
+        XCTAssertEqual(release?.version, "0.1.23-beta")
+        XCTAssertEqual(release?.filename, "SwitchboxQuota-0.1.23-beta-macos-universal-UNSIGNED.zip")
+        XCTAssertEqual(release?.sha256, String(repeating: "b", count: 64))
+        XCTAssertNil(MemberAPI.parseLatestMacRelease(from: "not-a-hash  SwitchboxQuota-0.1.24-beta-macos-universal-UNSIGNED.zip"))
         XCTAssertNil(MemberAPI.parseLatestMacVersion(from: "no matching files"))
         XCTAssertFalse(MemberAPI.isNewerVersion("0.1.23-beta", than: "0.1.23"))
         XCTAssertTrue(MemberAPI.isNewerVersion("0.1.24-beta", than: "0.1.23"))

@@ -110,6 +110,104 @@ internal static class MemberSessionRegressionTest
             string latest = await updateClient.LatestWindowsVersionAsync(token);
             Check(latest == "0.1.57-beta" && updateRefresh == "upd2-refresh" && updateFixture.Replies.Count == 0, "update check parses 302 after 401 refresh");
         }
+
+        // DownloadLatestWindowsAsync: 302 + cookie + 401 retry + cross-origin reject + exact bytes
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "switchbox-upd-test-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try {
+            byte[] payload = System.Text.Encoding.ASCII.GetBytes("MZ" + new string('X', 200));
+            var dlFixture = new Fixture();
+            string dlRefresh = "dl-refresh";
+            dlFixture.Reply(HttpMethod.Post, "/auth/refresh", Tokens.Replace("fixture-", "dl1-"));
+            dlFixture.Replies.Enqueue(request => {
+                Check(request.RequestUri.AbsolutePath == "/downloads/SwitchboxQuota-0.1.21-beta.exe", "download probe hits stable redirect");
+                var reply = new HttpResponseMessage(HttpStatusCode.Found);
+                reply.Headers.Location = new Uri(Origin + "/downloads/SwitchboxQuota-0.1.57-beta.exe");
+                return reply;
+            });
+            dlFixture.Replies.Enqueue(request => {
+                Check(request.RequestUri.AbsolutePath == "/downloads/SwitchboxQuota-0.1.57-beta.exe", "download hits redirected asset");
+                Check(request.Headers.GetValues("Cookie").Single() == "sb_dl_token=dl1-access", "download sends cookie");
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            });
+            dlFixture.Reply(HttpMethod.Post, "/auth/refresh", Tokens.Replace("fixture-", "dl2-"));
+            dlFixture.Replies.Enqueue(request => {
+                var reply = new HttpResponseMessage(HttpStatusCode.Found);
+                reply.Headers.Location = new Uri(Origin + "/downloads/SwitchboxQuota-0.1.57-beta.exe");
+                return reply;
+            });
+            dlFixture.Replies.Enqueue(request => {
+                Check(request.Headers.GetValues("Cookie").Single() == "sb_dl_token=dl2-access", "download retries with refreshed cookie");
+                return new HttpResponseMessage(HttpStatusCode.OK) {
+                    Content = new ByteArrayContent(payload)
+                };
+            });
+            string stagedPath = System.IO.Path.Combine(tempDir, "staged.tmp");
+            int lastPct = -1;
+            using (var dlClient = new Sub2QuotaApi(dlFixture, Origin, () => dlRefresh, value => dlRefresh = value)) {
+                string ver = await dlClient.DownloadLatestWindowsAsync(stagedPath, "0.1.57-beta", pct => lastPct = pct, token);
+                Check(ver == "0.1.57-beta" && lastPct == 100 && System.IO.File.ReadAllBytes(stagedPath).SequenceEqual(payload) && dlFixture.Replies.Count == 0,
+                    "authenticated download streams exact bytes after 401 refresh");
+            }
+
+            // Cross-origin redirect must be rejected
+            var evilFixture = new Fixture();
+            string evilRefresh = "evil-refresh";
+            evilFixture.Reply(HttpMethod.Post, "/auth/refresh", Tokens.Replace("fixture-", "evil-"));
+            evilFixture.Replies.Enqueue(request => {
+                var reply = new HttpResponseMessage(HttpStatusCode.Found);
+                reply.Headers.Location = new Uri("https://evil.example.invalid/downloads/SwitchboxQuota-0.1.57-beta.exe");
+                return reply;
+            });
+            using (var evilClient = new Sub2QuotaApi(evilFixture, Origin, () => evilRefresh, value => evilRefresh = value)) {
+                bool rejected = false;
+                try {
+                    await evilClient.DownloadLatestWindowsAsync(System.IO.Path.Combine(tempDir, "evil.tmp"), "0.1.57-beta", null, token);
+                } catch (InvalidOperationException) { rejected = true; }
+                Check(rejected, "cross-origin update redirect rejected");
+            }
+
+            // ValidateDownloadedExecutable: reject non-MZ, truncated, and mismatched version; accept own test exe
+            string badFile = System.IO.Path.Combine(tempDir, "bad.exe");
+            System.IO.File.WriteAllText(badFile, "not an exe");
+            bool badRejected = false;
+            try { AppSelfUpdater.ValidateDownloadedExecutable(badFile, "0.1.57-beta", "", 4); }
+            catch (System.IO.InvalidDataException) { badRejected = true; }
+            Check(badRejected, "validator rejects non-MZ file");
+
+            string selfExe = typeof(MemberSessionRegressionTest).Assembly.Location;
+            string copyOld = System.IO.Path.Combine(tempDir, "App.exe");
+            string copyNew = System.IO.Path.Combine(tempDir, "App.new.tmp");
+            System.IO.File.Copy(selfExe, copyOld);
+            System.IO.File.Copy(selfExe, copyNew);
+            string expectedSelfVer = System.Diagnostics.FileVersionInfo.GetVersionInfo(selfExe).ProductVersion;
+            AppSelfUpdater.ValidateDownloadedExecutable(copyNew, expectedSelfVer, "", 1024);
+            Check(true, "validator accepts valid MZ executable with matching version");
+
+            bool mismatchRejected = false;
+            try { AppSelfUpdater.ValidateDownloadedExecutable(copyNew, "9.9.9-beta", "", 1024); }
+            catch (System.IO.InvalidDataException) { mismatchRejected = true; }
+            Check(mismatchRejected, "validator rejects version mismatch");
+
+            // Atomic in-place swap & cleanup safety check
+            string backup = AppSelfUpdater.ApplyInPlaceAndRelaunch(copyOld, copyNew, 12345, false);
+            Check(System.IO.File.Exists(copyOld) && System.IO.File.Exists(backup) && !System.IO.File.Exists(copyNew),
+                "in-place atomic swap replaces executable and creates backup");
+
+            string outsideFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "switchbox-outside-" + Guid.NewGuid().ToString("N") + ".old");
+            System.IO.File.WriteAllText(outsideFile, "keep");
+            try {
+                bool deletedOutside = AppSelfUpdater.TryDeleteOldSibling(copyOld, outsideFile, 1);
+                Check(!deletedOutside && System.IO.File.Exists(outsideFile), "cleanup refuses files outside exe directory");
+            } finally {
+                if (System.IO.File.Exists(outsideFile)) System.IO.File.Delete(outsideFile);
+            }
+
+            AppSelfUpdater.HandleStartupArgs(new[] { "--cleanup-old", backup }, copyOld);
+            Check(!System.IO.File.Exists(backup), "startup cleanup deletes old sibling backup");
+        } finally {
+            try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch (System.IO.IOException) { }
+        }
     }
 
     public static void Main()

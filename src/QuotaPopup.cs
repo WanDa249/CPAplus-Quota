@@ -56,7 +56,7 @@ internal sealed class QuotaPopup : Window
     internal event Action OfficialDeviceLoginRequested,OpenLegacyHistoryRequested,OpenIndependentChatRequested,RecoverHistoryRequested,RebindDeviceRequested,OpenTeamCliRequested;
     internal event Action OpenDefaultCodexRequested;
     internal event Action CancelCodexRequested;
-    internal event Action CheckUpdateRequested,OpenDownloadPageRequested;
+    internal event Action CheckUpdateRequested,InstallUpdateRequested,OpenDownloadPageRequested;
     internal event Action<bool> DefaultCodexChanged;
     private CodexRunMode codexRunMode=CodexRunMode.Stopped;
     private string availableUpdateVersion;
@@ -133,9 +133,9 @@ internal sealed class QuotaPopup : Window
         B<Button>("CancelCodex").Click+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
         B<Button>("HomeCancelCodex").Click+=delegate {if(CancelCodexRequested!=null)CancelCodexRequested();};
         B<Button>("PendingHistoryLink").Click+=delegate {ShowHistory();};
-        B<Button>("UpdateAvailableBanner").Click+=delegate {if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();};
+        B<Button>("UpdateAvailableBanner").Click+=delegate {if(InstallUpdateRequested!=null)InstallUpdateRequested();};
         B<Button>("CheckUpdateButton").Click+=delegate {
-            if(!string.IsNullOrEmpty(availableUpdateVersion)){if(OpenDownloadPageRequested!=null)OpenDownloadPageRequested();}
+            if(!string.IsNullOrEmpty(availableUpdateVersion)){if(InstallUpdateRequested!=null)InstallUpdateRequested();}
             else if(CheckUpdateRequested!=null)CheckUpdateRequested();
         };
         B<Button>("ConnectButton").Click+=delegate {
@@ -1404,19 +1404,31 @@ internal sealed class QuotaPopup : Window
         badge.ToolTip=isTeam?"当前运行的 Codex 桌面应用正在使用团队连接":"当前运行的 Codex 桌面应用正在使用个人官方连接";
         badge.Visibility=Visibility.Visible;
     }
-    internal void SetUpdateState(string availableVersion,bool checking,string statusMessage)
+    internal void SetUpdateState(string availableVersion,bool checking,string statusMessage,bool updating=false,int? progressPercent=null)
     {
         availableUpdateVersion=availableVersion;
         var banner=B<Button>("UpdateAvailableBanner");
         var btn=B<Button>("CheckUpdateButton");
         var statusText=B<TextBlock>("UpdateStatusText");
-        if(!string.IsNullOrEmpty(availableVersion)){
-            banner.Content="发现新版本 v"+availableVersion+" · 点击前往下载";
+        if(updating){
+            string label=progressPercent.HasValue?("正在下载更新 "+progressPercent.Value+"%…"):(string.IsNullOrEmpty(statusMessage)?"正在更新…":statusMessage);
+            banner.Content=label;
+            banner.IsEnabled=false;
             banner.Visibility=Visibility.Visible;
-            btn.Content="下载 v"+availableVersion;
+            btn.Content=progressPercent.HasValue?(progressPercent.Value+"%"):"更新中…";
+            btn.IsEnabled=false;
+            statusText.Text=statusMessage??"";
+            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
+        }else if(!string.IsNullOrEmpty(availableVersion)){
+            banner.Content="发现新版本 v"+availableVersion+" · 点击立即更新";
+            banner.IsEnabled=true;
+            banner.Visibility=Visibility.Visible;
+            btn.Content="立即更新 v"+availableVersion;
             btn.IsEnabled=true;
-            statusText.Visibility=Visibility.Collapsed;
+            statusText.Text=statusMessage??"";
+            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
         }else{
+            banner.IsEnabled=true;
             banner.Visibility=Visibility.Collapsed;
             btn.Content=checking?"检查中…":"检查更新";
             btn.IsEnabled=!checking;

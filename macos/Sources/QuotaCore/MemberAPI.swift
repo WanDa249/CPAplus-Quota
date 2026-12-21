@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 public struct MemberBalance: Decodable {
     public let limit: Int64
@@ -332,22 +335,44 @@ public final class MemberAPI {
         throw APIError.invalidResponse
     }
 
-    public nonisolated static func parseLatestMacVersion(from checksumsText: String) -> String? {
-        let pattern = #"SwitchboxQuota-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-macos-universal-UNSIGNED\.zip"#
+    public struct MacReleaseAsset: Equatable, Sendable {
+        public let version: String
+        public let filename: String
+        public let sha256: String
+
+        public init(version: String, filename: String, sha256: String) {
+            self.version = version
+            self.filename = filename
+            self.sha256 = sha256
+        }
+    }
+
+    public nonisolated static func parseLatestMacRelease(from checksumsText: String) -> MacReleaseAsset? {
+        let pattern = #"([0-9a-fA-F]{64})\s+\*?(SwitchboxQuota-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-macos-universal-UNSIGNED\.zip)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let fullRange = NSRange(checksumsText.startIndex..<checksumsText.endIndex, in: checksumsText)
-        var best: String?
+        var best: MacReleaseAsset?
         for match in regex.matches(in: checksumsText, range: fullRange) {
-            guard match.numberOfRanges >= 2,
-                  let range = Range(match.range(at: 1), in: checksumsText) else { continue }
-            let candidate = String(checksumsText[range])
+            guard match.numberOfRanges >= 4,
+                  let hashRange = Range(match.range(at: 1), in: checksumsText),
+                  let fileRange = Range(match.range(at: 2), in: checksumsText),
+                  let versionRange = Range(match.range(at: 3), in: checksumsText) else { continue }
+            let asset = MacReleaseAsset(
+                version: String(checksumsText[versionRange]),
+                filename: String(checksumsText[fileRange]),
+                sha256: String(checksumsText[hashRange]).lowercased()
+            )
             if let current = best {
-                if isNewerVersion(candidate, than: current) { best = candidate }
+                if isNewerVersion(asset.version, than: current.version) { best = asset }
             } else {
-                best = candidate
+                best = asset
             }
         }
         return best
+    }
+
+    public nonisolated static func parseLatestMacVersion(from checksumsText: String) -> String? {
+        parseLatestMacRelease(from: checksumsText)?.version
     }
 
     private nonisolated static func numericVersionTuple(_ version: String) -> (Int, Int, Int)? {
@@ -362,7 +387,7 @@ public final class MemberAPI {
         return a > b
     }
 
-    public func latestMacVersion(load: () throws -> String?, save: (String) throws -> Void) async throws -> String? {
+    public func latestMacRelease(load: () throws -> String?, save: (String) throws -> Void) async throws -> MacReleaseAsset? {
         try await withFreshToken(load: load, save: save) {
             guard let url = URL(string: origin + "/downloads/mac/SHA256SUMS.txt"),
                   let token = bearer else { throw APIError.invalidEndpoint }
@@ -373,7 +398,7 @@ public final class MemberAPI {
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             switch http.statusCode {
             case 200:
-                return Self.parseLatestMacVersion(from: String(decoding: data, as: UTF8.self))
+                return Self.parseLatestMacRelease(from: String(decoding: data, as: UTF8.self))
             case 404:
                 return nil
             case 401:
@@ -385,6 +410,48 @@ public final class MemberAPI {
             default:
                 throw APIError.http(http.statusCode, QuotaAPI.retryDelay(http.value(forHTTPHeaderField: "Retry-After")))
             }
+        }
+    }
+
+    public func latestMacVersion(load: () throws -> String?, save: (String) throws -> Void) async throws -> String? {
+        try await latestMacRelease(load: load, save: save)?.version
+    }
+
+    public func downloadMacRelease(_ asset: MacReleaseAsset, to destinationURL: URL, load: () throws -> String?, save: (String) throws -> Void) async throws {
+        guard !asset.filename.isEmpty,
+              !asset.filename.contains("/"),
+              !asset.filename.contains(".."),
+              asset.sha256.count == 64 else {
+            throw APIError.invalidResponse
+        }
+        try await withFreshToken(load: load, save: save) {
+            guard let url = URL(string: origin + "/downloads/mac/" + asset.filename),
+                  let token = bearer else { throw APIError.invalidEndpoint }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+            request.setValue("sb_dl_token=\(token)", forHTTPHeaderField: "Cookie")
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            switch http.statusCode {
+            case 200:
+                break
+            case 401:
+                throw APIError.unauthorized
+            case 403:
+                throw APIError.forbidden
+            case 300..<400:
+                throw APIError.redirect
+            default:
+                throw APIError.http(http.statusCode, QuotaAPI.retryDelay(http.value(forHTTPHeaderField: "Retry-After")))
+            }
+            #if canImport(CryptoKit)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == asset.sha256.lowercased() else {
+                try? FileManager.default.removeItem(at: destinationURL)
+                throw APIError.invalidResponse
+            }
+            #endif
+            try data.write(to: destinationURL, options: .atomic)
         }
     }
 }

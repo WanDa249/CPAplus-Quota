@@ -575,4 +575,88 @@ internal sealed class Sub2QuotaApi : IDisposable
             }
         }
     }
+
+    internal async Task<string> DownloadLatestWindowsAsync(string destinationPath, string expectedVersion, Action<int> onProgress, CancellationToken cancellation)
+    {
+        await session.WaitAsync(cancellation);
+        try {
+            try {
+                if (access == null || DateTimeOffset.UtcNow >= refreshAt)
+                    await RenewAsync(cancellation);
+                return await ProbeAndDownloadLatestWindowsAsync(destinationPath, expectedVersion, onProgress, cancellation);
+            } catch (QuotaAuthException e) {
+                if (e.Unbound || access == null) throw;
+                access = null;
+            }
+            await RenewAsync(cancellation);
+            return await ProbeAndDownloadLatestWindowsAsync(destinationPath, expectedVersion, onProgress, cancellation);
+        } finally { session.Release(); }
+    }
+
+    private async Task<string> ProbeAndDownloadLatestWindowsAsync(string destinationPath, string expectedVersion, Action<int> onProgress, CancellationToken cancellation)
+    {
+        string token = access;
+        if (String.IsNullOrEmpty(token)) throw new QuotaAuthException(false);
+        Uri baseUri = new Uri(origin + "/");
+        Uri targetUri;
+        string parsedVersion;
+
+        using (var probe = new HttpRequestMessage(HttpMethod.Get, origin + "/downloads/SwitchboxQuota-0.1.21-beta.exe")) {
+            probe.Headers.TryAddWithoutValidation("Cookie", "sb_dl_token=" + token);
+            probe.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+            using (var response = await GetTransport().SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, cancellation)) {
+                int code = (int)response.StatusCode;
+                if (code == 401) throw new QuotaAuthException(false);
+                if (code == 403) throw new QuotaAuthException(true);
+                if (code != 301 && code != 302 && code != 307 && code != 308)
+                    throw new HttpRequestException("更新入口未返回下载地址（HTTP " + code + "）");
+                var location = response.Headers.Location;
+                if (location == null) throw new HttpRequestException("更新入口缺少下载地址");
+                targetUri = location.IsAbsoluteUri ? location : new Uri(baseUri, location);
+                if (!String.Equals(targetUri.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(targetUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+                    targetUri.Port != baseUri.Port) {
+                    throw new InvalidOperationException("更新下载地址与当前服务域名不一致，已拒绝下载。");
+                }
+                parsedVersion = ParseWindowsVersion(targetUri.ToString()) ?? expectedVersion;
+            }
+        }
+
+        using (var downloadClient = new HttpClient(createHandler()) { Timeout = TimeSpan.FromMinutes(5) })
+        using (var request = new HttpRequestMessage(HttpMethod.Get, targetUri)) {
+            request.Headers.TryAddWithoutValidation("Cookie", "sb_dl_token=" + token);
+            request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+            using (var response = await downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)) {
+                int code = (int)response.StatusCode;
+                if (code == 401) throw new QuotaAuthException(false);
+                if (code == 403) throw new QuotaAuthException(true);
+                if (code >= 300 && code < 400) throw new HttpRequestException("更新文件返回意外跳转（HTTP " + code + "）");
+                response.EnsureSuccessStatusCode();
+                long? totalBytes = response.Content.Headers.ContentLength;
+                long copied = 0;
+                int lastPercent = -1;
+                using (var source = await response.Content.ReadAsStreamAsync())
+                using (var target = new System.IO.FileStream(destinationPath, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None, 65536, true)) {
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = await source.ReadAsync(buffer, 0, buffer.Length, cancellation)) > 0) {
+                        await target.WriteAsync(buffer, 0, read, cancellation);
+                        copied += read;
+                        if (onProgress != null && totalBytes.HasValue && totalBytes.Value > 0) {
+                            int pct = (int)Math.Min(100, (copied * 100L) / totalBytes.Value);
+                            if (pct != lastPercent) {
+                                lastPercent = pct;
+                                onProgress(pct);
+                            }
+                        }
+                    }
+                    await target.FlushAsync(cancellation);
+                }
+                if (totalBytes.HasValue && totalBytes.Value > 0 && copied != totalBytes.Value) {
+                    throw new System.IO.InvalidDataException("更新文件下载不完整，请重试。");
+                }
+            }
+        }
+        return parsedVersion;
+    }
 }

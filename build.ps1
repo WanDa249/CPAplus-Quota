@@ -1,4 +1,4 @@
-param([string]$OutputPath,[switch]$Hosted,[ValidateSet("cpa","switchbox")][string]$Brand,[switch]$Fixture,[ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,[string]$TimestampUrl="http://timestamp.digicert.com")
+﻿param([string]$OutputPath,[switch]$Hosted,[ValidateSet("cpa","switchbox")][string]$Brand,[switch]$Fixture,[ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,[string]$TimestampUrl="http://timestamp.digicert.com")
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (!$Brand) { $Brand = if ($Hosted) {'switchbox'} else {'cpa'} }
@@ -32,8 +32,8 @@ $assembly = Join-Path $work 'AssemblyInfo.cs'
 $manifest = Join-Path $work 'app.manifest'
 $numericVersion = ($version -split '-')[0] + '.0'
 $assemblyText = Get-Content "$root/src/AssemblyInfo.cs" -Raw -Encoding UTF8
-$assemblyText.Replace('Switchbox 额度助手', ($identity.name -replace 'Quota$', ' 额度助手')).Replace('Switchbox Quota Assistant', $identity.name).Replace('0.1.53.0', $numericVersion).Replace('0.1.53-beta', $version) | Set-Content -LiteralPath $assembly -Encoding UTF8
-(Get-Content "$root/src/app.manifest" -Raw).Replace('CPAplus.QuotaTray', $identity.name).Replace('0.1.53.0', $numericVersion) | Set-Content -LiteralPath $manifest -Encoding UTF8
+($assemblyText -replace 'Switchbox 额度助手', ($identity.name -replace 'Quota$', ' 额度助手') -replace 'Switchbox Quota Assistant', $identity.name -replace '\d+\.\d+\.\d+\.0', $numericVersion -replace '\d+\.\d+\.\d+-[0-9A-Za-z.]+', $version) | Set-Content -LiteralPath $assembly -Encoding UTF8
+((Get-Content "$root/src/app.manifest" -Raw) -replace 'CPAplus\.QuotaTray', $identity.name -replace '\d+\.\d+\.\d+\.0', $numericVersion) | Set-Content -LiteralPath $manifest -Encoding UTF8
 $sources = @(Get-ChildItem -LiteralPath "$root/src" -Filter '*.cs' | Where-Object Name -ne 'AssemblyInfo.cs' | ForEach-Object FullName) + @($assembly)
 $resources = @("/resource:$root\assets\zstd\zstd.exe,BundledTools.zstd.exe", "/resource:$root\assets\fonts\SourceHanSansCN-Regular.otf,BundledFonts.SourceHanSansCN-Regular.otf", "/resource:$root\assets\fonts\SourceHanSansCN-Medium.otf,BundledFonts.SourceHanSansCN-Medium.otf", "/resource:$root\assets\fonts\LICENSE.txt,BundledFonts.LICENSE.txt", "/resource:$notice,BundledFonts.THIRD_PARTY_NOTICES-v0.1.3-beta.txt")
 try {

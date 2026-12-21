@@ -82,6 +82,7 @@ internal static class Program
         }
         int wrappedExit;
         if(CodexDesktop.TryRunDesktopCli(args,out wrappedExit)) { Environment.ExitCode=wrappedExit; return; }
+        AppSelfUpdater.HandleStartupArgs(args, Application.ExecutablePath);
         SetCurrentProcessExplicitAppUserModelID(Brand.Scope+".UI.20261019");
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -108,7 +109,8 @@ internal static class Program
         if(args.Any(a=>a.StartsWith("--mode="))) { string mode=args.First(a=>a.StartsWith("--mode=")).Substring(7); int value=(int)(VisibilityMode)Enum.Parse(typeof(VisibilityMode),mode);Environment.ExitCode=TellInstance(ModeMessage,new IntPtr(value+1))?0:2;return; }
         if (args.Contains("--exit")) { Environment.ExitCode=TellInstance(ExitMessage,IntPtr.Zero)?0:2;return; }
         bool openCodex=args.Length==1&&args[0]=="--open-codex";
-        bool startTeamSetup=args.Length==0&&ServiceEndpoint.HostedOrigin!=null;
+        bool afterUpdate=args.Contains("--after-update");
+        bool startTeamSetup=!afterUpdate&&args.Length==0&&ServiceEndpoint.HostedOrigin!=null;
         bool created;
         using (var singleton = new Mutex(true, Brand.MutexName, out created))
         {
@@ -128,7 +130,7 @@ internal static class Program
             }
             LegacySettings.Import();
             if(!args.Contains("--background"))WarnIfLegacyMemberRunning();
-            bool showInitial=args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
+            bool showInitial=afterUpdate||args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
             // Diagnostic evidence is opt-in in the separate test runner.
             using (var context = new TrayContext(showInitial,codexKeyId,member,openCodex,configureCodexAddress,startTeamSetup)) Application.Run(context);
         }
@@ -190,6 +192,79 @@ internal sealed class TrayContext : ApplicationContext
         } catch (ArgumentException) { }
         catch (System.ComponentModel.Win32Exception) { }
         catch (InvalidOperationException) { }
+    }
+    private bool updatingApp;
+    private int? updateProgressPercent;
+    private async Task InstallUpdateAsync()
+    {
+        if (exiting || updatingApp || checkingUpdate) return;
+        if (!useSub2 || sub2 == null || !sub2Connected) {
+            updateStatusMessage = "请先登录团队账号后再更新";
+            form.SetUpdateState(availableUpdateVersion, false, updateStatusMessage);
+            return;
+        }
+        string targetVersion = availableUpdateVersion;
+        if (String.IsNullOrEmpty(targetVersion)) {
+            await CheckForUpdatesAsync(true);
+            targetVersion = availableUpdateVersion;
+            if (String.IsNullOrEmpty(targetVersion)) return;
+        }
+        string exe = Application.ExecutablePath;
+        try {
+            AppSelfUpdater.ValidateTargetDirectoryWritable(exe);
+        } catch (SystemException) {
+            updateStatusMessage = "当前目录无写入权限，已打开网页下载新版";
+            form.SetUpdateState(targetVersion, false, updateStatusMessage);
+            OpenOriginPage("/dashboard");
+            return;
+        }
+        string dir = Path.GetDirectoryName(Path.GetFullPath(exe));
+        string staged = Path.Combine(dir, "." + Path.GetFileName(exe) + ".update-" + Guid.NewGuid().ToString("N") + ".tmp");
+        updatingApp = true;
+        updateProgressPercent = 0;
+        updateStatusMessage = "正在下载 v" + targetVersion + "…";
+        form.SetUpdateState(targetVersion, false, updateStatusMessage, true, 0);
+        var client = sub2;
+        try {
+            string actualVersion = await client.DownloadLatestWindowsAsync(staged, targetVersion, delegate(int pct) {
+                if (exiting || form.IsDisposed) return;
+                try {
+                    form.BeginInvoke(new Action(delegate {
+                        if (exiting || !updatingApp) return;
+                        updateProgressPercent = pct;
+                        updateStatusMessage = "正在下载 v" + targetVersion + "…";
+                        form.SetUpdateState(targetVersion, false, updateStatusMessage, true, pct);
+                    }));
+                } catch (InvalidOperationException) { }
+            }, CancellationToken.None);
+            if (exiting || sub2 != client) {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch (IOException) { }
+                return;
+            }
+            updateProgressPercent = null;
+            updateStatusMessage = "正在校验新版本…";
+            form.SetUpdateState(actualVersion ?? targetVersion, false, updateStatusMessage, true, null);
+            string expectedProduct = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).ProductName;
+            AppSelfUpdater.ValidateDownloadedExecutable(staged, actualVersion ?? targetVersion, expectedProduct);
+            updateStatusMessage = "正在安装更新并重启…";
+            form.SetUpdateState(actualVersion ?? targetVersion, false, updateStatusMessage, true, null);
+            exiting = true;
+            AppSelfUpdater.ApplyInPlaceAndRelaunch(exe, staged, System.Diagnostics.Process.GetCurrentProcess().Id, true);
+            ExitThread();
+        } catch (QuotaAuthException) {
+            exiting = false;
+            try { if (File.Exists(staged)) File.Delete(staged); } catch (IOException) { }
+            updateStatusMessage = "登录已失效，请重新登录后再更新";
+        } catch (SystemException ex) {
+            exiting = false;
+            try { if (File.Exists(staged)) File.Delete(staged); } catch (IOException) { }
+            updateStatusMessage = "更新失败：" + ex.Message;
+        } finally {
+            updatingApp = false;
+            updateProgressPercent = null;
+            if (!exiting && sub2 == client)
+                form.SetUpdateState(availableUpdateVersion, false, updateStatusMessage);
+        }
     }
     private async Task CheckForUpdatesAsync(bool manual)
     {
@@ -333,6 +408,7 @@ internal sealed class TrayContext : ApplicationContext
             }
         };
         form.CheckUpdateRequested+=async delegate {await CheckForUpdatesAsync(true);};
+        form.InstallUpdateRequested+=async delegate {await InstallUpdateAsync();};
         form.OpenDownloadPageRequested+=delegate {OpenOriginPage("/dashboard");};
         form.ProxySettingChanged+=delegate {
             var oldApi=api;api=new QuotaApi();oldApi.Dispose();
@@ -378,7 +454,7 @@ internal sealed class TrayContext : ApplicationContext
             form.SetPaused(!active);
             form.SetDefaultCodex(ReadDefaultCodex());
             form.SetCodexRunMode(currentCodexMode);
-            form.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage);
+            form.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage,updatingApp,updateProgressPercent);
         };
         desktop.CodexRunningChanged+=delegate {SyncCodexRunMode();UpdateActivity();};
         SyncCodexRunMode();

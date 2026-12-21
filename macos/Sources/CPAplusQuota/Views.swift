@@ -60,20 +60,27 @@ struct QuotaDetail: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let newer = store.availableUpdateVersion,
-                       let url = URL(string: store.origin + "/mac") {
-                        Link(destination: url) {
+                    if let newer = store.availableUpdateVersion {
+                        Button {
+                            store.installAvailableUpdate()
+                        } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(AtelierTheme.accent)
-                                Text("发现新版本 v\(newer)，点击前往下载")
+                                if store.updatingApp {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(AtelierTheme.accent)
+                                }
+                                Text(store.updatingApp ? store.updateCheckMessage : "发现新版本 v\(newer)，点击立即更新")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AtelierTheme.BannerTone.info.text)
                                 Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(AtelierTheme.accent)
+                                if !store.updatingApp {
+                                    Image(systemName: "arrow.clockwise.circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(AtelierTheme.accent)
+                                }
                             }
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6)
@@ -81,6 +88,7 @@ struct QuotaDetail: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(store.updatingApp)
                     }
                     if store.memberMode {
                         AtelierCard(accented: true, spacing: 5.5, padding: 10) {
@@ -569,7 +577,7 @@ struct SettingsView: View {
                     Text("macOS 原生测试构建 · 未签名")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if !store.updateCheckMessage.isEmpty && store.availableUpdateVersion == nil {
+                    if !store.updateCheckMessage.isEmpty && (store.availableUpdateVersion == nil || store.updatingApp || store.updateFallbackToWeb) {
                         Text(store.updateCheckMessage)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -577,12 +585,27 @@ struct SettingsView: View {
                 }
                 Spacer()
                 if store.memberMode && store.configured {
-                    if let newer = store.availableUpdateVersion,
-                       let url = URL(string: store.origin + "/mac") {
-                        Link(destination: url) {
-                            Label("下载 v\(newer)", systemImage: "arrow.down.circle.fill")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(AtelierTheme.accent)
+                    if let newer = store.availableUpdateVersion {
+                        if store.updateFallbackToWeb, let url = URL(string: store.origin + "/mac") {
+                            Link(destination: url) {
+                                Label("前往网页下载", systemImage: "arrow.up.right.circle")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AtelierTheme.accent)
+                            }
+                        } else {
+                            Button {
+                                store.installAvailableUpdate()
+                            } label: {
+                                if store.updatingApp {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("立即更新 v\(newer)", systemImage: "arrow.down.circle.fill")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AtelierTheme.accent)
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(store.updatingApp || store.checkingUpdate || store.memberSigningIn)
                         }
                     } else {
                         Button {
