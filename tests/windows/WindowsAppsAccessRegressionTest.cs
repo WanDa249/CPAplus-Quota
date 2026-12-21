@@ -160,7 +160,26 @@ internal static class WindowsAppsAccessRegressionTest
             } catch(Win32Exception ex) { unexpectedPreserved=ex.NativeErrorCode==193; }
             Assert(unexpectedPreserved,"Unexpected launch failures must not be presented as missing history");
 
-            Console.WriteLine("PASS_WINDOWSAPPS_ACCESS_REGRESSION_TESTS (12/12)");
+            // 8. Fractional-second / timezone rollout filenames and archived_sessions matching
+            string rolloutRoot = Path.Combine(Path.GetTempPath(), "rm-" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            string archivedDir = Path.Combine(rolloutRoot, "archived_sessions");
+            Directory.CreateDirectory(archivedDir);
+            try {
+                string fracId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+                string fracFile = Path.Combine(archivedDir, "rollout-2026-12-20T10-00-00.123Z-" + fracId + ".jsonl");
+                File.WriteAllText(fracFile, "{}");
+                Assert(string.Equals(CodexDesktop.FindRolloutPath(rolloutRoot, fracId), fracFile, StringComparison.OrdinalIgnoreCase),
+                    "FindRolloutPath must match fractional-second timestamp rollout in archived_sessions");
+                string forkId = "12345678-1234-1234-1234-1234567890ab";
+                string forkFile = Path.Combine(archivedDir, "rollout-2026-12-20T10-00-00.123Z-" + fracId + "_" + forkId + ".jsonl.zst");
+                File.WriteAllText(forkFile, "");
+                Assert(string.Equals(CodexDesktop.FindRolloutPath(rolloutRoot, forkId, historyReference: true), forkFile, StringComparison.OrdinalIgnoreCase),
+                    "FindRolloutPath must match historyReference UUID on fractional-second forked .jsonl.zst");
+            } finally {
+                try { Directory.Delete(rolloutRoot, true); } catch { }
+            }
+
+            Console.WriteLine("PASS_WINDOWSAPPS_ACCESS_REGRESSION_TESTS (14/14)");
             return 0;
         }
         catch(Exception failure)
@@ -184,6 +203,7 @@ internal static class WindowsAppsAccessRegressionTest
         Assert(String.Equals(Environment.GetEnvironmentVariable("CODEX_HOME"),Environment.CurrentDirectory,
             StringComparison.OrdinalIgnoreCase),"Expected isolated Codex home");
         Assert(Environment.GetEnvironmentVariable("SUB2_CODEX_API_KEY")==null,"The history scanner must not pass the team key");
+        Assert(Environment.GetEnvironmentVariable("OPENAI_API_KEY")==null,"The history scanner must not pass OPENAI_API_KEY");
         var json=new JavaScriptSerializer();
         string line;
         while((line=Console.ReadLine())!=null){
@@ -191,8 +211,14 @@ internal static class WindowsAppsAccessRegressionTest
             if(String.IsNullOrWhiteSpace(line))continue;
             var request=json.Deserialize<Dictionary<string,object>>(line);
             if(!request.ContainsKey("id"))continue;
+            // Emit non-JSON diagnostic noise and a repeating nextCursor to verify WithServer and ReadChats guards.
+            if((string)request["method"]=="thread/list") {
+                Console.WriteLine("WARN diagnostic noise line");
+                Console.WriteLine("");
+                Console.WriteLine("[]");
+            }
             object result=(string)request["method"]=="thread/list"
-                ? (object)new {data=new[]{new {id="11111111-2222-3333-4444-555555555555",name="Synthetic history",modelProvider="test"}}}
+                ? (object)new {data=new[]{new {id="11111111-2222-3333-4444-555555555555",name="Synthetic history",modelProvider="test"}},nextCursor="repeat-cursor"}
                 : new {};
             Console.WriteLine(json.Serialize(new {id=request["id"],result}));
         }

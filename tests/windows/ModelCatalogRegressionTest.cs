@@ -93,11 +93,48 @@ internal static class ModelCatalogRegressionTest
             string filteredCatalog = File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json"));
             Assert(!filteredCatalog.Contains("gpt-no-api") && !filteredCatalog.Contains("gpt-hidden") && filteredCatalog.Contains("gpt-ok"),
                 "Filtered catalog mismatch: " + filteredCatalog);
+
+            // 7. sub2-team.config.toml includes requires_openai_auth = false and shell_environment_policy
+            Assert(writtenConfig.Contains("requires_openai_auth = false"), "Saved config.toml missing requires_openai_auth = false:\n" + writtenConfig);
+            Assert(writtenConfig.Contains("[shell_environment_policy]") && writtenConfig.Contains("SUB2_CODEX_API_KEY"),
+                "Saved config.toml missing shell_environment_policy:\n" + writtenConfig);
+
+            // 8. Official() and Team() strip stale cli_auth_credentials_store
+            string staleToml = "model = \"old\"\ncli_auth_credentials_store = \"ephemeral\"\n";
+            string officialClean = CodexDefaultProfile.Official(staleToml);
+            Assert(!officialClean.Contains("cli_auth_credentials_store"), "Official() must strip stale cli_auth_credentials_store:\n" + officialClean);
+            string teamClean = CodexDefaultProfile.Team(staleToml, "gpt-5.4", "https://sub2.ecanda.top/v1", false, catalogPath, helperPath);
+            Assert(!teamClean.Contains("cli_auth_credentials_store"), "Team() must strip stale cli_auth_credentials_store:\n" + teamClean);
+
+            // 9. CodexDesktop overrides exclude API keys from shell_environment_policy
+            Assert(joined.Contains("shell_environment_policy.exclude="), "CodexDesktop overrides missing shell_environment_policy.exclude: " + joined);
+
+            // 10. PersonalLaunch strips auth/provider env vars
+            string prevOpenAi = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+            string prevBase = Environment.GetEnvironmentVariable("OPENAI_BASE_URL");
+            string prevCodexKey = Environment.GetEnvironmentVariable("CODEX_API_KEY");
+            string prevCodexTok = Environment.GetEnvironmentVariable("CODEX_ACCESS_TOKEN");
+            try {
+                Environment.SetEnvironmentVariable("OPENAI_API_KEY", "sk-leak");
+                Environment.SetEnvironmentVariable("OPENAI_BASE_URL", "https://leak.invalid/v1");
+                Environment.SetEnvironmentVariable("CODEX_API_KEY", "sk-leak2");
+                Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", "tok-leak");
+                var personalStart = CodexDesktop.PersonalLaunch(fakeApp, tempDir);
+                Assert(!personalStart.EnvironmentVariables.ContainsKey("OPENAI_API_KEY"), "PersonalLaunch leaked OPENAI_API_KEY");
+                Assert(!personalStart.EnvironmentVariables.ContainsKey("OPENAI_BASE_URL"), "PersonalLaunch leaked OPENAI_BASE_URL");
+                Assert(!personalStart.EnvironmentVariables.ContainsKey("CODEX_API_KEY"), "PersonalLaunch leaked CODEX_API_KEY");
+                Assert(!personalStart.EnvironmentVariables.ContainsKey("CODEX_ACCESS_TOKEN"), "PersonalLaunch leaked CODEX_ACCESS_TOKEN");
+            } finally {
+                Environment.SetEnvironmentVariable("OPENAI_API_KEY", prevOpenAi);
+                Environment.SetEnvironmentVariable("OPENAI_BASE_URL", prevBase);
+                Environment.SetEnvironmentVariable("CODEX_API_KEY", prevCodexKey);
+                Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", prevCodexTok);
+            }
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (6/6)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (10/10)");
         return 0;
     }
 }

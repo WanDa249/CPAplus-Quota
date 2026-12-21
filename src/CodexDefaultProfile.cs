@@ -9,7 +9,7 @@ using System.Windows.Forms;
 internal static class CodexDefaultProfile
 {
     private static readonly string[] Settings={
-        "model_provider","model","model_catalog_json","chatgpt_base_url","openai_base_url","forced_login_method","profile"
+        "model_provider","model","model_catalog_json","chatgpt_base_url","openai_base_url","forced_login_method","profile","cli_auth_credentials_store"
     };
 
     internal static string Official(string config)

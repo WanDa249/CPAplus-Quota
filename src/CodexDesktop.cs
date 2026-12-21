@@ -44,7 +44,8 @@ internal sealed class CodexDesktop
             "model_providers.sub2-team.base_url=" + json.Serialize(baseUrl),
             "model_providers.sub2-team.env_key=\"SUB2_CODEX_API_KEY\"",
             "model_providers.sub2-team.wire_api=\"responses\"", "model_providers.sub2-team.supports_websockets=false",
-            "model_providers.sub2-team.requires_openai_auth=false"
+            "model_providers.sub2-team.requires_openai_auth=false",
+            "shell_environment_policy.exclude=[\"SUB2_CODEX_API_KEY\",\"CODEX_API_KEY\",\"OPENAI_API_KEY\",\"SWITCHBOX_MODEL_KEY\"]"
         }.SelectMany(value => new[] { "-c", value }).ToArray();
     }
 
@@ -211,8 +212,8 @@ internal sealed class CodexDesktop
         string workDir=Directory.Exists(personalHome)?personalHome:Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var start=new ProcessStartInfo(LaunchExecutable(app)) {UseShellExecute=false,WorkingDirectory=workDir};
         start.EnvironmentVariables["CODEX_HOME"]=personalHome;
-        start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
-        start.EnvironmentVariables.Remove("SWITCHBOX_MODEL_KEY");
+        foreach(string name in new[]{"SUB2_CODEX_API_KEY","SWITCHBOX_MODEL_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN","OPENAI_API_KEY","OPENAI_BASE_URL"})
+            start.EnvironmentVariables.Remove(name);
         if(start.EnvironmentVariables.ContainsKey(WrapperConfig)) {
             start.EnvironmentVariables.Remove("CODEX_CLI_PATH");
             start.EnvironmentVariables.Remove("CODEX_APP_RUNTIME_CLI_PATH");
@@ -425,6 +426,7 @@ internal sealed class CodexDesktop
         using(var process=StartDesktopProcess(start,fallbackApp)) {
             if(process==null||process.HasExited)return;
             try {
+                Directory.CreateDirectory(Path.Combine(home,"switchbox-history"));
                 File.WriteAllText(Path.Combine(home,"switchbox-history","desktop.pid"),
                     process.Id+" "+process.StartTime.ToUniversalTime().Ticks);
             } catch(IOException) { }
@@ -480,9 +482,8 @@ internal sealed class CodexDesktop
         var args=new List<string> {"--user-data-dir="+desktopData};
         if(!resumeWindow)args.Add("codex://threads/"+(threadId??"new"));
         var start=Start(LaunchExecutable(app),args,runHome);
-        start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
-        start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
-        start.EnvironmentVariables.Remove("OPENAI_API_KEY");
+        foreach(string name in new[]{"CODEX_SQLITE_HOME","CODEX_ACCESS_TOKEN","CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","SWITCHBOX_MODEL_KEY"})
+            start.EnvironmentVariables.Remove(name);
         start.EnvironmentVariables["CODEX_ELECTRON_USER_DATA_PATH"]=desktopData;
         start.EnvironmentVariables["CODEX_CLI_PATH"]=Application.ExecutablePath;
         start.EnvironmentVariables.Remove("CODEX_APP_RUNTIME_CLI_PATH");
@@ -605,7 +606,8 @@ internal sealed class CodexDesktop
             UseShellExecute=false,WorkingDirectory=home
         };
         start.EnvironmentVariables["CODEX_HOME"]=home;
-        start.EnvironmentVariables.Remove("SUB2_CODEX_API_KEY");
+        foreach(string name in new[]{"SUB2_CODEX_API_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN","OPENAI_API_KEY","OPENAI_BASE_URL","SWITCHBOX_MODEL_KEY","CODEX_ELECTRON_USER_DATA_PATH","CODEX_CLI_PATH","CODEX_APP_RUNTIME_CLI_PATH"})
+            start.EnvironmentVariables.Remove(name);
         if(includeTeam)start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
         var serializer=new JavaScriptSerializer { MaxJsonLength=16*1024*1024 };
         return WithServer(start,serializer,call => {
@@ -613,7 +615,10 @@ internal sealed class CodexDesktop
                 var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (bool archived in new[] { false, true }) {
                     string cursor = null;
+                    var seenCursors = new HashSet<string>(StringComparer.Ordinal);
+                    int pages = 0;
                     do {
+                        if (++pages > 500) break;
                         var page = call("thread/list", new { modelProviders = new string[0], archived, cursor, limit = 50 });
                         foreach (object item in (System.Collections.IEnumerable)page["data"]) {
                             var thread = (Dictionary<string, object>)item;
@@ -635,7 +640,7 @@ internal sealed class CodexDesktop
                                 ProjectDirectory=Value(thread,"cwd") });
                         }
                         cursor = Value(page,"nextCursor");
-                    } while (!String.IsNullOrEmpty(cursor));
+                    } while (!String.IsNullOrEmpty(cursor) && seenCursors.Add(cursor));
                 }
                 return chats.OrderByDescending(chat=>chat.LastUpdated).ToList();
         });
@@ -669,7 +674,10 @@ internal sealed class CodexDesktop
             var selectedIds=new HashSet<string>(chats.Select(chat=>chat.Id),StringComparer.OrdinalIgnoreCase);
             foreach(bool archived in new[]{false,true}) {
                 string cursor=null;
+                var seenCursors=new HashSet<string>(StringComparer.Ordinal);
+                int pages=0;
                 do {
+                    if(++pages>500)break;
                     var page=call("thread/list",new { modelProviders=new[]{Provider}, archived, cursor, limit=50 });
                     foreach(Dictionary<string,object> thread in (System.Collections.IEnumerable)page["data"]) {
                         string parent=Value(thread,"forkedFromId"), id=Value(thread,"id");
@@ -685,7 +693,7 @@ internal sealed class CodexDesktop
                         if(!String.IsNullOrEmpty(parent) && !found.ContainsKey(parent))found.Add(parent,id);
                     }
                     cursor=Value(page,"nextCursor");
-                } while(!String.IsNullOrEmpty(cursor));
+                } while(!String.IsNullOrEmpty(cursor) && seenCursors.Add(cursor));
             }
             return found;
         });
@@ -787,16 +795,16 @@ internal sealed class CodexDesktop
             if(File.Exists(file))File.Copy(file,Path.Combine(TeamHome,Path.GetFileName(file)),true);
     }
 
-    private static string FindRolloutPath(string directory,string id,bool historyReference=false)
+    internal static string FindRolloutPath(string directory,string id,bool historyReference=false)
     {
         foreach(string name in new[]{"sessions","archived_sessions"}) {
             string root=Path.Combine(directory,name);
             if(!Directory.Exists(root))continue;
             // Reverted histories use rollout-<timestamp>-<thread id>_<rollout id>.jsonl.
             var match=Directory.EnumerateFiles(root,"rollout-*"+id+"*.jsonl*",SearchOption.AllDirectories)
-                .Select(path=>new { Path=path, Name=RolloutName(path) })
-                .Where(file=>file.Name!=null && String.Equals(
-                    file.Name.Substring(historyReference?file.Name.Length-RolloutIdLength:RolloutIdStart,RolloutIdLength),
+                .Select(path=>new { Path=path, Name=RolloutName(path), Parsed=ParseRolloutIds(path) })
+                .Where(file=>file.Parsed!=null && String.Equals(
+                    historyReference?file.Parsed.Item2:file.Parsed.Item1,
                     id,StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(file=>file.Name,StringComparer.OrdinalIgnoreCase)
                 .ThenBy(file=>file.Path.EndsWith(".zst",StringComparison.OrdinalIgnoreCase))
@@ -806,19 +814,51 @@ internal sealed class CodexDesktop
         return null;
     }
 
-    private static string RolloutName(string path)
+    internal static Tuple<string,string> ParseRolloutIds(string path)
+    {
+        string stem=RolloutName(path);
+        if(stem==null)return null;
+        string body=stem.Substring("rollout-".Length);
+        if(body.Length>=73 && body[body.Length-RolloutIdLength-1]=='_') {
+            string right=body.Substring(body.Length-RolloutIdLength);
+            string leftPart=body.Substring(0,body.Length-RolloutIdLength-1);
+            if(leftPart.Length>=RolloutIdLength+1 && leftPart[leftPart.Length-RolloutIdLength-1]=='-') {
+                string left=leftPart.Substring(leftPart.Length-RolloutIdLength);
+                Guid g1,g2;
+                if(Guid.TryParseExact(left,"D",out g1)&&Guid.TryParseExact(right,"D",out g2))
+                    return Tuple.Create(left,right);
+            }
+        }
+        if(body.Length>=RolloutIdLength+1 && body[body.Length-RolloutIdLength-1]=='-') {
+            string single=body.Substring(body.Length-RolloutIdLength);
+            Guid g;
+            if(Guid.TryParseExact(single,"D",out g))return Tuple.Create(single,single);
+        }
+        return null;
+    }
+
+    internal static string RolloutName(string path)
     {
         string name=Path.GetFileName(path);
         if(name.EndsWith(".jsonl.zst",StringComparison.OrdinalIgnoreCase))name=name.Substring(0,name.Length-4);
         if(!name.EndsWith(".jsonl",StringComparison.OrdinalIgnoreCase))return null;
-        name=name.Substring(0,name.Length-6);
-        int singleIdEnd=RolloutIdStart+RolloutIdLength;
-        if(name.Length!=singleIdEnd && name.Length!=singleIdEnd+1+RolloutIdLength)return null;
+        string stem=name.Substring(0,name.Length-6);
+        if(!stem.StartsWith("rollout-",StringComparison.Ordinal))return null;
+        string body=stem.Substring("rollout-".Length);
         Guid parsed;
-        if(name[RolloutIdStart-1]!='-' || !Guid.TryParseExact(name.Substring(RolloutIdStart,RolloutIdLength),"D",out parsed))return null;
-        if(name.Length>singleIdEnd && (name[singleIdEnd]!='_' ||
-           !Guid.TryParseExact(name.Substring(singleIdEnd+1),"D",out parsed)))return null;
-        return name;
+        if(body.Length>=73 && body[body.Length-RolloutIdLength-1]=='_') {
+            string right=body.Substring(body.Length-RolloutIdLength);
+            string leftPart=body.Substring(0,body.Length-RolloutIdLength-1);
+            if(leftPart.Length>=RolloutIdLength+1 && leftPart[leftPart.Length-RolloutIdLength-1]=='-' &&
+               Guid.TryParseExact(leftPart.Substring(leftPart.Length-RolloutIdLength),"D",out parsed) &&
+               Guid.TryParseExact(right,"D",out parsed))
+                return stem;
+            return null;
+        }
+        if(body.Length>=RolloutIdLength+1 && body[body.Length-RolloutIdLength-1]=='-' &&
+           Guid.TryParseExact(body.Substring(body.Length-RolloutIdLength),"D",out parsed))
+            return stem;
+        return null;
     }
 
     private string LastUsedModel(string rollout)
@@ -871,10 +911,21 @@ internal sealed class CodexDesktop
         var original=new Dictionary<string,object>(payload);
         payload.Remove("history_base");
         var stamp=DateTime.UtcNow;
-        var folder=Path.Combine(TeamHome,"sessions",stamp.ToString("yyyy"),stamp.ToString("MM"),stamp.ToString("dd"));
+        bool isArchived=source.Split(new[]{Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar},StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment=>String.Equals(segment,"archived_sessions",StringComparison.OrdinalIgnoreCase));
+        var folder=isArchived
+            ? Path.Combine(TeamHome,"archived_sessions")
+            : Path.Combine(TeamHome,"sessions",stamp.ToString("yyyy"),stamp.ToString("MM"),stamp.ToString("dd"));
         Directory.CreateDirectory(folder);
         var rolloutName=RolloutName(source);
-        var target=Path.Combine(folder,rolloutName==null?Path.GetFileName(source):rolloutName.Substring(0,RolloutIdStart)+id+".jsonl");
+        var parsedIds=ParseRolloutIds(source);
+        string targetName;
+        if(rolloutName!=null && parsedIds!=null && rolloutName.Length>=73 && rolloutName[rolloutName.Length-RolloutIdLength-1]=='_') {
+            targetName=rolloutName.Substring(0,rolloutName.Length-RolloutIdLength-1)+".jsonl";
+        } else {
+            targetName=rolloutName==null?Path.GetFileName(source):rolloutName+".jsonl";
+        }
+        var target=Path.Combine(folder,targetName);
         var staged=target+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             using(var writer=new StreamWriter(staged,false,new UTF8Encoding(false))) {
@@ -1018,9 +1069,8 @@ internal sealed class CodexDesktop
     {
         var args = overrides.Concat(new[] {"-c","features.plugins=false","-c","cli_auth_credentials_store=\"ephemeral\"","app-server"});
         var start=Start(cli,args,runHome);
-        start.EnvironmentVariables.Remove("CODEX_SQLITE_HOME");
-        start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
-        start.EnvironmentVariables.Remove("OPENAI_API_KEY");
+        foreach(string name in new[]{"CODEX_SQLITE_HOME","CODEX_ACCESS_TOKEN","CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","SWITCHBOX_MODEL_KEY"})
+            start.EnvironmentVariables.Remove(name);
         return WithServer(start,json,run);
     }
 
@@ -1047,7 +1097,13 @@ internal sealed class CodexDesktop
                 while (deadline.ElapsedMilliseconds < 15000) {
                     var line = proc.StandardOutput.ReadLineAsync();
                     if (!line.Wait(Math.Max(0,15000 - (int)deadline.ElapsedMilliseconds)) || line.Result == null) break;
-                    var message = json.Deserialize<Dictionary<string, object>>(line.Result);
+                    string rawLine = line.Result.Trim();
+                    if (rawLine.Length == 0) continue;
+                    Dictionary<string, object> message;
+                    try { message = json.DeserializeObject(rawLine) as Dictionary<string, object>; }
+                    catch (ArgumentException) { continue; }
+                    catch (InvalidOperationException) { continue; }
+                    if (message == null) continue;
                     object value;
                     if (!message.TryGetValue("id",out value) || !Object.Equals(value,id)) continue;
                     if (!message.TryGetValue("result",out value)) throw new RequestRefused(method);

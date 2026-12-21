@@ -251,7 +251,8 @@ internal sealed class CodexConnection
             (remoteCatalog?"":"\nmodel_catalog_json = "+serializer.Serialize(catalog))+
             "\n\n[model_providers.sub2-team]\nname = \"Switchbox Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
             (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
-            "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\n";
+            "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\nrequires_openai_auth = false"+
+            "\n\n[shell_environment_policy]\nexclude = [\"SUB2_CODEX_API_KEY\", \"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]\n";
         bool newProfile=!File.Exists(config);
         string previousCatalog=File.Exists(catalog)?File.ReadAllText(catalog):null;
         if(newProfile)WriteAtomically(config,toml);
@@ -330,14 +331,20 @@ internal sealed class CodexConnection
         } finally {if(File.Exists(temporary))File.Delete(temporary);}
     }
 
-    internal void Launch(string exe,string key)
+    internal ProcessStartInfo LaunchStartInfo(string exe,string key)
     {
         var start=new ProcessStartInfo(exe,"--profile "+Profile+" -c cli_auth_credentials_store=ephemeral") {
             UseShellExecute=false,WorkingDirectory=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        start.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
-        start.EnvironmentVariables.Remove("OPENAI_API_KEY");
+        start.EnvironmentVariables["CODEX_HOME"]=home;
+        foreach(string name in new[]{"CODEX_ACCESS_TOKEN","CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","SWITCHBOX_MODEL_KEY"})
+            start.EnvironmentVariables.Remove(name);
         start.EnvironmentVariables["SUB2_CODEX_API_KEY"]=key;
-        Process.Start(start).Dispose();
+        return start;
+    }
+
+    internal void Launch(string exe,string key)
+    {
+        Process.Start(LaunchStartInfo(exe,key)).Dispose();
     }
 }
