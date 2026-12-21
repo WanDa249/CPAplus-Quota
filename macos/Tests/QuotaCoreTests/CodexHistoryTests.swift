@@ -259,6 +259,37 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertNil(history.launchEnvironment(home: history.team, key: "synthetic-only")["CODEX_API_KEY"])
     }
 
+    private static let syntheticCatalogJSON = Data("""
+        {
+          "models": [
+            {
+              "slug": "gpt-5.4",
+              "display_name": "GPT-5.4",
+              "description": "Synthetic regression model",
+              "default_reasoning_level": "medium",
+              "supported_reasoning_levels": [{"effort": "medium", "description": "Balanced"}],
+              "shell_type": "shell_command",
+              "visibility": "list",
+              "supported_in_api": true,
+              "priority": 1,
+              "base_instructions": "Synthetic",
+              "model_messages": {
+                "instructions_template": "Synthetic",
+                "instructions_variables": {}
+              },
+              "supports_reasoning_summaries": false,
+              "support_verbosity": false,
+              "truncation_policy": {"mode": "bytes", "limit": 10000},
+              "supports_parallel_tool_calls": true,
+              "experimental_supported_tools": [],
+              "context_window": 272000,
+              "effective_context_window_percent": 95,
+              "input_modalities": ["text"]
+            }
+          ]
+        }
+        """.utf8)
+
     func testSharedHistoryResumesFromTeamAndOfficialWithoutCopying() throws {
         guard let executable = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] else {
             throw XCTSkip("Requires the Codex CLI fixture.")
@@ -276,9 +307,9 @@ final class CodexHistoryTests: XCTestCase {
             home: history.shared, origin: "https://fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: true
         )
         let authData = try CodexHistory.renderAuth(key: "sk-synthetic-team-only")
-        try sharedConfig.write(to: history.shared.appendingPathComponent("config.toml"), options: .atomic)
-        try authData.write(to: history.shared.appendingPathComponent("auth.json"), options: .atomic)
-        try Data("{\"models\":[]}".utf8).write(to: history.shared.appendingPathComponent("switchbox-models.json"), options: .atomic)
+        _ = try CodexHistory.PreparedConfiguration(
+            home: history.shared, catalog: Self.syntheticCatalogJSON, config: sharedConfig, auth: authData
+        ).install()
         let personalConfig = """
         model_provider = "openai"
         model = "gpt-5.4"
@@ -311,36 +342,7 @@ final class CodexHistoryTests: XCTestCase {
         let personalConfigURL = history.personal.appendingPathComponent("config.toml")
         let personalConfig = Data("model = \"original-personal\"\n".utf8)
         try personalConfig.write(to: personalConfigURL)
-        let catalog = Data("""
-        {
-          "models": [
-            {
-              "slug": "gpt-5.4",
-              "display_name": "GPT-5.4",
-              "description": "Synthetic regression model",
-              "default_reasoning_level": "medium",
-              "supported_reasoning_levels": [{"effort": "medium", "description": "Balanced"}],
-              "shell_type": "shell_command",
-              "visibility": "list",
-              "supported_in_api": true,
-              "priority": 1,
-              "base_instructions": "Synthetic",
-              "model_messages": {
-                "instructions_template": "Synthetic",
-                "instructions_variables": {}
-              },
-              "supports_reasoning_summaries": false,
-              "support_verbosity": false,
-              "truncation_policy": {"mode": "bytes", "limit": 10000},
-              "supports_parallel_tool_calls": true,
-              "experimental_supported_tools": [],
-              "context_window": 272000,
-              "effective_context_window_percent": 95,
-              "input_modalities": ["text"]
-            }
-          ]
-        }
-        """.utf8)
+        let catalog = Self.syntheticCatalogJSON
         try history.prepareSharedHistory()
         let sharedConfig = try CodexHistory.renderConfig(
             home: history.shared, origin: "https://fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: true
