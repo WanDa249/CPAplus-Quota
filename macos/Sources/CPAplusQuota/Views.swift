@@ -577,50 +577,8 @@ struct SettingsView: View {
                     Text("macOS 原生测试构建 · 未签名")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if !store.updateCheckMessage.isEmpty && (store.availableUpdateVersion == nil || store.updatingApp || store.updateFallbackToWeb) {
-                        Text(store.updateCheckMessage)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 Spacer()
-                if store.memberMode && store.configured {
-                    if let newer = store.availableUpdateVersion {
-                        if store.updateFallbackToWeb, let url = URL(string: store.origin + "/mac") {
-                            Link(destination: url) {
-                                Label("前往网页下载", systemImage: "arrow.up.right.circle")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AtelierTheme.accent)
-                            }
-                        } else {
-                            Button {
-                                store.installAvailableUpdate()
-                            } label: {
-                                if store.updatingApp {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Label("立即更新 v\(newer)", systemImage: "arrow.down.circle.fill")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(AtelierTheme.accent)
-                                }
-                            }
-                            .controlSize(.small)
-                            .disabled(store.updatingApp || store.checkingUpdate || store.memberSigningIn)
-                        }
-                    } else {
-                        Button {
-                            store.checkForUpdates(manual: true)
-                        } label: {
-                            if store.checkingUpdate {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("检查更新").font(.caption)
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(store.checkingUpdate || store.memberSigningIn)
-                    }
-                }
             }
             .padding(.top, 24)
             .padding(.horizontal, 22)
@@ -726,6 +684,60 @@ struct SettingsView: View {
                         Toggle("打开个人 Codex 或关闭已有 Codex 窗口前确认", isOn: $confirmCodexLaunch)
                             .labelsHidden()
                             .toggleStyle(.switch)
+                    }
+                }
+
+                Section("版本与更新") {
+                    HStack(alignment: .center, spacing: 10) {
+                        MacSettingsIconBadge(systemName: "arrow.triangle.2.circlepath.circle.fill", color: AtelierTheme.accentControl)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("当前版本 v\(appVersionNumber) Beta")
+                            Group {
+                                if !store.updateCheckMessage.isEmpty {
+                                    Text(store.updateCheckMessage)
+                                } else if let newer = store.availableUpdateVersion {
+                                    Text("发现新版本 v\(newer)，点击立即更新并重启")
+                                } else {
+                                    Text("检查 Switchbox 额度助手新版本")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if store.updatingApp {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("更新中…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if store.availableUpdateVersion != nil {
+                            Button("立即更新") {
+                                store.installAvailableUpdate()
+                            }
+                            .buttonStyle(AtelierPrimaryButton())
+                            .controlSize(.small)
+                            .disabled(store.checkingUpdate || store.memberSigningIn)
+                        } else {
+                            Button {
+                                store.checkForUpdates(manual: true)
+                            } label: {
+                                if store.checkingUpdate {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("检查更新")
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(store.checkingUpdate || store.memberSigningIn)
+                        }
+                    }
+                    if store.updateFallbackToWeb, let url = URL(string: store.origin + "/mac") {
+                        Link(destination: url) {
+                            Label("无法原地替换，前往网页手动下载", systemImage: "arrow.up.right.square")
+                                .font(.callout)
+                        }
                     }
                 }
 

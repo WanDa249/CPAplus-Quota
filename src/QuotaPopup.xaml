@@ -882,14 +882,21 @@
         </Expander>
       </Border>
 
-      <TextBlock x:Name="SettingsNotice" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Visibility="Collapsed" Margin="2,6,2,0"/>
-      <StackPanel Margin="0,6,0,2" HorizontalAlignment="Center">
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-          <TextBlock x:Name="SettingsVersionText" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Opacity="0.78"/>
-          <Button x:Name="CheckUpdateButton" Content="检查更新" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Accent}" Background="Transparent" BorderBrush="Transparent" Padding="6,1" MinHeight="20" Margin="4,0,0,0" Cursor="Hand"/>
+      <!-- Group 5: Version & Updates -->
+      <Border Style="{StaticResource GroupCard}" Margin="0,8,0,0">
+        <StackPanel>
+          <TextBlock Text="版本与更新" FontSize="{DynamicResource FontCaption}" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/>
+          <DockPanel Margin="0,4,0,0">
+            <Button x:Name="CheckUpdateButton" Style="{StaticResource TonalButton}" DockPanel.Dock="Right" Content="检查更新" MinWidth="{DynamicResource ButtonMinWidth}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="SettingsVersionText" FontSize="{DynamicResource FontBody}" FontWeight="Medium" Foreground="{DynamicResource Ink}"/>
+              <TextBlock x:Name="UpdateStatusText" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            </StackPanel>
+          </DockPanel>
+          <ProgressBar x:Name="UpdateProgressBar" Height="4" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource Accent}" Background="{DynamicResource SegmentedTrack}" BorderThickness="0" Margin="0,8,0,0" Visibility="Collapsed"/>
         </StackPanel>
-        <TextBlock x:Name="UpdateStatusText" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Opacity="0.82" Margin="0,2,0,0" Visibility="Collapsed"/>
-      </StackPanel>
+      </Border>
+      <TextBlock x:Name="SettingsNotice" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Visibility="Collapsed" Margin="2,6,2,0"/>
     </StackPanel>
 
     <!-- Cockpit-Style Live Switch Process & Troubleshooting View -->

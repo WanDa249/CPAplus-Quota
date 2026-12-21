@@ -292,7 +292,7 @@ internal sealed class TrayContext : ApplicationContext
             if (exiting || sub2 != client || !sub2Connected) return;
             if (!string.IsNullOrEmpty(latest) && Sub2QuotaApi.IsNewerVersion(latest, UiFonts.AppVersion)) {
                 availableUpdateVersion = latest;
-                updateStatusMessage = "发现新版本 v" + latest;
+                updateStatusMessage = "发现新版本 v" + latest + "，点击立即更新并重启";
             } else {
                 availableUpdateVersion = null;
                 updateStatusMessage = manual ? ("已是最新版本（v" + UiFonts.AppVersion + "）") : null;

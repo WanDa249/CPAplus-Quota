@@ -108,7 +108,8 @@ internal sealed class QuotaPopup : Window
             if(ProxySettingChanged!=null)ProxySettingChanged(enabled);
             SetSettingsNotice(enabled?"已开启系统网络代理。":"已关闭系统网络代理（直连）。");
         };
-        B<TextBlock>("SettingsVersionText").Text=Brand.Title+" · v"+UiFonts.AppVersion;
+        B<TextBlock>("SettingsVersionText").Text="当前版本 v"+UiFonts.AppVersion;
+        B<TextBlock>("UpdateStatusText").Text="点击右侧检查最新版本";
         B<TextBlock>("CockpitPathHint").MouseLeftButtonUp+=delegate {OpenCodexHomeFolder();};
         B<ScrollViewer>("PageScroll").ScrollChanged+=delegate(object sender,ScrollChangedEventArgs e){
             if(e.OriginalSource!=sender||e.ExtentHeightChange==0||resizeQueued)return;
@@ -1410,31 +1411,39 @@ internal sealed class QuotaPopup : Window
         var banner=B<Button>("UpdateAvailableBanner");
         var btn=B<Button>("CheckUpdateButton");
         var statusText=B<TextBlock>("UpdateStatusText");
+        var progressBar=B<ProgressBar>("UpdateProgressBar");
+        var primaryStyle=root.TryFindResource("PrimaryButton") as Style;
+        var tonalStyle=root.TryFindResource("TonalButton") as Style;
         if(updating){
-            string label=progressPercent.HasValue?("正在下载更新 "+progressPercent.Value+"%…"):(string.IsNullOrEmpty(statusMessage)?"正在更新…":statusMessage);
-            banner.Content=label;
+            if(primaryStyle!=null)btn.Style=primaryStyle;
+            btn.Content=progressPercent.HasValue?("更新中 "+progressPercent.Value+"%"):"安装中…";
+            btn.IsEnabled=false;
+            banner.Content=progressPercent.HasValue?("正在下载更新 "+progressPercent.Value+"%…"):(string.IsNullOrEmpty(statusMessage)?"正在安装更新并重启…":statusMessage);
             banner.IsEnabled=false;
             banner.Visibility=Visibility.Visible;
-            btn.Content=progressPercent.HasValue?(progressPercent.Value+"%"):"更新中…";
-            btn.IsEnabled=false;
-            statusText.Text=statusMessage??"";
-            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
+            statusText.Text=string.IsNullOrEmpty(statusMessage)?"正在更新，完成后将自动重启…":statusMessage;
+            progressBar.IsIndeterminate=!progressPercent.HasValue;
+            if(progressPercent.HasValue)progressBar.Value=progressPercent.Value;
+            progressBar.Visibility=Visibility.Visible;
         }else if(!string.IsNullOrEmpty(availableVersion)){
+            if(primaryStyle!=null)btn.Style=primaryStyle;
+            btn.Content="立即更新";
+            btn.IsEnabled=true;
             banner.Content="发现新版本 v"+availableVersion+" · 点击立即更新";
             banner.IsEnabled=true;
             banner.Visibility=Visibility.Visible;
-            btn.Content="立即更新 v"+availableVersion;
-            btn.IsEnabled=true;
-            statusText.Text=statusMessage??"";
-            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
+            statusText.Text=string.IsNullOrEmpty(statusMessage)?("发现新版本 v"+availableVersion+"，点击立即更新并重启"):statusMessage;
+            progressBar.Visibility=Visibility.Collapsed;
         }else{
-            banner.IsEnabled=true;
-            banner.Visibility=Visibility.Collapsed;
+            if(tonalStyle!=null)btn.Style=tonalStyle;
             btn.Content=checking?"检查中…":"检查更新";
             btn.IsEnabled=!checking;
-            statusText.Text=statusMessage??"";
-            statusText.Visibility=string.IsNullOrEmpty(statusMessage)?Visibility.Collapsed:Visibility.Visible;
+            banner.IsEnabled=true;
+            banner.Visibility=Visibility.Collapsed;
+            statusText.Text=string.IsNullOrEmpty(statusMessage)?"点击右侧检查最新版本":statusMessage;
+            progressBar.Visibility=Visibility.Collapsed;
         }
+        statusText.Visibility=Visibility.Visible;
     }
     internal void SetBusy(bool value)
     {
