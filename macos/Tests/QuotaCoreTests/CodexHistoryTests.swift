@@ -770,17 +770,64 @@ final class CodexHistoryTests: XCTestCase {
     }
 
     func testNormalizeCatalogSynthesizesOpenAIModelList() throws {
-        let openAI = Data(#"{"object":"list","data":[{"id":"claude-sonnet-4"},{"id":"gpt-5.4"},{"id":"gpt-5.3-codex"},{"id":"gpt-5.4"},{"id":"bad id"}]}"#.utf8)
+        let openAI = Data(#"""
+        {"object":"list","data":[
+            {"id":"codex-auto-review","owned_by":"openai"},
+            {"id":"claude-sonnet-5-5-high","owned_by":"anthropic"},
+            {"id":"gemini-4-argon-high","owned_by":"google"},
+            {"id":"step-image-edit-2","owned_by":"stepfun"},
+            {"id":"gpt-image-2","owned_by":"openai"},
+            {"id":"gpt-6-chat-thinking","owned_by":"openai"},
+            {"id":"gpt-oss-120b-medium","owned_by":"openai"},
+            {"id":"gpt-5.3-codex","owned_by":"openai"},
+            {"id":"gpt-5.4","owned_by":"openai"},
+            {"id":"gpt-5.4","owned_by":"openai"},
+            {"id":"bad id","owned_by":"openai"}
+        ]}
+        """#.utf8)
         let (defaultModel, catalog) = try CodexHistory.normalizeCatalog(data: openAI)
         XCTAssertEqual(defaultModel, "gpt-5.4")
         let doc = try XCTUnwrap(try JSONSerialization.jsonObject(with: catalog) as? [String: Any])
         let models = try XCTUnwrap(doc["models"] as? [[String: Any]])
-        XCTAssertEqual(models.compactMap { $0["slug"] as? String }, ["gpt-5.4", "gpt-5.3-codex", "claude-sonnet-4"])
+        XCTAssertEqual(models.compactMap { $0["slug"] as? String }, ["gpt-5.4", "gpt-5.3-codex"])
+        XCTAssertEqual(models.first?["display_name"] as? String, "GPT-5.4")
         XCTAssertEqual(models.first?["shell_type"] as? String, "shell_command")
         XCTAssertEqual(models.first?["supported_in_api"] as? Bool, true)
         XCTAssertThrowsError(try CodexHistory.normalizeCatalog(data: Data(#"{"object":"list","data":[]}"#.utf8))) { error in
             XCTAssertEqual(error as? CodexHistory.Failure, .noUsableModels)
         }
+
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("official-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let cacheURL = cacheDir.appendingPathComponent("models_cache.json")
+        try Data(#"""
+        {"models":[
+            {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","description":"Our most capable and intuitive model.","visibility":"list","supported_in_api":true,"priority":1,"shell_type":"unified_exec"},
+            {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide","supported_in_api":true,"priority":2},
+            {"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"hide","supported_in_api":true,"priority":11},
+            {"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_in_api":true,"priority":12},
+            {"slug":"codex-auto-review","display_name":"Codex Auto Review","visibility":"hide","supported_in_api":true,"priority":13}
+        ]}
+        """#.utf8).write(to: cacheURL)
+        let cpaList = Data(#"""
+        {"object":"list","data":[
+            {"id":"gpt-5.6-terra","owned_by":"openai"},
+            {"id":"gpt-5.6-luna","owned_by":"openai"},
+            {"id":"gpt-6.3-astra","owned_by":"openai"},
+            {"id":"gpt-image-2","owned_by":"openai"},
+            {"id":"claude-sonnet-5-5-high","owned_by":"anthropic"},
+            {"id":"codex-auto-review","owned_by":"openai"}
+        ]}
+        """#.utf8)
+        let (enrichedDefault, enrichedCatalog) = try CodexHistory.normalizeCatalog(data: cpaList, officialCacheURLs: [cacheURL])
+        XCTAssertEqual(enrichedDefault, "gpt-6.3-astra")
+        let enrichedDoc = try XCTUnwrap(try JSONSerialization.jsonObject(with: enrichedCatalog) as? [String: Any])
+        let enrichedModels = try XCTUnwrap(enrichedDoc["models"] as? [[String: Any]])
+        XCTAssertEqual(enrichedModels.compactMap { $0["slug"] as? String }, ["gpt-6.3-astra", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"])
+        XCTAssertEqual(enrichedModels.first?["display_name"] as? String, "GPT-6.3-Astra")
+        XCTAssertEqual(enrichedModels.first?["shell_type"] as? String, "unified_exec")
+        XCTAssertEqual(enrichedModels[1]["visibility"] as? String, "hide")
     }
 
     func testCpaScopePreparesSharedHistoryWithoutTouchingPersonalAuthOrConfig() throws {

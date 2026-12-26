@@ -175,7 +175,15 @@ internal sealed class CodexConnection
     public sealed class Manifest { public Model[] models {get;set;} }
     public sealed class Model { public string slug {get;set;} public string visibility {get;set;} public bool? supported_in_api {get;set;} }
     public sealed class OpenAIModelList { public OpenAIModel[] data {get;set;} }
-    public sealed class OpenAIModel { public string id {get;set;} }
+    public sealed class OpenAIModel
+    {
+        public string id {get;set;}
+        public string owned_by {get;set;}
+        public string type {get;set;}
+        public string display_name {get;set;}
+        public string description {get;set;}
+        public int? context_length {get;set;}
+    }
     public sealed class CatalogError { public string code {get;set;} }
 
     internal static bool SupportsRemoteCatalog(string version)
@@ -218,28 +226,115 @@ internal sealed class CodexConnection
         }
         cancellation.ThrowIfCancellationRequested();
         string defaultModel, catalogJson;
-        NormalizeCatalog(json, out defaultModel, out catalogJson);
+        NormalizeCatalog(json, Path.Combine(home, "models_cache.json"), out defaultModel, out catalogJson);
         if(deferWrite==null) SaveCatalog(catalogJson,defaultModel,version);
         else deferWrite(()=>SaveCatalog(catalogJson,defaultModel,version));
         return defaultModel;
     }
 
-    private static int OpenAIModelRank(string id)
+    private static bool IsCodexOpenAISlug(string id)
     {
         string lower = (id ?? "").ToLowerInvariant();
-        bool auxiliary = lower.Contains("auto-review") || lower.Contains("mini") || lower.Contains("nano") || lower.Contains("spark");
-        if (lower == "gpt-5.4") return 0;
-        if (lower.StartsWith("gpt-5") && lower.Contains("codex") && !auxiliary) return 1;
-        if (lower.StartsWith("gpt-5") && !auxiliary) return 2;
-        if (lower.StartsWith("gpt-5")) return 3;
-        if (lower.StartsWith("gpt-") || lower.StartsWith("o1") || lower.StartsWith("o3") || lower.StartsWith("o4")) return 4;
-        if (lower.Contains("codex")) return 5;
-        return 6;
+        if (lower.StartsWith("codex-auto-", StringComparison.Ordinal) ||
+            lower.StartsWith("gpt-oss", StringComparison.Ordinal))
+            return false;
+        if (lower.Contains("-image") || lower.Contains("image-edit") ||
+            lower.Contains("-audio") || lower.Contains("-realtime") ||
+            lower.Contains("-tts") || lower.Contains("-transcribe") ||
+            lower.Contains("-search") || lower.Contains("whisper") ||
+            lower.Contains("embedding") || lower.Contains("moderation") ||
+            lower.Contains("dall-e") || lower.Contains("sora") ||
+            lower.Contains("-instruct") || lower.Contains("-deep-research") ||
+            lower.Contains("-chat-") || lower.EndsWith("-chat", StringComparison.Ordinal))
+            return false;
+        return Regex.IsMatch(lower, @"\A(gpt-[5-9](?:\.[0-9]+)?(?:$|-)|gpt-4(?:\.[0-9]+|o)(?:$|-)|o[134](?:$|-)|codex-mini(?:$|-))", RegexOptions.CultureInvariant);
+    }
+
+    private static bool IsCodexOpenAIModel(OpenAIModel item, Dictionary<string, Dictionary<string, object>> officialIndex)
+    {
+        string id = item.id.Trim();
+        if (!string.IsNullOrWhiteSpace(item.owned_by) &&
+            !string.Equals(item.owned_by.Trim(), "openai", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrWhiteSpace(item.type)) {
+            string t = item.type.Trim().ToLowerInvariant();
+            if (t != "openai" && t != "codex" && !t.StartsWith("codex-", StringComparison.Ordinal))
+                return false;
+        }
+        if (officialIndex != null && officialIndex.ContainsKey(id.ToLowerInvariant()))
+            return true;
+        return IsCodexOpenAISlug(id);
+    }
+
+    private static void ParseOpenAIVersion(string id, out int major, out int minor, out int tier)
+    {
+        string lower = (id ?? "").ToLowerInvariant();
+        major = 0; minor = 0; tier = 3;
+        var m = Regex.Match(lower, @"\Agpt-([0-9]+)(?:\.([0-9]+))?(?:-(.+))?\z", RegexOptions.CultureInvariant);
+        if (m.Success) {
+            Int32.TryParse(m.Groups[1].Value, out major);
+            if (m.Groups[2].Success) Int32.TryParse(m.Groups[2].Value, out minor);
+            string suffix = m.Groups[3].Success ? m.Groups[3].Value : "";
+            if (suffix.Length == 0 || suffix == "astra" || suffix == "codex" || suffix == "pro") tier = 0;
+            else if (suffix == "sol" || suffix == "terra" || suffix == "max" || suffix.Contains("codex-max")) tier = 1;
+            else if (suffix == "luna" || suffix.Contains("mini") || suffix.Contains("spark") || suffix.Contains("nano")) tier = 2;
+            else tier = 3;
+            return;
+        }
+        if (lower.StartsWith("o4", StringComparison.Ordinal)) { major = 0; minor = 4; tier = lower.Contains("mini") ? 2 : 0; }
+        else if (lower.StartsWith("o3", StringComparison.Ordinal)) { major = 0; minor = 3; tier = lower.Contains("mini") ? 2 : 0; }
+        else if (lower.StartsWith("o1", StringComparison.Ordinal)) { major = 0; minor = 1; tier = lower.Contains("mini") ? 2 : 0; }
+        else if (lower.StartsWith("codex", StringComparison.Ordinal)) { major = 0; minor = 0; tier = 2; }
+    }
+
+    private static string FormatOpenAIDisplayName(string slug)
+    {
+        if (string.IsNullOrEmpty(slug) || !slug.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
+            return slug;
+        string[] parts = slug.Split('-');
+        for (int i = 0; i < parts.Length; i++) {
+            string p = parts[i];
+            if (p.Length == 0) continue;
+            if (i == 0 && string.Equals(p, "gpt", StringComparison.OrdinalIgnoreCase)) parts[i] = "GPT";
+            else if (p[0] >= 'a' && p[0] <= 'z') parts[i] = Char.ToUpperInvariant(p[0]) + p.Substring(1);
+        }
+        return string.Join("-", parts);
+    }
+
+    private static Dictionary<string, Dictionary<string, object>> LoadOfficialCatalogIndex(string path)
+    {
+        var index = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(path)) return index;
+        try {
+            if (!File.Exists(path)) return index;
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return index;
+            if (new FileInfo(path).Length > 16 * 1024 * 1024) return index;
+            string raw = File.ReadAllText(path, Encoding.UTF8);
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            var doc = serializer.Deserialize<Dictionary<string, object>>(raw);
+            var list = doc != null && doc.ContainsKey("models") ? doc["models"] as System.Collections.ArrayList : null;
+            if (list == null) return index;
+            foreach (object entry in list) {
+                var dict = entry as Dictionary<string, object>;
+                if (dict == null || !dict.ContainsKey("slug") || dict["slug"] == null) continue;
+                string slug = Convert.ToString(dict["slug"]).Trim();
+                if (!Regex.IsMatch(slug, @"\A[A-Za-z0-9._:/-]{1,128}\z")) continue;
+                if (!index.ContainsKey(slug)) index[slug] = dict;
+            }
+        } catch {
+            index.Clear();
+        }
+        return index;
     }
 
     internal static void NormalizeCatalog(string json, out string defaultModel, out string catalogJson)
     {
-        var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        NormalizeCatalog(json, null, out defaultModel, out catalogJson);
+    }
+
+    internal static void NormalizeCatalog(string json, string officialCachePath, out string defaultModel, out string catalogJson)
+    {
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         var manifest = serializer.Deserialize<Manifest>(json);
         var models = manifest == null ? null : manifest.models;
         if (models != null) {
@@ -274,55 +369,123 @@ internal sealed class CodexConnection
             defaultModel = model.slug;
             return;
         }
+        var officialIndex = LoadOfficialCatalogIndex(officialCachePath);
+        int maxOfficialMajor = 0, maxOfficialMinor = 0;
+        foreach (string officialSlug in officialIndex.Keys) {
+            int omaj, omin, otier;
+            ParseOpenAIVersion(officialSlug, out omaj, out omin, out otier);
+            if (omaj > maxOfficialMajor || (omaj == maxOfficialMajor && omin > maxOfficialMinor)) {
+                maxOfficialMajor = omaj;
+                maxOfficialMinor = omin;
+            }
+        }
         var openAi = serializer.Deserialize<OpenAIModelList>(json);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ids = new List<string>();
+        var items = new List<OpenAIModel>();
         if (openAi != null && openAi.data != null) {
             foreach (var item in openAi.data) {
                 string id = item == null || item.id == null ? null : item.id.Trim();
-                if (id != null && Regex.IsMatch(id, @"\A[A-Za-z0-9._:/-]{1,128}\z") && seen.Add(id))
-                    ids.Add(id);
+                if (id != null && Regex.IsMatch(id, @"\A[A-Za-z0-9._:/-]{1,128}\z") &&
+                    seen.Add(id) && IsCodexOpenAIModel(item, officialIndex))
+                    items.Add(item);
             }
         }
-        if (ids.Count == 0)
+        if (items.Count == 0)
             throw new CodexSetupException(Brand.CpaOnly
-                ? "CPA 服务当前没有可用模型。请检查服务端模型配置或 API Key 权限。"
+                ? "CPA 服务当前没有可用的 OpenAI / Codex 模型。请检查绑定账号或服务端模型配置。"
                 : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
-        var ordered = ids.Select((id, idx) => new { id, idx, rank = OpenAIModelRank(id) })
-            .OrderBy(x => x.rank).ThenBy(x => x.idx).Select(x => x.id).ToArray();
-        var synthesized = new List<Dictionary<string, object>>(ordered.Length);
-        for (int i = 0; i < ordered.Length; i++) {
-            string slug = ordered[i];
-            synthesized.Add(new Dictionary<string, object> {
-                { "slug", slug },
-                { "display_name", slug },
-                { "description", Brand.CpaOnly ? "CPA 代理模型" : "可用模型" },
-                { "default_reasoning_level", "medium" },
-                { "supported_reasoning_levels", new object[] {
-                    new Dictionary<string, object> { { "effort", "low" }, { "description", "Fast" } },
-                    new Dictionary<string, object> { { "effort", "medium" }, { "description", "Balanced" } },
-                    new Dictionary<string, object> { { "effort", "high" }, { "description", "Deep" } }
-                } },
-                { "shell_type", "shell_command" },
-                { "visibility", "list" },
-                { "supported_in_api", true },
-                { "priority", i + 1 },
-                { "base_instructions", "" },
-                { "model_messages", new Dictionary<string, object> {
-                    { "instructions_template", "" },
-                    { "instructions_variables", new Dictionary<string, object>() }
-                } },
-                { "supports_reasoning_summaries", false },
-                { "support_verbosity", false },
-                { "truncation_policy", new Dictionary<string, object> { { "mode", "bytes" }, { "limit", 10000 } } },
-                { "supports_parallel_tool_calls", true },
-                { "experimental_supported_tools", new object[0] },
-                { "context_window", 272000 },
-                { "effective_context_window_percent", 95 },
-                { "input_modalities", new object[] { "text", "image" } }
-            });
+        var built = new List<Tuple<Dictionary<string, object>, string, bool, int, int, int, int, Tuple<int>>>(items.Count);
+        for (int i = 0; i < items.Count; i++) {
+            var item = items[i];
+            string slug = item.id.Trim();
+            int maj, min, tier;
+            ParseOpenAIVersion(slug, out maj, out min, out tier);
+            Dictionary<string, object> officialEntry;
+            Dictionary<string, object> descriptor;
+            int groupRank;
+            int officialPriority = 10000;
+            bool isListed;
+            if (officialIndex.TryGetValue(slug, out officialEntry)) {
+                descriptor = new Dictionary<string, object>(officialEntry);
+                descriptor["slug"] = slug;
+                descriptor["supported_in_api"] = true;
+                string vis = descriptor.ContainsKey("visibility") && descriptor["visibility"] != null ? Convert.ToString(descriptor["visibility"]) : "list";
+                isListed = string.Equals(vis, "list", StringComparison.OrdinalIgnoreCase);
+                if (descriptor.ContainsKey("priority") && descriptor["priority"] != null) {
+                    int p;
+                    if (Int32.TryParse(Convert.ToString(descriptor["priority"]), out p)) officialPriority = p;
+                }
+                groupRank = 1;
+            } else {
+                string displayName = !string.IsNullOrWhiteSpace(item.display_name) ? item.display_name.Trim() : FormatOpenAIDisplayName(slug);
+                string description = !string.IsNullOrWhiteSpace(item.description) ? item.description.Trim() : "OpenAI Codex model.";
+                int contextWindow = (item.context_length.HasValue && item.context_length.Value > 0) ? item.context_length.Value : 272000;
+                descriptor = new Dictionary<string, object> {
+                    { "slug", slug },
+                    { "display_name", displayName },
+                    { "description", description },
+                    { "default_reasoning_level", "medium" },
+                    { "supported_reasoning_levels", new object[] {
+                        new Dictionary<string, object> { { "effort", "low" }, { "description", "Fast responses with lighter reasoning" } },
+                        new Dictionary<string, object> { { "effort", "medium" }, { "description", "Balances speed and reasoning depth for everyday tasks" } },
+                        new Dictionary<string, object> { { "effort", "high" }, { "description", "Greater reasoning depth for complex problems" } },
+                        new Dictionary<string, object> { { "effort", "xhigh" }, { "description", "Extra high reasoning depth for complex problems" } }
+                    } },
+                    { "shell_type", "shell_command" },
+                    { "visibility", "list" },
+                    { "supported_in_api", true },
+                    { "priority", i + 1 },
+                    { "base_instructions", "" },
+                    { "model_messages", new Dictionary<string, object> {
+                        { "instructions_template", "" },
+                        { "instructions_variables", new Dictionary<string, object>() }
+                    } },
+                    { "supports_reasoning_summaries", true },
+                    { "support_verbosity", true },
+                    { "apply_patch_tool_type", "freeform" },
+                    { "web_search_tool_type", "cached" },
+                    { "truncation_policy", new Dictionary<string, object> { { "mode", "bytes" }, { "limit", 10000 } } },
+                    { "supports_parallel_tool_calls", true },
+                    { "experimental_supported_tools", new object[0] },
+                    { "context_window", contextWindow },
+                    { "effective_context_window_percent", 95 },
+                    { "input_modalities", new object[] { "text", "image" } }
+                };
+                isListed = true;
+                bool newerThanOfficial = officialIndex.Count > 0 && (maj > maxOfficialMajor || (maj == maxOfficialMajor && min > maxOfficialMinor));
+                groupRank = newerThanOfficial ? 0 : 2;
+            }
+            built.Add(Tuple.Create(descriptor, slug, isListed, groupRank, officialPriority, -maj, -min, (tier << 16) + i));
         }
-        defaultModel = ordered[0];
+        var sorted = built
+            .OrderBy(x => x.Item4)
+            .ThenBy(x => x.Item5)
+            .ThenBy(x => x.Item6)
+            .ThenBy(x => x.Item7)
+            .ThenBy(x => x.Rest.Item1)
+            .ToList();
+        var synthesized = new List<Dictionary<string, object>>(sorted.Count);
+        string chosen = null;
+        for (int i = 0; i < sorted.Count; i++) {
+            var entry = sorted[i];
+            entry.Item1["priority"] = i + 1;
+            synthesized.Add(entry.Item1);
+            if (chosen == null && entry.Item3) chosen = entry.Item2;
+        }
+        if (chosen == null) {
+            for (int i = 0; i < sorted.Count; i++) {
+                if (!sorted[i].Item2.StartsWith("codex-auto-", StringComparison.OrdinalIgnoreCase)) {
+                    sorted[i].Item1["visibility"] = "list";
+                    chosen = sorted[i].Item2;
+                    break;
+                }
+            }
+        }
+        if (chosen == null)
+            throw new CodexSetupException(Brand.CpaOnly
+                ? "CPA 服务当前没有可用的 OpenAI / Codex 模型。请检查绑定账号或服务端模型配置。"
+                : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+        defaultModel = chosen;
         catalogJson = serializer.Serialize(new Dictionary<string, object> { { "models", synthesized } });
     }
 

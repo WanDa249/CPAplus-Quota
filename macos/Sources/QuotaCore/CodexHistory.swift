@@ -975,7 +975,13 @@ public struct CodexHistory {
         guard statusCode == 200 else {
             throw Self.classifyCatalogFailure(status: statusCode, body: catalog)
         }
-        let (defaultModel, usableCatalog) = try Self.normalizeCatalog(data: catalog)
+        let (defaultModel, usableCatalog) = try Self.normalizeCatalog(
+            data: catalog,
+            officialCacheURLs: [
+                home.appendingPathComponent("models_cache.json"),
+                personal.appendingPathComponent("models_cache.json")
+            ]
+        )
         try Task.checkCancellation()
         let personalConfig: String?
         if home == shared {
@@ -997,19 +1003,91 @@ public struct CodexHistory {
         return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth)
     }
 
-    private static func openAIModelRank(_ id: String) -> Int {
+    private static func isCodexOpenAISlug(_ id: String) -> Bool {
         let lower = id.lowercased()
-        let auxiliary = lower.contains("auto-review") || lower.contains("mini") || lower.contains("nano") || lower.contains("spark")
-        if lower == "gpt-5.4" { return 0 }
-        if lower.hasPrefix("gpt-5") && lower.contains("codex") && !auxiliary { return 1 }
-        if lower.hasPrefix("gpt-5") && !auxiliary { return 2 }
-        if lower.hasPrefix("gpt-5") { return 3 }
-        if lower.hasPrefix("gpt-") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") { return 4 }
-        if lower.contains("codex") { return 5 }
-        return 6
+        if lower.hasPrefix("codex-auto-") || lower.hasPrefix("gpt-oss") { return false }
+        let blocked = ["-image", "image-edit", "-audio", "-realtime", "-tts", "-transcribe",
+                       "-search", "whisper", "embedding", "moderation", "dall-e", "sora",
+                       "-instruct", "-deep-research", "-chat-"]
+        if blocked.contains(where: { lower.contains($0) }) || lower.hasSuffix("-chat") {
+            return false
+        }
+        return lower.range(
+            of: #"^(gpt-[5-9](\.[0-9]+)?($|-)|gpt-4(\.[0-9]+|o)($|-)|o[134]($|-)|codex-mini($|-))"#,
+            options: .regularExpression
+        ) != nil
     }
 
-    public static func normalizeCatalog(data: Data) throws -> (defaultModel: String, catalog: Data) {
+    private static func isCodexOpenAIModel(_ item: Object, id: String, officialIndex: [String: Object]) -> Bool {
+        if let owner = (item["owned_by"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !owner.isEmpty, owner.lowercased() != "openai" {
+            return false
+        }
+        if let rawType = (item["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawType.isEmpty {
+            let t = rawType.lowercased()
+            if t != "openai" && t != "codex" && !t.hasPrefix("codex-") { return false }
+        }
+        if officialIndex[id.lowercased()] != nil { return true }
+        return isCodexOpenAISlug(id)
+    }
+
+    private static func parseOpenAIVersion(_ id: String) -> (major: Int, minor: Int, tier: Int) {
+        let lower = id.lowercased()
+        if lower.hasPrefix("gpt-") {
+            let rest = String(lower.dropFirst(4))
+            let dashParts = rest.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            let verParts = dashParts[0].split(separator: ".")
+            if let major = Int(verParts[0]) {
+                let minor = verParts.count > 1 ? (Int(verParts[1]) ?? 0) : 0
+                let suffix = dashParts.count > 1 ? String(dashParts[1]) : ""
+                let tier: Int
+                if suffix.isEmpty || suffix == "astra" || suffix == "codex" || suffix == "pro" { tier = 0 }
+                else if suffix == "sol" || suffix == "terra" || suffix == "max" || suffix.contains("codex-max") { tier = 1 }
+                else if suffix == "luna" || suffix.contains("mini") || suffix.contains("spark") || suffix.contains("nano") { tier = 2 }
+                else { tier = 3 }
+                return (major, minor, tier)
+            }
+        }
+        if lower.hasPrefix("o4") { return (0, 4, lower.contains("mini") ? 2 : 0) }
+        if lower.hasPrefix("o3") { return (0, 3, lower.contains("mini") ? 2 : 0) }
+        if lower.hasPrefix("o1") { return (0, 1, lower.contains("mini") ? 2 : 0) }
+        if lower.hasPrefix("codex") { return (0, 0, 2) }
+        return (0, 0, 3)
+    }
+
+    private static func formatOpenAIDisplayName(_ slug: String) -> String {
+        guard slug.lowercased().hasPrefix("gpt-") else { return slug }
+        return slug.split(separator: "-", omittingEmptySubsequences: false).enumerated().map { idx, part in
+            let s = String(part)
+            if idx == 0 && s.lowercased() == "gpt" { return "GPT" }
+            guard let first = s.first, first >= "a", first <= "z" else { return s }
+            return first.uppercased() + s.dropFirst()
+        }.joined(separator: "-")
+    }
+
+    private static func loadOfficialCatalogIndex(urls: [URL]) -> [String: Object] {
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, size <= 16 * 1024 * 1024,
+                  let data = try? Data(contentsOf: url),
+                  let doc = try? JSONSerialization.jsonObject(with: data) as? Object,
+                  let list = doc["models"] as? [Object] else { continue }
+            var index: [String: Object] = [:]
+            for entry in list {
+                guard let raw = entry["slug"] as? String else { continue }
+                let slug = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard slug.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil else { continue }
+                let key = slug.lowercased()
+                if index[key] == nil { index[key] = entry }
+            }
+            if !index.isEmpty { return index }
+        }
+        return [:]
+    }
+
+    public static func normalizeCatalog(data: Data, officialCacheURLs: [URL] = []) throws -> (defaultModel: String, catalog: Data) {
         guard let manifest = try JSONSerialization.jsonObject(with: data) as? Object else { throw Failure.catalog }
         if let models = manifest["models"] as? [Object] {
             let available = models.filter { item in
@@ -1025,29 +1103,72 @@ public struct CodexHistory {
             return (defaultModel, usableCatalog)
         }
         guard let list = manifest["data"] as? [Object] else { throw Failure.catalog }
+        let officialIndex = loadOfficialCatalogIndex(urls: officialCacheURLs)
+        var maxOfficial = (major: 0, minor: 0)
+        for officialSlug in officialIndex.keys {
+            let v = parseOpenAIVersion(officialSlug)
+            if v.major > maxOfficial.major || (v.major == maxOfficial.major && v.minor > maxOfficial.minor) {
+                maxOfficial = (v.major, v.minor)
+            }
+        }
         var seen = Set<String>()
-        var ids: [String] = []
+        var items: [(id: String, raw: Object)] = []
         for item in list {
             guard let raw = item["id"] as? String else { continue }
             let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard id.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil else { continue }
-            if seen.insert(id.lowercased()).inserted { ids.append(id) }
+            guard seen.insert(id.lowercased()).inserted else { continue }
+            guard isCodexOpenAIModel(item, id: id, officialIndex: officialIndex) else { continue }
+            items.append((id, item))
         }
-        guard !ids.isEmpty else { throw Failure.noUsableModels }
-        let ordered = ids.enumerated().sorted { a, b in
-            let ra = openAIModelRank(a.element), rb = openAIModelRank(b.element)
-            return ra != rb ? ra < rb : a.offset < b.offset
-        }.map(\.element)
-        let synthesized: [Object] = ordered.enumerated().map { idx, slug in
-            [
+        guard !items.isEmpty else { throw Failure.noUsableModels }
+
+        struct Entry {
+            var descriptor: Object
+            let slug: String
+            let isListed: Bool
+            let groupRank: Int
+            let officialPriority: Int
+            let major: Int
+            let minor: Int
+            let tier: Int
+            let index: Int
+        }
+
+        var entries: [Entry] = items.enumerated().map { idx, pair in
+            let slug = pair.id
+            let v = parseOpenAIVersion(slug)
+            if var official = officialIndex[slug.lowercased()] {
+                official["slug"] = slug
+                official["supported_in_api"] = true
+                let vis = (official["visibility"] as? String) ?? "list"
+                let listed = vis.lowercased() == "list"
+                let prio = (official["priority"] as? NSNumber)?.intValue ?? 10000
+                return Entry(descriptor: official, slug: slug, isListed: listed, groupRank: 1,
+                             officialPriority: prio, major: v.major, minor: v.minor, tier: v.tier, index: idx)
+            }
+            let displayName: String = {
+                if let d = (pair.raw["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { return d }
+                return formatOpenAIDisplayName(slug)
+            }()
+            let description: String = {
+                if let d = (pair.raw["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { return d }
+                return "OpenAI Codex model."
+            }()
+            let contextWindow: Int = {
+                if let n = (pair.raw["context_length"] as? NSNumber)?.intValue, n > 0 { return n }
+                return 272000
+            }()
+            let descriptor: Object = [
                 "slug": slug,
-                "display_name": slug,
-                "description": "CPA 代理模型",
+                "display_name": displayName,
+                "description": description,
                 "default_reasoning_level": "medium",
                 "supported_reasoning_levels": [
-                    ["effort": "low", "description": "Fast"],
-                    ["effort": "medium", "description": "Balanced"],
-                    ["effort": "high", "description": "Deep"]
+                    ["effort": "low", "description": "Fast responses with lighter reasoning"],
+                    ["effort": "medium", "description": "Balances speed and reasoning depth for everyday tasks"],
+                    ["effort": "high", "description": "Greater reasoning depth for complex problems"],
+                    ["effort": "xhigh", "description": "Extra high reasoning depth for complex problems"]
                 ],
                 "shell_type": "shell_command",
                 "visibility": "list",
@@ -1058,18 +1179,47 @@ public struct CodexHistory {
                     "instructions_template": "",
                     "instructions_variables": [String: Any]()
                 ],
-                "supports_reasoning_summaries": false,
-                "support_verbosity": false,
+                "supports_reasoning_summaries": true,
+                "support_verbosity": true,
+                "apply_patch_tool_type": "freeform",
+                "web_search_tool_type": "cached",
                 "truncation_policy": ["mode": "bytes", "limit": 10000],
                 "supports_parallel_tool_calls": true,
                 "experimental_supported_tools": [String](),
-                "context_window": 272000,
+                "context_window": contextWindow,
                 "effective_context_window_percent": 95,
                 "input_modalities": ["text", "image"]
             ]
+            let newerThanOfficial = !officialIndex.isEmpty && (v.major > maxOfficial.major || (v.major == maxOfficial.major && v.minor > maxOfficial.minor))
+            return Entry(descriptor: descriptor, slug: slug, isListed: true, groupRank: newerThanOfficial ? 0 : 2,
+                         officialPriority: 10000, major: v.major, minor: v.minor, tier: v.tier, index: idx)
         }
+
+        entries.sort { a, b in
+            if a.groupRank != b.groupRank { return a.groupRank < b.groupRank }
+            if a.officialPriority != b.officialPriority { return a.officialPriority < b.officialPriority }
+            if a.major != b.major { return a.major > b.major }
+            if a.minor != b.minor { return a.minor > b.minor }
+            if a.tier != b.tier { return a.tier < b.tier }
+            return a.index < b.index
+        }
+
+        var chosen: String?
+        for i in entries.indices {
+            entries[i].descriptor["priority"] = i + 1
+            if chosen == nil && entries[i].isListed { chosen = entries[i].slug }
+        }
+        if chosen == nil {
+            for i in entries.indices where !entries[i].slug.lowercased().hasPrefix("codex-auto-") {
+                entries[i].descriptor["visibility"] = "list"
+                chosen = entries[i].slug
+                break
+            }
+        }
+        guard let defaultModel = chosen else { throw Failure.noUsableModels }
+        let synthesized = entries.map(\.descriptor)
         let usableCatalog = try JSONSerialization.data(withJSONObject: ["models": synthesized])
-        return (ordered[0], usableCatalog)
+        return (defaultModel, usableCatalog)
     }
 
     static func catalogClientVersion(_ output: String) -> String? {

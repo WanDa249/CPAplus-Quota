@@ -138,15 +138,29 @@ internal static class ModelCatalogRegressionTest
                 Environment.SetEnvironmentVariable("CODEX_API_KEY", prevCodexKey);
                 Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", prevCodexTok);
             }
-            // 11. OpenAI /v1/models { data: [{ id }] } synthesizes a Codex-compatible catalog and prioritizes GPT-5.4 over auxiliary codex-auto-review
-            string openAiJson = "{\"object\":\"list\",\"data\":[{\"id\":\"codex-auto-review\"},{\"id\":\"claude-sonnet-4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.3-codex\"},{\"id\":\"gpt-5.4\"},{\"id\":\"bad model\"}]}";
+            // 11. OpenAI /v1/models { data: [...] } filters out non-OpenAI / non-Codex models and orders newest Codex GPT models first
+            string openAiJson = "{\"object\":\"list\",\"data\":[" +
+                "{\"id\":\"codex-auto-review\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"claude-sonnet-5-5-high\",\"owned_by\":\"anthropic\"}," +
+                "{\"id\":\"gemini-4-argon-high\",\"owned_by\":\"google\"}," +
+                "{\"id\":\"step-image-edit-2\",\"owned_by\":\"stepfun\"}," +
+                "{\"id\":\"gpt-image-2\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-6-chat-thinking\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-oss-120b-medium\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-5.3-codex\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-5.4\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-5.4\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"bad model\",\"owned_by\":\"openai\"}]}";
             string openAiChosen = conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.177.4", new FakeCatalogHandler(openAiJson), CancellationToken.None)
                 .GetAwaiter().GetResult();
             Assert(openAiChosen == "gpt-5.4", "Expected gpt-5.4 from OpenAI data list, got " + openAiChosen);
             string openAiCatalog = File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json"));
             Assert(openAiCatalog.Contains("\"models\"") && openAiCatalog.Contains("\"slug\":\"gpt-5.4\"") && openAiCatalog.Contains("\"slug\":\"gpt-5.3-codex\"") &&
+                   openAiCatalog.Contains("\"display_name\":\"GPT-5.4\"") && openAiCatalog.Contains("\"effort\":\"xhigh\"") &&
                    openAiCatalog.Contains("\"shell_type\":\"shell_command\"") && openAiCatalog.Contains("\"truncation_policy\"") &&
-                   !openAiCatalog.Contains("bad model"),
+                   !openAiCatalog.Contains("claude-sonnet") && !openAiCatalog.Contains("gemini-4") && !openAiCatalog.Contains("step-image") &&
+                   !openAiCatalog.Contains("gpt-image-2") && !openAiCatalog.Contains("gpt-6-chat-thinking") &&
+                   !openAiCatalog.Contains("gpt-oss-120b") && !openAiCatalog.Contains("codex-auto-review") && !openAiCatalog.Contains("bad model"),
                 "Synthesized OpenAI catalog invalid: " + openAiCatalog);
 
             // 12. Empty OpenAI /v1/models fails safely without overwriting previous catalog
@@ -249,11 +263,53 @@ internal static class ModelCatalogRegressionTest
             Assert(CodexDefaultProfile.RemoveOfficialAccount(poolHome, slotB), "RemoveOfficialAccount failed for slotB");
             var slotsFinal = CodexDefaultProfile.ListOfficialAccounts(poolHome);
             Assert(slotsFinal.Count == 1 && slotsFinal[0].Id == slotA, "Expected only slotA remaining after removing slotB");
+
+            // 17. Official models_cache.json enrichment preserves official metadata, visibility, and priority while excluding non-Codex CPA models
+            string officialCache = "{\"models\":[" +
+                "{\"slug\":\"gpt-6.3-astra\",\"display_name\":\"GPT-6.3-Astra\",\"description\":\"Our most capable and intuitive model.\",\"visibility\":\"list\",\"supported_in_api\":true,\"priority\":1,\"shell_type\":\"unified_exec\",\"default_reasoning_level\":\"low\",\"supported_reasoning_levels\":[{\"effort\":\"low\",\"description\":\"Fast\"},{\"effort\":\"persistent\",\"description\":\"Keep working\"}]}," +
+                "{\"slug\":\"gpt-reserve\",\"display_name\":\"GPT-Reserve\",\"visibility\":\"hide\",\"supported_in_api\":true,\"priority\":2}," +
+                "{\"slug\":\"gpt-5.6-terra\",\"display_name\":\"GPT-5.6-Terra\",\"visibility\":\"hide\",\"supported_in_api\":true,\"priority\":11}," +
+                "{\"slug\":\"gpt-5.6-luna\",\"display_name\":\"GPT-5.6-Luna\",\"visibility\":\"list\",\"supported_in_api\":true,\"priority\":12}," +
+                "{\"slug\":\"codex-auto-review\",\"display_name\":\"Codex Auto Review\",\"visibility\":\"hide\",\"supported_in_api\":true,\"priority\":13}" +
+                "]}";
+            File.WriteAllText(Path.Combine(tempDir, "models_cache.json"), officialCache, new UTF8Encoding(false));
+            string cpaFullJson = "{\"object\":\"list\",\"data\":[" +
+                "{\"id\":\"gpt-5.6-terra\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-5.6-luna\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-6-chat-thinking\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-image-2\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-6.3-astra\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"gpt-oss-120b-medium\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"codex-auto-review\",\"owned_by\":\"openai\"}," +
+                "{\"id\":\"claude-sonnet-5-5-high\",\"owned_by\":\"anthropic\"}," +
+                "{\"id\":\"gemini-4-argon-high\",\"owned_by\":\"google\"}," +
+                "{\"id\":\"step-image-edit-2\",\"owned_by\":\"stepfun\"}" +
+                "]}";
+            string enrichedDefault = conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.180.0-alpha.5.1", new FakeCatalogHandler(cpaFullJson), CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Assert(enrichedDefault == "gpt-6.3-astra", "Expected official priority #1 gpt-6.3-astra, got " + enrichedDefault);
+            string enrichedCatalog = File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json"));
+            Assert(enrichedCatalog.Contains("\"display_name\":\"GPT-6.3-Astra\"") &&
+                   enrichedCatalog.Contains("\"shell_type\":\"unified_exec\"") &&
+                   enrichedCatalog.Contains("\"effort\":\"persistent\"") &&
+                   enrichedCatalog.Contains("\"Our most capable and intuitive model.\"") &&
+                   enrichedCatalog.Contains("\"slug\":\"gpt-5.6-luna\"") &&
+                   !enrichedCatalog.Contains("gpt-reserve") &&
+                   !enrichedCatalog.Contains("claude-sonnet-5-5-high") &&
+                   !enrichedCatalog.Contains("gemini-4-argon-high") &&
+                   !enrichedCatalog.Contains("step-image-edit-2") &&
+                   !enrichedCatalog.Contains("gpt-image-2") &&
+                   !enrichedCatalog.Contains("gpt-6-chat-thinking") &&
+                   !enrichedCatalog.Contains("gpt-oss-120b-medium"),
+                "Enriched official catalog mismatch: " + enrichedCatalog);
+            int idxAstra = enrichedCatalog.IndexOf("gpt-6.3-astra", StringComparison.Ordinal);
+            int idxLuna = enrichedCatalog.IndexOf("gpt-5.6-luna", StringComparison.Ordinal);
+            Assert(idxAstra >= 0 && idxLuna > idxAstra, "Expected gpt-6.3-astra before gpt-5.6-luna");
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (16/16)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (17/17)");
         return 0;
     }
 }
