@@ -11,6 +11,16 @@ using System.Windows.Forms;
 
 internal enum CodexRunMode { Stopped, Team, Official }
 
+internal sealed class OfficialAccountSlot
+{
+    internal string Id { get; set; }
+    internal string Label { get; set; }
+    internal string Email { get; set; }
+    internal string Plan { get; set; }
+    internal DateTime UpdatedUtc { get; set; }
+    internal bool IsActive { get; set; }
+}
+
 internal static class CodexDefaultProfile
 {
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -143,6 +153,232 @@ internal static class CodexDefaultProfile
         }
     }
 
+    internal static string OfficialAccountsDirectory(string home)
+    {
+        return Path.Combine(Path.GetFullPath(home), "official-accounts");
+    }
+
+    private static bool IsValidSlotId(string slotId)
+    {
+        return !String.IsNullOrEmpty(slotId) && Regex.IsMatch(slotId, "^[0-9a-f]{16}$");
+    }
+
+    private static Dictionary<string, object> DecodeJwtPayload(string jwt)
+    {
+        if (String.IsNullOrWhiteSpace(jwt)) return null;
+        string[] parts = jwt.Trim().Split('.');
+        if (parts.Length < 2) return null;
+        string payload = parts[1].Replace('-', '+').Replace('_', '/');
+        int pad = payload.Length % 4;
+        if (pad == 2) payload += "==";
+        else if (pad == 3) payload += "=";
+        else if (pad != 0) return null;
+        try {
+            byte[] raw = Convert.FromBase64String(payload);
+            string text = Encoding.UTF8.GetString(raw);
+            return new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+        } catch (FormatException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static string DictString(Dictionary<string, object> dict, string key)
+    {
+        object value;
+        if (dict == null || !dict.TryGetValue(key, out value) || value == null) return null;
+        string s = value as string;
+        return String.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    }
+
+    internal static bool TryParseOfficialAuth(byte[] bytes, out string slotId, out string label, out string email, out string plan)
+    {
+        slotId = null; label = null; email = null; plan = null;
+        if (bytes == null || bytes.Length == 0 || bytes.Length > 1024 * 1024) return false;
+        Dictionary<string, object> root;
+        try {
+            string text = Encoding.UTF8.GetString(bytes);
+            root = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+        } catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+        if (root == null) return false;
+
+        string authMode = DictString(root, "auth_mode");
+        if (String.Equals(authMode, "apikey", StringComparison.OrdinalIgnoreCase)) return false;
+
+        object tokensObj;
+        Dictionary<string, object> tokens = root.TryGetValue("tokens", out tokensObj) ? tokensObj as Dictionary<string, object> : null;
+        string idToken = DictString(tokens, "id_token") ?? DictString(root, "id_token");
+        string accessToken = DictString(tokens, "access_token") ?? DictString(root, "access_token");
+        string refreshToken = DictString(tokens, "refresh_token") ?? DictString(root, "refresh_token");
+        string accountId = DictString(tokens, "account_id") ?? DictString(root, "account_id");
+        if (String.IsNullOrEmpty(idToken) && String.IsNullOrEmpty(accessToken) && String.IsNullOrEmpty(refreshToken))
+            return false;
+
+        foreach (string jwt in new[] { idToken, accessToken }) {
+            var claims = DecodeJwtPayload(jwt);
+            if (claims == null) continue;
+            if (email == null) email = DictString(claims, "email");
+            object authClaimsObj;
+            var authClaims = claims.TryGetValue("https://api.openai.com/auth", out authClaimsObj)
+                ? authClaimsObj as Dictionary<string, object> : null;
+            if (authClaims != null) {
+                if (accountId == null) accountId = DictString(authClaims, "chatgpt_account_id");
+                if (plan == null) plan = DictString(authClaims, "chatgpt_plan_type");
+            }
+            object profileObj;
+            var profile = claims.TryGetValue("https://api.openai.com/profile", out profileObj)
+                ? profileObj as Dictionary<string, object> : null;
+            if (email == null && profile != null) email = DictString(profile, "email");
+        }
+
+        string identityKey;
+        if (!String.IsNullOrEmpty(email) || !String.IsNullOrEmpty(accountId)) {
+            identityKey = (email ?? "").ToLowerInvariant() + "|" + (accountId ?? "").ToLowerInvariant();
+        } else if (!String.IsNullOrEmpty(refreshToken)) {
+            identityKey = "rt|" + refreshToken;
+        } else {
+            identityKey = "raw|" + Sha256Hex(bytes);
+        }
+        slotId = Sha256Hex(Utf8.GetBytes(identityKey)).Substring(0, 16);
+
+        string planTag = null;
+        if (!String.IsNullOrEmpty(plan)) {
+            string p = plan.Trim().ToLowerInvariant();
+            if (p == "plus") planTag = "Plus";
+            else if (p == "pro") planTag = "Pro";
+            else if (p == "team") planTag = "Team";
+            else if (p == "enterprise") planTag = "Enterprise";
+            else if (p == "free") planTag = "Free";
+            else planTag = plan.Trim();
+        }
+        if (!String.IsNullOrEmpty(email)) {
+            label = String.IsNullOrEmpty(planTag) ? email : (email + " (" + planTag + ")");
+        } else if (!String.IsNullOrEmpty(accountId)) {
+            string shortId = accountId.Length > 8 ? accountId.Substring(0, 8) : accountId;
+            label = String.IsNullOrEmpty(planTag) ? ("官方账号 · " + shortId) : ("官方账号 · " + shortId + " (" + planTag + ")");
+        } else {
+            label = "官方账号 · " + slotId.Substring(0, 6);
+        }
+        return true;
+    }
+
+    private static string SaveOfficialAuthSnapshot(string home, byte[] bytes, bool markActive)
+    {
+        string slotId, label, email, plan;
+        if (!TryParseOfficialAuth(bytes, out slotId, out label, out email, out plan)) return null;
+        string dir = OfficialAccountsDirectory(home);
+        Directory.CreateDirectory(dir);
+        RequireLocalPath(dir);
+        string slotPath = Path.Combine(dir, slotId + ".auth.json");
+        RequireLocalPath(slotPath);
+        WriteBytesAtomically(slotPath, bytes);
+        if (markActive) {
+            string activePath = Path.Combine(dir, ".active");
+            RequireLocalPath(activePath);
+            WriteBytesAtomically(activePath, Utf8.GetBytes(slotId + "\n"));
+        }
+        return slotId;
+    }
+
+    private static string ReadActiveOfficialSlotId(string home)
+    {
+        try {
+            string activePath = Path.Combine(OfficialAccountsDirectory(home), ".active");
+            if (!File.Exists(activePath)) return null;
+            RequireLocalPath(activePath);
+            string id = File.ReadAllText(activePath, Utf8).Trim().ToLowerInvariant();
+            return IsValidSlotId(id) ? id : null;
+        } catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (CodexSetupException) { return null; }
+    }
+
+    internal static void SyncOfficialAccounts(string home)
+    {
+        if (String.IsNullOrWhiteSpace(home)) return;
+        home = Path.GetFullPath(home);
+        if (!Directory.Exists(home)) return;
+        try {
+            RequireLocalPath(home);
+            string backupPath = Path.Combine(home, "auth.official.backup.json");
+            if (File.Exists(backupPath)) {
+                RequireLocalPath(backupPath);
+                SaveOfficialAuthSnapshot(home, File.ReadAllBytes(backupPath), false);
+            }
+            string authPath = Path.Combine(home, "auth.json");
+            string markerPath = Path.Combine(home, ".proxy-auth.sha256");
+            if (File.Exists(authPath)) {
+                RequireLocalPath(authPath);
+                byte[] currentBytes = File.ReadAllBytes(authPath);
+                string marker = File.Exists(markerPath) ? File.ReadAllText(markerPath, Utf8).Trim() : null;
+                bool isProxy = !String.IsNullOrEmpty(marker) &&
+                    String.Equals(Sha256Hex(currentBytes), marker, StringComparison.OrdinalIgnoreCase);
+                if (!isProxy) {
+                    SaveOfficialAuthSnapshot(home, currentBytes, true);
+                }
+            }
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (CodexSetupException) { }
+    }
+
+    internal static List<OfficialAccountSlot> ListOfficialAccounts(string home)
+    {
+        var result = new List<OfficialAccountSlot>();
+        if (String.IsNullOrWhiteSpace(home)) return result;
+        SyncOfficialAccounts(home);
+        string dir = OfficialAccountsDirectory(home);
+        if (!Directory.Exists(dir)) return result;
+        string activeId = ReadActiveOfficialSlotId(home);
+        try {
+            RequireLocalPath(dir);
+            foreach (string file in Directory.GetFiles(dir, "*.auth.json")) {
+                try {
+                    RequireLocalPath(file);
+                    byte[] bytes = File.ReadAllBytes(file);
+                    string slotId, label, email, plan;
+                    if (!TryParseOfficialAuth(bytes, out slotId, out label, out email, out plan)) continue;
+                    string expectedName = slotId + ".auth.json";
+                    if (!String.Equals(Path.GetFileName(file), expectedName, StringComparison.OrdinalIgnoreCase)) continue;
+                    result.Add(new OfficialAccountSlot {
+                        Id = slotId,
+                        Label = label,
+                        Email = email,
+                        Plan = plan,
+                        UpdatedUtc = File.GetLastWriteTimeUtc(file),
+                        IsActive = String.Equals(slotId, activeId, StringComparison.OrdinalIgnoreCase)
+                    });
+                } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (CodexSetupException) { }
+            }
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (CodexSetupException) { }
+        result.Sort((a, b) => {
+            if (a.IsActive != b.IsActive) return a.IsActive ? -1 : 1;
+            int cmp = b.UpdatedUtc.CompareTo(a.UpdatedUtc);
+            return cmp != 0 ? cmp : String.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
+        });
+        return result;
+    }
+
+    internal static bool RemoveOfficialAccount(string home, string slotId)
+    {
+        if (String.IsNullOrWhiteSpace(home) || !IsValidSlotId(slotId)) return false;
+        string dir = OfficialAccountsDirectory(home);
+        string path = Path.Combine(dir, slotId + ".auth.json");
+        RequireLocalPath(dir);
+        RequireLocalPath(path);
+        if (!File.Exists(path)) return false;
+        File.Delete(path);
+        string activePath = Path.Combine(dir, ".active");
+        if (File.Exists(activePath) && String.Equals(ReadActiveOfficialSlotId(home), slotId, StringComparison.OrdinalIgnoreCase)) {
+            try { File.Delete(activePath); } catch (IOException) { }
+        }
+        return true;
+    }
+
     internal static void ApplyProxyConfigAndAuth(string home, string apiKey, Func<string, string> configure, Action beforeCommit = null)
     {
         home = Path.GetFullPath(home);
@@ -171,6 +407,7 @@ internal static class CodexDefaultProfile
                 String.Equals(existingHash, previousMarker, StringComparison.OrdinalIgnoreCase);
             if (!alreadyProxy) {
                 WriteBytesAtomically(backupPath, previousAuthBytes);
+                SaveOfficialAuthSnapshot(home, previousAuthBytes, true);
                 backedUpOfficial = true;
             }
         }
@@ -191,7 +428,7 @@ internal static class CodexDefaultProfile
         }
     }
 
-    internal static void ApplyOfficialConfigAndAuth(string home, Action beforeCommit = null)
+    internal static void ApplyOfficialConfigAndAuth(string home, Action beforeCommit = null, string targetSlotId = null, bool prepareNewLogin = false)
     {
         home = Path.GetFullPath(home);
         Directory.CreateDirectory(home);
@@ -208,20 +445,60 @@ internal static class CodexDefaultProfile
 
         if (beforeCommit != null) beforeCommit();
 
+        // Always capture current official auth into official-accounts pool before modifying auth.json.
+        SyncOfficialAccounts(home);
+
         WriteBytesAtomically(configPath, Utf8.GetBytes(nextConfig));
+
+        if (prepareNewLogin) {
+            if (File.Exists(authPath)) File.Delete(authPath);
+            if (File.Exists(backupPath)) File.Delete(backupPath);
+            if (File.Exists(markerPath)) File.Delete(markerPath);
+            return;
+        }
+
+        if (IsValidSlotId(targetSlotId)) {
+            string dir = OfficialAccountsDirectory(home);
+            string slotPath = Path.Combine(dir, targetSlotId + ".auth.json");
+            RequireLocalPath(dir);
+            RequireLocalPath(slotPath);
+            if (!File.Exists(slotPath))
+                throw new CodexSetupException("所选官方账号的本地登录态已不存在，请重新登录。");
+            byte[] slotBytes = File.ReadAllBytes(slotPath);
+            WriteBytesAtomically(authPath, slotBytes);
+            WriteBytesAtomically(Path.Combine(dir, ".active"), Utf8.GetBytes(targetSlotId + "\n"));
+            if (File.Exists(backupPath)) File.Delete(backupPath);
+            if (File.Exists(markerPath)) File.Delete(markerPath);
+            return;
+        }
+
         if (File.Exists(backupPath)) {
             byte[] officialBytes = File.ReadAllBytes(backupPath);
             WriteBytesAtomically(authPath, officialBytes);
+            SaveOfficialAuthSnapshot(home, officialBytes, true);
             File.Delete(backupPath);
             if (File.Exists(markerPath)) File.Delete(markerPath);
         } else if (File.Exists(markerPath)) {
             string marker = File.ReadAllText(markerPath, Utf8).Trim();
+            bool removedProxy = false;
             if (File.Exists(authPath)) {
                 string currentHash = Sha256Hex(File.ReadAllBytes(authPath));
-                if (String.Equals(currentHash, marker, StringComparison.OrdinalIgnoreCase))
+                if (String.Equals(currentHash, marker, StringComparison.OrdinalIgnoreCase)) {
                     File.Delete(authPath);
+                    removedProxy = true;
+                }
             }
             File.Delete(markerPath);
+            if (removedProxy || !File.Exists(authPath)) {
+                string activeId = ReadActiveOfficialSlotId(home);
+                if (IsValidSlotId(activeId)) {
+                    string slotPath = Path.Combine(OfficialAccountsDirectory(home), activeId + ".auth.json");
+                    if (File.Exists(slotPath)) {
+                        RequireLocalPath(slotPath);
+                        WriteBytesAtomically(authPath, File.ReadAllBytes(slotPath));
+                    }
+                }
+            }
         }
     }
 

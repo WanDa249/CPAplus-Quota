@@ -53,12 +53,17 @@ internal sealed class QuotaPopup : Window
     private CodexActions codexActions;
     private TaskCompletionSource<bool?> codexResult;
     internal event Action PersonalCodexRequested,Sub2CodexRequested,CodexHistoryRequested,EnableBrowserConnectionRequested;
+    internal event Action<string> OfficialAccountSwitchRequested,RemoveOfficialAccountRequested;
+    internal event Action AddOfficialAccountRequested,RefreshOfficialAccountsRequested;
     internal event Action OfficialDeviceLoginRequested,OpenLegacyHistoryRequested,OpenIndependentChatRequested,RecoverHistoryRequested,RebindDeviceRequested,OpenTeamCliRequested;
     internal event Action OpenDefaultCodexRequested;
     internal event Action CancelCodexRequested;
     internal event Action CheckUpdateRequested,InstallUpdateRequested,OpenDownloadPageRequested;
     internal event Action<bool> DefaultCodexChanged;
     private CodexRunMode codexRunMode=CodexRunMode.Stopped;
+    private List<OfficialAccountSlot> officialAccounts=new List<OfficialAccountSlot>();
+    private string selectedOfficialSlotId;
+    private bool otherAccountsAutoExpanded;
     private string availableUpdateVersion;
     private string connectionSignInNotice;
     internal Func<string,bool> ReuseSub2Session;
@@ -98,6 +103,7 @@ internal sealed class QuotaPopup : Window
         if(Brand.MemberOnly) B<CheckBox>("UseSystemProxySetting").Visibility=Visibility.Collapsed;
         if(Brand.CpaOnly) {
             B<Border>("SwitchboxMark").Visibility=Visibility.Collapsed;
+            B<Border>("CpaFluentMark").Visibility=Visibility.Visible;
             B<Button>("EnableBrowserConnection").Visibility=Visibility.Collapsed;
         }
         B<CheckBox>("UseSystemProxySetting").Click+=delegate {
@@ -157,9 +163,38 @@ internal sealed class QuotaPopup : Window
         B<Button>("RebindDevice").Click+=delegate {if(RebindDeviceRequested!=null)RebindDeviceRequested();};
         B<Button>("OpenTeamCli").Click+=delegate {if(OpenTeamCliRequested!=null)OpenTeamCliRequested();};
         B<Button>("OfficialCodexButton").Click+=delegate {
-            RequestConfirmedSwitch("确认切换到官方 Codex","使用个人 ChatGPT 账号登录并启动",
-                new[]{SwitchQuitBullet(false),"恢复官方配置与原有官方登录态，历史记录零改写无缝共用","切换后实时展示进程，异常时给出排查指引"},
-                delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();});
+            var chosen=SelectedOfficialSlot();
+            string sub=chosen!=null?("一键切回已保存账号："+chosen.Label+"（免重登）"):"使用个人 ChatGPT 账号登录并启动";
+            string detail=chosen!=null?("恢复官方配置与「"+chosen.Label+"」的本地登录态，免浏览器重新登录，历史记录无缝共用"):"恢复官方配置与原有官方登录态，历史记录零改写无缝共用";
+            RequestConfirmedSwitch("确认切换到官方 Codex",sub,
+                new[]{SwitchQuitBullet(false),detail,"切换后实时展示进程，异常时给出排查指引"},
+                delegate {
+                    if(chosen!=null&&OfficialAccountSwitchRequested!=null)OfficialAccountSwitchRequested(chosen.Id);
+                    else if(PersonalCodexRequested!=null)PersonalCodexRequested();
+                });
+        };
+        B<ComboBox>("OfficialAccountCombo").SelectionChanged+=delegate {
+            if(suppressingComboSync)return;
+            int idx=B<ComboBox>("OfficialAccountCombo").SelectedIndex;
+            selectedOfficialSlotId=(idx>=0&&idx<officialAccounts.Count)?officialAccounts[idx].Id:null;
+            UpdateOfficialAccountSummary();
+        };
+        B<Button>("AddOfficialAccountButton").Click+=delegate {
+            RequestConfirmedSwitch("登录新的官方 ChatGPT 账号","保留全部已保存账号，打开官方 Codex 进行新账号登录",
+                new[]{SwitchQuitBullet(false),"自动保存当前官方登录态（如有），不会丢失已有账号","清空当前活动登录并打开官方 Codex，登录后自动归档"},
+                delegate {if(AddOfficialAccountRequested!=null)AddOfficialAccountRequested();});
+        };
+        B<Button>("RemoveOfficialAccountButton").Click+=delegate {
+            var chosen=SelectedOfficialSlot();
+            if(chosen!=null&&RemoveOfficialAccountRequested!=null)RemoveOfficialAccountRequested(chosen.Id);
+        };
+        B<Button>("HomeRoutingAction").Click+=delegate {
+            if(busy||data==null||data.selection==null||PreferAccountRequested==null)return;
+            var a=MainAccount;
+            if(a==null)return;
+            bool isPinned=data.selection.mode=="manual"&&data.selection.alias==a.alias;
+            if(isPinned)PreferAccountRequested(null);
+            else if(AccountPresentation.Usable(a))PreferAccountRequested(a.alias);
         };
         B<Button>("OfficialDeviceLoginButton").Click+=delegate {
             RequestConfirmedSwitch("确认切换到官方 Codex（设备码）","切换官方配置并在终端完成 ChatGPT 设备码登录",
@@ -252,192 +287,383 @@ internal sealed class QuotaPopup : Window
     private void ApplyPalette(bool value)
     {
         light=value;
+        bool fluentBlue=Brand.CpaOnly;
         string[] keys={"Ink","Muted","Card","Stroke","Surface","Hover","Track","Accent","Warning","CheckInk","StatusSurface","Danger","DangerInk","MarkSurface","MarkInk","WarnSurface","DangerSurface","InputSurface","InputStroke","Divider","WindowStroke","PrimaryBorder","PrimaryInk","PrimarySubInk","RowBorder","TrackStroke","StatusBorder","WarnBorder","DangerBorder"};
-        string[] colors=light?new[]{
-            "#141715","#5E6660","#FFFFFF","#E3E4DF","#F7F7F5","#141B4D3E","#E1E3DE","#1B4D3E","#A85D0C","#FFFFFF","#EAF2ED","#B83227","#9B261C","#1B4D3E","#D8EFAE","#FBF5EB","#FCF3F2",
-            "#F4F5F2","#E2E4DE","#ECEEE9","#D0D3CC","#1B4D3E","#FFFFFF","#DEEFE7","#D9DCD6","#D8DBD5","#CFE0D7","#EDD7B4","#F0CBC8"}:
-            new[]{
-            "#EDF1EE","#8D9993","#161B19","#29322E","#0D100F","#264EB890","#0C100E","#4EB890","#E8AE52","#071711","#15241E","#EC7A6E","#F6C6C0","#1D4C3C","#D8EFAE","#211C13","#221717",
-            "#111614","#2A3430","#212926","#384540","#3D8F73","#F4F8F6","#CBE7DA","#34403B","#242E2A","#253E35","#3D321F","#3E2726"};
+        string[] colors;
+        if(fluentBlue){
+            colors=light?new[]{
+                "#1A1A1A","#5C6670","#FFFFFF","#E2E6EC","#F3F3F3","#140067C0","#E2E7EE","#0067C0","#A85D0C","#FFFFFF","#EBF4FD","#C42B1C","#9B261C","#0067C0","#FFFFFF","#FBF5EB","#FCF3F2",
+                "#F6F8FB","#DCE2EA","#E8ECF2","#CFD6E0","#0067C0","#FFFFFF","#DCEEFF","#D7DFE8","#D4DCE6","#C5DFF8","#EDD7B4","#F0CBC8"}:
+                new[]{
+                "#F3F6FA","#9AA5B1","#2B2B2B","#3A414B","#202020","#2660CDFF","#1A1F26","#60CDFF","#F0B45A","#071A2B","#182C40","#F28B82","#F8C7C2","#0078D4","#FFFFFF","#282014","#2A1919",
+                "#20242B","#3A424E","#323842","#454E5C","#1888DE","#FFFFFF","#D4ECFF","#3C4450","#2B323C","#2A4D6F","#473720","#4A2A28"};
+        }else{
+            colors=light?new[]{
+                "#141715","#5E6660","#FFFFFF","#E3E4DF","#F7F7F5","#141B4D3E","#E1E3DE","#1B4D3E","#A85D0C","#FFFFFF","#EAF2ED","#B83227","#9B261C","#1B4D3E","#D8EFAE","#FBF5EB","#FCF3F2",
+                "#F4F5F2","#E2E4DE","#ECEEE9","#D0D3CC","#1B4D3E","#FFFFFF","#DEEFE7","#D9DCD6","#D8DBD5","#CFE0D7","#EDD7B4","#F0CBC8"}:
+                new[]{
+                "#EDF1EE","#8D9993","#161B19","#29322E","#0D100F","#264EB890","#0C100E","#4EB890","#E8AE52","#071711","#15241E","#EC7A6E","#F6C6C0","#1D4C3C","#D8EFAE","#211C13","#221717",
+                "#111614","#2A3430","#212926","#384540","#3D8F73","#F4F8F6","#CBE7DA","#34403B","#242E2A","#253E35","#3D321F","#3E2726"};
+        }
         for(int i=0;i<keys.Length;i++)Resources[keys[i]]=Brush(colors[i]);
         UpdateWindowSurface();
-        Resources["CardSurface"]=light
-            ?(Brush)Brush("#FFFFFF")
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#1C2320"),
-                (Color)ColorConverter.ConvertFromString("#151A18"),
+        if(fluentBlue){
+            Resources["CardSurface"]=light
+                ?(Brush)Brush("#FFFFFF")
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#2D3036"),
+                    (Color)ColorConverter.ConvertFromString("#26292E"),
+                    new Point(0,0),new Point(0,1));
+            Resources["HeroCardSurface"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+                    (Color)ColorConverter.ConvertFromString("#F8FBFF"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#2E343E"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#272C34"),0.55),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#23272E"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["CardBorderBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#E4E8EE"),
+                    (Color)ColorConverter.ConvertFromString("#D5DCE5"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#444D5A"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#353C47"),0.30),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#2E343E"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["HeroCardBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#E6EDF6"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#D6E2F0"),0.82),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#C6D6E8"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#4B5B70"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#364252"),0.28),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#2D3542"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["WindowBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#FFFFFF"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#D4DBE4"),0.22),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#C5CED9"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#505A69"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#3D4552"),0.32),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#303640"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["ActionSurfaceBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+                    (Color)ColorConverter.ConvertFromString("#F5F7FA"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#323842"),
+                    (Color)ColorConverter.ConvertFromString("#2A2F38"),
+                    new Point(0,0),new Point(0,1));
+            Resources["ActionBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#DFE4EC"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#D4DBE5"),0.80),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#C3CCD8"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#4A5362"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#3C4451"),0.30),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#343B47"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["SoftBtnSurface"]=Brush(light?"#F1F4F8":"#2C323B");
+            Resources["SoftBtnHover"]=Brush(light?"#E5ECF4":"#363E4A");
+            Resources["TonalBg"]=Brush(light?"#EBF3FC":"#1A3248");
+            Resources["TonalHover"]=Brush(light?"#DCEBFA":"#21405C");
+            Resources["TonalBorder"]=Brush(light?"#180067C0":"#2C60CDFF");
+            Resources["TonalInk"]=Brush(light?"#00529B":"#7AD4FF");
+            Resources["LaunchTileBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#EAF3FC"),
+                    (Color)ColorConverter.ConvertFromString("#DCEBFA"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1C344A"),
+                    (Color)ColorConverter.ConvertFromString("#162A3C"),
+                    new Point(0,0),new Point(0,1));
+            Resources["LaunchTileHover"]=Brush(light?"#D2E6F9":"#24425E");
+            Resources["LaunchTileBorder"]=Brush(light?"#4A0067C0":"#4C60CDFF");
+            Resources["ModalScrim"]=Brush(light?"#68101822":"#8C06090E");
+            Resources["CockpitLogBg"]=Brush(light?"#F4F7FA":"#1B1F25");
+            Resources["CockpitActiveRowBg"]=Brush(light?"#EDF5FD":"#1C3246");
+            Resources["CockpitStepPendingBg"]=Brush(light?"#E9EEF4":"#2D343E");
+            Resources["CockpitRailPending"]=Brush(light?"#D5DEE8":"#3A4350");
+            Resources["SegmentedTrack"]=Brush(light?"#E9EEF4":"#1C2026");
+            Resources["SegActiveBg"]=Brush(light?"#FFFFFF":"#313A46");
+            Resources["SegActiveBorder"]=Brush(light?"#140067C0":"#28FFFFFF");
+            Resources["SegShadowOpacity"]=light?0.09:0.26;
+            Resources["InputFocusSurface"]=Brush(light?"#FFFFFF":"#242A33");
+            Resources["InputBorderBrush"]=Brush(light?"#181A2230":"#20FFFFFF");
+            Resources["MarkBgBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0078D4"),
+                    (Color)ColorConverter.ConvertFromString("#005A9E"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0078D4"),
+                    (Color)ColorConverter.ConvertFromString("#005FB8"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0070D2"),
+                    (Color)ColorConverter.ConvertFromString("#005FB8"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0078D4"),
+                    (Color)ColorConverter.ConvertFromString("#0064B5"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryBorderBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1A84DF"),
+                    (Color)ColorConverter.ConvertFromString("#004D94"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#4CB2F7"),
+                    (Color)ColorConverter.ConvertFromString("#00559B"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryHoverBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#005FB8"),
+                    (Color)ColorConverter.ConvertFromString("#004E98"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1888DE"),
+                    (Color)ColorConverter.ConvertFromString("#0072CA"),
+                    new Point(0,0),new Point(0,1));
+            Resources["RailAccent"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0078D4"),
+                    (Color)ColorConverter.ConvertFromString("#005A9E"),
+                    new Point(0,0),new Point(1,0))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#60CDFF"),
+                    (Color)ColorConverter.ConvertFromString("#2EA3E8"),
+                    new Point(0,0),new Point(1,0));
+            Resources["TrackSurface"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#DCE2EA"),
+                    (Color)ColorConverter.ConvertFromString("#E8EDF3"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#191D23"),
+                    (Color)ColorConverter.ConvertFromString("#222830"),
+                    new Point(0,0),new Point(0,1));
+            Resources["RailSheen"]=new LinearGradientBrush(new GradientStopCollection{
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#26FFFFFF":"#20FFFFFF"),0.0),
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.58)},
                 new Point(0,0),new Point(0,1));
-        Resources["HeroCardSurface"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#FFFFFF"),
-                (Color)ColorConverter.ConvertFromString("#FCFDFB"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#202B27"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#18201D"),0.52),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#141917"),1.0)},
-                new Point(0,0),new Point(0,1));
-        Resources["CardBorderBrush"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#E8EAE5"),
-                (Color)ColorConverter.ConvertFromString("#D6D9D2"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#35433D"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#26312C"),0.28),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#202825"),1.0)},
-                new Point(0,0),new Point(0,1));
-        Resources["HeroCardBorderBrush"]=light
-            ?new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#ECEEE9"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#DFE1DB"),0.82),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#CFD3CA"),1.0)},
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#41534B"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#2B3732"),0.24),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#212A26"),1.0)},
-                new Point(0,0),new Point(0,1));
-        Resources["WindowBorderBrush"]=light
-            ?new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#FFFFFF"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#D6D9D2"),0.22),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#C7CBC3"),1.0)},
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#4A5C55"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#34413C"),0.32),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#26302C"),1.0)},
-                new Point(0,0),new Point(0,1));
-        Resources["ActionSurfaceBrush"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#FAFBF9"),
-                (Color)ColorConverter.ConvertFromString("#F1F3EE"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#252F2B"),
-                (Color)ColorConverter.ConvertFromString("#1D2522"),
-                new Point(0,0),new Point(0,1));
-        Resources["ActionBorderBrush"]=light
-            ?new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#E1E4DD"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#D8DBD4"),0.80),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#C6CBC2"),1.0)},
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(new GradientStopCollection{
-                new GradientStop((Color)ColorConverter.ConvertFromString("#3E4D47"),0.0),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#313D38"),0.30),
-                new GradientStop((Color)ColorConverter.ConvertFromString("#28322E"),1.0)},
-                new Point(0,0),new Point(0,1));
-        Resources["SoftBtnSurface"]=Brush(light?"#F0F2EE":"#202925");
-        Resources["SoftBtnHover"]=Brush(light?"#E4E8E1":"#2A3631");
-        Resources["TonalBg"]=Brush(light?"#E7F0EB":"#1A3229");
-        Resources["TonalHover"]=Brush(light?"#DAE8E0":"#224236");
-        Resources["TonalBorder"]=Brush(light?"#121B4D3E":"#244EB890");
-        Resources["TonalInk"]=Brush(light?"#164738":"#77DAB4");
-        Resources["LaunchTileBg"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#E2F1E9"),
-                (Color)ColorConverter.ConvertFromString("#D4E9DF"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#1F3930"),
-                (Color)ColorConverter.ConvertFromString("#172D25"),
-                new Point(0,0),new Point(0,1));
-        Resources["LaunchTileHover"]=Brush(light?"#CBE5D8":"#294B3F");
-        Resources["LaunchTileBorder"]=Brush(light?"#4A1B4D3E":"#484EB890");
-        Resources["ModalScrim"]=Brush(light?"#68111614":"#8C040706");
-        Resources["CockpitLogBg"]=Brush(light?"#F4F5F2":"#101513");
-        Resources["CockpitActiveRowBg"]=Brush(light?"#EFF5F2":"#1A2B24");
-        Resources["CockpitStepPendingBg"]=Brush(light?"#E8ECE7":"#222D28");
-        Resources["CockpitRailPending"]=Brush(light?"#D7DDD5":"#2D3A34");
-        Resources["SegmentedTrack"]=Brush(light?"#ECEFE9":"#101513");
-        Resources["SegActiveBg"]=Brush(light?"#FFFFFF":"#26332D");
-        Resources["SegActiveBorder"]=Brush(light?"#12000000":"#28FFFFFF");
-        Resources["SegShadowOpacity"]=light?0.09:0.26;
-        Resources["InputFocusSurface"]=Brush(light?"#FFFFFF":"#151D1A");
-        Resources["InputBorderBrush"]=Brush(light?"#14141715":"#1CFFFFFF");
-        Resources["MarkBgBrush"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#225E4B"),
-                (Color)ColorConverter.ConvertFromString("#174336"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#25644E"),
-                (Color)ColorConverter.ConvertFromString("#194436"),
-                new Point(0,0),new Point(0,1));
-        Resources["PrimaryBg"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#1F5746"),
-                (Color)ColorConverter.ConvertFromString("#174336"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#287159"),
-                (Color)ColorConverter.ConvertFromString("#1D5644"),
-                new Point(0,0),new Point(0,1));
-        Resources["PrimaryBorderBrush"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#2D735E"),
-                (Color)ColorConverter.ConvertFromString("#143B2F"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#55BE9A"),
-                (Color)ColorConverter.ConvertFromString("#2A6D56"),
-                new Point(0,0),new Point(0,1));
-        Resources["PrimaryHoverBg"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#194B3B"),
-                (Color)ColorConverter.ConvertFromString("#13382C"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#2E8065"),
-                (Color)ColorConverter.ConvertFromString("#21614C"),
-                new Point(0,0),new Point(0,1));
-        Resources["RailAccent"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#246652"),
-                (Color)ColorConverter.ConvertFromString("#194A3B"),
-                new Point(0,0),new Point(1,0))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#57C69E"),
-                (Color)ColorConverter.ConvertFromString("#3B9D7A"),
+            Resources["PrimaryTopSheen"]=Brush(light?"#36FFFFFF":"#4498DBFF");
+            Resources["HeroTopGlint"]=new LinearGradientBrush(new GradientStopCollection{
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.0),
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#CCFFFFFF":"#4260CDFF"),0.28),
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#88FFFFFF":"#18FFFFFF"),0.72),
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),1.0)},
                 new Point(0,0),new Point(1,0));
-        Resources["TrackSurface"]=light
-            ?new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#D8DBD4"),
-                (Color)ColorConverter.ConvertFromString("#E5E7E2"),
-                new Point(0,0),new Point(0,1))
-            :new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#0A0E0C"),
-                (Color)ColorConverter.ConvertFromString("#121815"),
+            Resources["HeroGlowAccent"]=MakeRadialGlow(light?"#120067C0":"#2660CDFF",light?"#040067C0":"#0A60CDFF");
+            Resources["HeroGlowWarn"]=MakeRadialGlow(light?"#14C47618":"#20E8AE52",light?"#05C47618":"#08E8AE52");
+            Resources["HeroGlowDanger"]=MakeRadialGlow(light?"#12C42B1C":"#22F28B82",light?"#04C42B1C":"#08F28B82");
+            Resources["ChipSurface"]=Brush(light?"#F1F4F8":"#2C333D");
+            Resources["ChipBorder"]=Brush(light?"#DCE3EC":"#3E4754");
+            Resources["ToggleTrackOff"]=Brush(light?"#D5DCE5":"#37404C");
+            Resources["ToggleBorderOff"]=Brush(light?"#C0C9D5":"#4B5564");
+            Resources["ToggleThumbOff"]=Brush(light?"#FFFFFF":"#C2CBD6");
+            Resources["ToggleThumbOn"]=Brush(light?"#FFFFFF":"#071A2B");
+            Resources["CardShadowOpacity"]=light?0.075:0.32;
+            Resources["MenuSurface"]=Brush(light?"#F9FBFD":"#242930");
+            Resources["RowSurface"]=Brush(light?"#F4F7FA":"#292F38");
+            Resources["RowHover"]=Brush(light?"#E8EFF7":"#333B46");
+            Resources["RowStroke"]=Brush(light?"#E1E7EF":"#39414D");
+            Resources["LegendTrackFill"]=Brush(light?"#E1E6EE":"#333B46");
+            Resources["LegendTrackStroke"]=Brush(light?"#C3CCD8":"#5A6575");
+        }else{
+            Resources["CardSurface"]=light
+                ?(Brush)Brush("#FFFFFF")
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1C2320"),
+                    (Color)ColorConverter.ConvertFromString("#151A18"),
+                    new Point(0,0),new Point(0,1));
+            Resources["HeroCardSurface"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+                    (Color)ColorConverter.ConvertFromString("#FCFDFB"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#202B27"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#18201D"),0.52),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#141917"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["CardBorderBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#E8EAE5"),
+                    (Color)ColorConverter.ConvertFromString("#D6D9D2"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#35433D"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#26312C"),0.28),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#202825"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["HeroCardBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#ECEEE9"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#DFE1DB"),0.82),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#CFD3CA"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#41534B"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#2B3732"),0.24),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#212A26"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["WindowBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#FFFFFF"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#D6D9D2"),0.22),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#C7CBC3"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#4A5C55"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#34413C"),0.32),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#26302C"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["ActionSurfaceBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#FAFBF9"),
+                    (Color)ColorConverter.ConvertFromString("#F1F3EE"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#252F2B"),
+                    (Color)ColorConverter.ConvertFromString("#1D2522"),
+                    new Point(0,0),new Point(0,1));
+            Resources["ActionBorderBrush"]=light
+                ?new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#E1E4DD"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#D8DBD4"),0.80),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#C6CBC2"),1.0)},
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(new GradientStopCollection{
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#3E4D47"),0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#313D38"),0.30),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#28322E"),1.0)},
+                    new Point(0,0),new Point(0,1));
+            Resources["SoftBtnSurface"]=Brush(light?"#F0F2EE":"#202925");
+            Resources["SoftBtnHover"]=Brush(light?"#E4E8E1":"#2A3631");
+            Resources["TonalBg"]=Brush(light?"#E7F0EB":"#1A3229");
+            Resources["TonalHover"]=Brush(light?"#DAE8E0":"#224236");
+            Resources["TonalBorder"]=Brush(light?"#121B4D3E":"#244EB890");
+            Resources["TonalInk"]=Brush(light?"#164738":"#77DAB4");
+            Resources["LaunchTileBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#E2F1E9"),
+                    (Color)ColorConverter.ConvertFromString("#D4E9DF"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1F3930"),
+                    (Color)ColorConverter.ConvertFromString("#172D25"),
+                    new Point(0,0),new Point(0,1));
+            Resources["LaunchTileHover"]=Brush(light?"#CBE5D8":"#294B3F");
+            Resources["LaunchTileBorder"]=Brush(light?"#4A1B4D3E":"#484EB890");
+            Resources["ModalScrim"]=Brush(light?"#68111614":"#8C040706");
+            Resources["CockpitLogBg"]=Brush(light?"#F4F5F2":"#101513");
+            Resources["CockpitActiveRowBg"]=Brush(light?"#EFF5F2":"#1A2B24");
+            Resources["CockpitStepPendingBg"]=Brush(light?"#E8ECE7":"#222D28");
+            Resources["CockpitRailPending"]=Brush(light?"#D7DDD5":"#2D3A34");
+            Resources["SegmentedTrack"]=Brush(light?"#ECEFE9":"#101513");
+            Resources["SegActiveBg"]=Brush(light?"#FFFFFF":"#26332D");
+            Resources["SegActiveBorder"]=Brush(light?"#12000000":"#28FFFFFF");
+            Resources["SegShadowOpacity"]=light?0.09:0.26;
+            Resources["InputFocusSurface"]=Brush(light?"#FFFFFF":"#151D1A");
+            Resources["InputBorderBrush"]=Brush(light?"#14141715":"#1CFFFFFF");
+            Resources["MarkBgBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#225E4B"),
+                    (Color)ColorConverter.ConvertFromString("#174336"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#25644E"),
+                    (Color)ColorConverter.ConvertFromString("#194436"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#1F5746"),
+                    (Color)ColorConverter.ConvertFromString("#174336"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#287159"),
+                    (Color)ColorConverter.ConvertFromString("#1D5644"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryBorderBrush"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#2D735E"),
+                    (Color)ColorConverter.ConvertFromString("#143B2F"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#55BE9A"),
+                    (Color)ColorConverter.ConvertFromString("#2A6D56"),
+                    new Point(0,0),new Point(0,1));
+            Resources["PrimaryHoverBg"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#194B3B"),
+                    (Color)ColorConverter.ConvertFromString("#13382C"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#2E8065"),
+                    (Color)ColorConverter.ConvertFromString("#21614C"),
+                    new Point(0,0),new Point(0,1));
+            Resources["RailAccent"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#246652"),
+                    (Color)ColorConverter.ConvertFromString("#194A3B"),
+                    new Point(0,0),new Point(1,0))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#57C69E"),
+                    (Color)ColorConverter.ConvertFromString("#3B9D7A"),
+                    new Point(0,0),new Point(1,0));
+            Resources["TrackSurface"]=light
+                ?new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#D8DBD4"),
+                    (Color)ColorConverter.ConvertFromString("#E5E7E2"),
+                    new Point(0,0),new Point(0,1))
+                :new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#0A0E0C"),
+                    (Color)ColorConverter.ConvertFromString("#121815"),
+                    new Point(0,0),new Point(0,1));
+            Resources["RailSheen"]=new LinearGradientBrush(new GradientStopCollection{
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#26FFFFFF":"#20FFFFFF"),0.0),
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.58)},
                 new Point(0,0),new Point(0,1));
-        Resources["RailSheen"]=new LinearGradientBrush(new GradientStopCollection{
-            new GradientStop((Color)ColorConverter.ConvertFromString(light?"#26FFFFFF":"#20FFFFFF"),0.0),
-            new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.58)},
-            new Point(0,0),new Point(0,1));
-        Resources["PrimaryTopSheen"]=Brush(light?"#36FFFFFF":"#44A8F0D6");
-        Resources["HeroTopGlint"]=new LinearGradientBrush(new GradientStopCollection{
-            new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.0),
-            new GradientStop((Color)ColorConverter.ConvertFromString(light?"#CCFFFFFF":"#428FE2C4"),0.28),
-            new GradientStop((Color)ColorConverter.ConvertFromString(light?"#88FFFFFF":"#18FFFFFF"),0.72),
-            new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),1.0)},
-            new Point(0,0),new Point(1,0));
-        Resources["HeroGlowAccent"]=MakeRadialGlow(light?"#101B4D3E":"#244EB890",light?"#041B4D3E":"#094EB890");
-        Resources["HeroGlowWarn"]=MakeRadialGlow(light?"#14C47618":"#20E8AE52",light?"#05C47618":"#08E8AE52");
-        Resources["HeroGlowDanger"]=MakeRadialGlow(light?"#12B83227":"#22EC7A6E",light?"#04B83227":"#08EC7A6E");
-        Resources["ChipSurface"]=Brush(light?"#F1F3EE":"#1F2824");
-        Resources["ChipBorder"]=Brush(light?"#E0E4DC":"#31403A");
-        Resources["ToggleTrackOff"]=Brush(light?"#D7DBD3":"#2A3430");
-        Resources["ToggleBorderOff"]=Brush(light?"#C4C9C0":"#3B4A44");
-        Resources["ToggleThumbOff"]=Brush(light?"#FFFFFF":"#B2BCB7");
-        Resources["ToggleThumbOn"]=Brush(light?"#FFFFFF":"#081A13");
-        Resources["CardShadowOpacity"]=light?0.075:0.32;
-        Resources["MenuSurface"]=Brush(light?"#F9F9F7":"#181E1C");
-        Resources["RowSurface"]=Brush(light?"#F4F4F0":"#212925");
-        Resources["RowHover"]=Brush(light?"#EAECE7":"#2A3631");
-        Resources["RowStroke"]=Brush(light?"#E3E4DF":"#2A3430");
-        Resources["LegendTrackFill"]=Brush(light?"#E1E3DE":"#2A3530");
-        Resources["LegendTrackStroke"]=Brush(light?"#C4C8C0":"#55665F");
+            Resources["PrimaryTopSheen"]=Brush(light?"#36FFFFFF":"#44A8F0D6");
+            Resources["HeroTopGlint"]=new LinearGradientBrush(new GradientStopCollection{
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),0.0),
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#CCFFFFFF":"#428FE2C4"),0.28),
+                new GradientStop((Color)ColorConverter.ConvertFromString(light?"#88FFFFFF":"#18FFFFFF"),0.72),
+                new GradientStop((Color)ColorConverter.ConvertFromString("#00FFFFFF"),1.0)},
+                new Point(0,0),new Point(1,0));
+            Resources["HeroGlowAccent"]=MakeRadialGlow(light?"#101B4D3E":"#244EB890",light?"#041B4D3E":"#094EB890");
+            Resources["HeroGlowWarn"]=MakeRadialGlow(light?"#14C47618":"#20E8AE52",light?"#05C47618":"#08E8AE52");
+            Resources["HeroGlowDanger"]=MakeRadialGlow(light?"#12B83227":"#22EC7A6E",light?"#04B83227":"#08EC7A6E");
+            Resources["ChipSurface"]=Brush(light?"#F1F3EE":"#1F2824");
+            Resources["ChipBorder"]=Brush(light?"#E0E4DC":"#31403A");
+            Resources["ToggleTrackOff"]=Brush(light?"#D7DBD3":"#2A3430");
+            Resources["ToggleBorderOff"]=Brush(light?"#C4C9C0":"#3B4A44");
+            Resources["ToggleThumbOff"]=Brush(light?"#FFFFFF":"#B2BCB7");
+            Resources["ToggleThumbOn"]=Brush(light?"#FFFFFF":"#081A13");
+            Resources["CardShadowOpacity"]=light?0.075:0.32;
+            Resources["MenuSurface"]=Brush(light?"#F9F9F7":"#181E1C");
+            Resources["RowSurface"]=Brush(light?"#F4F4F0":"#212925");
+            Resources["RowHover"]=Brush(light?"#EAECE7":"#2A3631");
+            Resources["RowStroke"]=Brush(light?"#E3E4DF":"#2A3430");
+            Resources["LegendTrackFill"]=Brush(light?"#E1E3DE":"#2A3530");
+            Resources["LegendTrackStroke"]=Brush(light?"#C4C8C0":"#55665F");
+        }
         var hatchGroup=new DrawingGroup {ClipGeometry=new RectangleGeometry(new Rect(0,0,6,6))};
         hatchGroup.Children.Add(new GeometryDrawing(Brush(light?"#F3D8B4":"#3D2C13"),null,new RectangleGeometry(new Rect(0,0,6,6))));
         var hatchPen=new Pen(Brush(light?"#C47618":"#E4AB4F"),light?1.3:1.15){StartLineCap=PenLineCap.Flat,EndLineCap=PenLineCap.Flat};
@@ -464,11 +690,18 @@ internal sealed class QuotaPopup : Window
         }
         if(isPrimaryHero){
             Resources["OfficialBadgeBg"]=Brush(light?"#26FFFFFF":"#24FFFFFF");
-            Resources["OfficialBadgeInk"]=Brush(light?"#D8EFAE":"#F4F8F6");
+            Resources["OfficialBadgeInk"]=Brush(Brand.CpaOnly?"#FFFFFF":(light?"#D8EFAE":"#F4F8F6"));
             Resources["OfficialTitleInk"]=Resources["PrimaryInk"];
             Resources["OfficialSubInk"]=Resources["PrimarySubInk"];
             Resources["OfficialArrowBg"]=Brush(light?"#24FFFFFF":"#22FFFFFF");
             Resources["OfficialArrowInk"]=Resources["PrimaryInk"];
+        }else if(Brand.CpaOnly){
+            Resources["OfficialBadgeBg"]=Resources["Accent"];
+            Resources["OfficialBadgeInk"]=Brush(light?"#FFFFFF":"#071A2B");
+            Resources["OfficialTitleInk"]=Brush(light?"#004380":"#E6F4FF");
+            Resources["OfficialSubInk"]=Brush(light?"#2B5E8C":"#9ECAF2");
+            Resources["OfficialArrowBg"]=Brush(light?"#1E0067C0":"#2860CDFF");
+            Resources["OfficialArrowInk"]=Brush(light?"#00529B":"#7AD4FF");
         }else{
             Resources["OfficialBadgeBg"]=Resources["Accent"];
             Resources["OfficialBadgeInk"]=Brush(light?"#FFFFFF":"#071711");
@@ -491,7 +724,8 @@ internal sealed class QuotaPopup : Window
     }
     private void UpdateWindowSurface()
     {
-        Resources["WindowSurface"]=Brush(light?"#F7F7F5":"#0D100F");
+        if(Brand.CpaOnly) Resources["WindowSurface"]=Brush(light?"#F3F3F3":"#202020");
+        else Resources["WindowSurface"]=Brush(light?"#F7F7F5":"#0D100F");
     }
     private bool MotionEnabled {get{return IsVisible&&SystemParameters.ClientAreaAnimation;}}
     private void BeginOpeningTransition()
@@ -1071,7 +1305,7 @@ internal sealed class QuotaPopup : Window
     internal void SetData(QuotaResult next){data=next;B<TextBlock>("FailureText").Text="";B<TextBlock>("FailureText").Visibility=Visibility.Hidden;Render();}
     internal void SetAccounts(QuotaResult next,string alias){selected=alias;SetData(next);}
     internal void SetPrimary(string alias){if(selected==alias)return;selected=alias;Render();}
-    internal void ClearData(){data=null;selected=null;noteAlias=null;expanded.Clear();B<TextBlock>("FailureText").Text="";B<TextBlock>("FailureText").Visibility=Visibility.Hidden;B<Expander>("OtherAccounts").IsExpanded=false;Render();}
+    internal void ClearData(){data=null;selected=null;noteAlias=null;expanded.Clear();otherAccountsAutoExpanded=false;B<TextBlock>("FailureText").Text="";B<TextBlock>("FailureText").Visibility=Visibility.Hidden;B<Expander>("OtherAccounts").IsExpanded=false;Render();}
     internal void SetPinned(bool value){Topmost=value||edgeDock.Docked;B<CheckBox>("PinSetting").IsChecked=value;}
     internal void SetStartup(bool value){B<CheckBox>("StartupSetting").IsChecked=value;}
     internal void SetPaused(bool value){paused=value;Render();}
@@ -1384,10 +1618,49 @@ internal sealed class QuotaPopup : Window
     }
     internal void SetCodexBusy(bool value)
     {
-        foreach(string name in new[]{"TeamSetupButton","OfficialCodexButton","OfficialDeviceLoginButton","CodexHistoryButton",
+        foreach(string name in new[]{"TeamSetupButton","OfficialCodexButton","OfficialDeviceLoginButton","AddOfficialAccountButton","RemoveOfficialAccountButton","CodexHistoryButton",
             "OpenLegacyHistory","OpenIndependentChat","CopyLegacyHistory","RecoverHistory","RebindDevice","OpenTeamCli","OpenDefaultCodex",
             "CockpitRetryButton","CockpitRebindButton","CockpitRecoverButton"})
             B<Button>(name).IsEnabled=!value;
+        B<ComboBox>("OfficialAccountCombo").IsEnabled=!value;
+    }
+    private OfficialAccountSlot SelectedOfficialSlot()
+    {
+        if(officialAccounts==null||officialAccounts.Count==0)return null;
+        return officialAccounts.FirstOrDefault(s=>s.Id==selectedOfficialSlotId)
+            ?? officialAccounts.FirstOrDefault(s=>s.IsActive)
+            ?? officialAccounts[0];
+    }
+    private void UpdateOfficialAccountSummary()
+    {
+        var chosen=SelectedOfficialSlot();
+        B<TextBlock>("OfficialCodexSub").Text=chosen!=null
+            ?("一键切回："+chosen.Label+"（免重登）")
+            :"使用个人 ChatGPT 账号登录";
+        B<Button>("RemoveOfficialAccountButton").Visibility=chosen!=null?Visibility.Visible:Visibility.Collapsed;
+    }
+    internal void SetOfficialAccounts(List<OfficialAccountSlot> slots)
+    {
+        officialAccounts=slots??new List<OfficialAccountSlot>();
+        bool hasAny=officialAccounts.Count>0;
+        B<TextBlock>("OfficialAccountCount").Text=hasAny?("· "+officialAccounts.Count+" 个"):"· 暂无";
+        B<DockPanel>("OfficialAccountsPickerRow").Visibility=hasAny?Visibility.Visible:Visibility.Collapsed;
+        B<TextBlock>("OfficialAccountsEmptyHint").Visibility=hasAny?Visibility.Collapsed:Visibility.Visible;
+        var combo=B<ComboBox>("OfficialAccountCombo");
+        suppressingComboSync=true;
+        try {
+            combo.ItemsSource=officialAccounts.Select(s=>s.IsActive?(s.Label+" · 上次使用"):s.Label).ToList();
+            if(hasAny){
+                int idx=officialAccounts.FindIndex(s=>s.Id==selectedOfficialSlotId);
+                if(idx<0)idx=officialAccounts.FindIndex(s=>s.IsActive);
+                if(idx<0)idx=0;
+                combo.SelectedIndex=idx;
+                selectedOfficialSlotId=officialAccounts[idx].Id;
+            }else{
+                selectedOfficialSlotId=null;
+            }
+        } finally { suppressingComboSync=false; }
+        UpdateOfficialAccountSummary();
     }
     internal void SetDeviceRecovery(bool value){B<Button>("RebindDevice").Visibility=value?Visibility.Visible:Visibility.Collapsed;UpdateCodexInfoCardVisibility();}
     internal void SetCodexCancelable(bool value){B<Button>("HomeCancelCodex").Visibility=B<Button>("CancelCodex").Visibility=value?Visibility.Visible:Visibility.Collapsed;}
@@ -1480,8 +1753,79 @@ internal sealed class QuotaPopup : Window
         var vis=supported?Visibility.Visible:Visibility.Collapsed;
         B<Border>("RoutingCard").Visibility=vis;
         B<Panel>("RoutingActions").Visibility=vis;
-        B<Button>("UsePrimaryButton").IsEnabled=!busy&&supported&&AccountPresentation.Usable(MainAccount);
-        B<Button>("AutoRouteButton").IsEnabled=!busy&&supported&&data.selection.mode=="manual";
+        var main=MainAccount;
+        bool manual=supported&&data.selection.mode=="manual";
+        var preferred=supported&&manual?data.accounts.FirstOrDefault(a=>a.alias==data.selection.alias):null;
+        bool mainIsPinned=manual&&main!=null&&data.selection.alias==main.alias;
+        bool mainUsable=main!=null&&AccountPresentation.Usable(main);
+
+        var homeRow=B<DockPanel>("HomeRoutingRow");
+        if(supported&&main!=null&&!sub2Mode&&!main.personalQuota){
+            homeRow.Visibility=Visibility.Visible;
+            var pill=B<Border>("HomeRoutingPill");
+            var icon=B<TextBlock>("HomeRoutingIcon");
+            var text=B<TextBlock>("HomeRoutingText");
+            var btn=B<Button>("HomeRoutingAction");
+            if(mainIsPinned){
+                icon.Text="\uE735";
+                text.Text="当前优先调用";
+                pill.SetResourceReference(Border.BackgroundProperty,"StatusSurface");
+                pill.SetResourceReference(Border.BorderBrushProperty,"StatusBorder");
+                icon.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
+                text.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
+                btn.Content=busy?"切换中…":"恢复自动";
+                btn.Style=(Style)root.Resources["ActionButton"];
+                btn.IsEnabled=!busy;
+                btn.Visibility=Visibility.Visible;
+            }else if(manual&&preferred!=null){
+                icon.Text="\uE735";
+                text.Text="优先中："+AccountNames.Label(preferred);
+                pill.SetResourceReference(Border.BackgroundProperty,"ChipSurface");
+                pill.SetResourceReference(Border.BorderBrushProperty,"ChipBorder");
+                icon.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
+                text.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+                btn.Content=busy?"切换中…":"设为优先";
+                btn.Style=(Style)root.Resources["TonalButton"];
+                btn.IsEnabled=!busy&&mainUsable;
+                btn.Visibility=mainUsable?Visibility.Visible:Visibility.Collapsed;
+            }else{
+                icon.Text="\uE8AB";
+                text.Text="按优先级自动轮询";
+                pill.SetResourceReference(Border.BackgroundProperty,"ChipSurface");
+                pill.SetResourceReference(Border.BorderBrushProperty,"ChipBorder");
+                icon.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
+                text.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
+                btn.Content=busy?"切换中…":"设为优先";
+                btn.Style=(Style)root.Resources["TonalButton"];
+                btn.IsEnabled=!busy&&mainUsable;
+                btn.Visibility=mainUsable?Visibility.Visible:Visibility.Collapsed;
+            }
+        }else{
+            homeRow.Visibility=Visibility.Collapsed;
+        }
+
+        if(!supported)return;
+        var primaryStyle=root.Resources["PrimaryButton"] as Style;
+        var actionStyle=root.Resources["ActionButton"] as Style;
+        var useBtn=B<Button>("UsePrimaryButton");
+        var autoBtn=B<Button>("AutoRouteButton");
+        B<TextBlock>("RoutingModeBadgeText").Text=manual?"指定优先":"自动排序";
+        B<Border>("RoutingModeBadge").SetResourceReference(Border.BackgroundProperty,manual?"StatusSurface":"ChipSurface");
+        B<Border>("RoutingModeBadge").SetResourceReference(Border.BorderBrushProperty,manual?"StatusBorder":"ChipBorder");
+        B<TextBlock>("RoutingModeBadgeText").SetResourceReference(TextBlock.ForegroundProperty,manual?"Accent":"Muted");
+        B<TextBlock>("RoutingSummaryText").Text=manual&&preferred!=null
+            ?("当前策略：优先调用 "+AccountNames.Label(preferred))
+            :"当前策略：按账号优先级自动轮询";
+        B<TextBlock>("RoutingTargetHint").Text=main!=null
+            ?("当前查看账号："+AccountNames.Label(main)+(mainIsPinned?"（已是优先）":""))
+            :"尚未选择账号";
+
+        useBtn.Style=(mainIsPinned?primaryStyle:actionStyle);
+        useBtn.Content=mainIsPinned?"✓ 已优先此账号":"优先使用此账号";
+        useBtn.IsEnabled=!busy&&supported&&mainUsable&&!mainIsPinned;
+        autoBtn.Style=(!manual?primaryStyle:actionStyle);
+        autoBtn.Content=!manual?"✓ 自动排序中":"恢复自动排序";
+        autoBtn.IsEnabled=!busy&&supported&&manual;
     }
     internal void SetStatus(string text,bool error)
     {
@@ -1516,7 +1860,7 @@ internal sealed class QuotaPopup : Window
         B<TextBlock>("AccountState").Text=empty?(paused?"已暂停":sourceConnected?"请稍候":sub2Mode?"请登录 Switchbox 成员账号":"在设置中连接你的密钥"):AccountPresentation.State(a);
         B<TextBlock>("AccountState").Foreground=!empty&&AccountPresentation.Usable(a)?Resource("Accent"):Resource("Muted");
         B<System.Windows.Shapes.Ellipse>("StateDot").Fill=!empty&&AccountPresentation.Usable(a)?Resource("Accent"):Resource("Muted");
-        B<System.Windows.Controls.Border>("StateBadge").Background=Brush(!empty&&AccountPresentation.Usable(a)?light?"#EAF2ED":"#1B2923":light?"#EFEFEA":"#232825");
+        B<System.Windows.Controls.Border>("StateBadge").Background=Brush(!empty&&AccountPresentation.Usable(a)?(Brand.CpaOnly?(light?"#EBF4FD":"#182C40"):(light?"#EAF2ED":"#1B2923")):(light?"#EFEFEA":"#232825"));
         if(ledger==null)B<Border>("HeroAmbientGlow").SetResourceReference(Border.BackgroundProperty,"HeroGlowAccent");
         B<Grid>("Metrics").Visibility=empty||!a.supported||personal?Visibility.Collapsed:Visibility.Visible;
         B<TextBlock>("UnavailableHint").Visibility=!empty&&(!a.supported||!AccountPresentation.Usable(a))?Visibility.Visible:Visibility.Collapsed;
@@ -1664,47 +2008,105 @@ internal sealed class QuotaPopup : Window
     {
         var main=MainAccount;var list=B<StackPanel>("AccountRows");
         var others=data==null?new List<QuotaAccount>():data.accounts.Where(a=>main==null||a.alias!=main.alias).ToList();
-        B<Expander>("OtherAccounts").Header="还有 "+others.Count+" 个账号";
-        B<Expander>("OtherAccounts").Visibility=others.Count==0?Visibility.Collapsed:Visibility.Visible;
-        foreach(var removed in list.Children.OfType<Expander>().Where(row=>!others.Any(a=>a.alias==(string)row.Tag)).ToList())list.Children.Remove(removed);
-        expanded.RemoveWhere(alias=>data==null||!data.accounts.Any(a=>a.alias==alias));
-        int index=0;
+        int total=data==null?0:data.accounts.Count;
+        bool manual=data!=null&&data.selection!=null&&data.selection.mode=="manual";
+        var preferred=manual?data.accounts.FirstOrDefault(a=>a.alias==data.selection.alias):null;
+        string headerText=others.Count==0?"账号池":("账号池（共 "+total+" 个"+(manual&&preferred!=null?(" · 优先 "+AccountNames.Label(preferred)):" · 自动轮询")+"）");
+        var otherExp=B<Expander>("OtherAccounts");
+        otherExp.Header=headerText;
+        otherExp.Visibility=others.Count==0?Visibility.Collapsed:Visibility.Visible;
+        if(others.Count>0&&!otherAccountsAutoExpanded&&!sub2Mode){
+            otherAccountsAutoExpanded=true;
+            otherExp.IsExpanded=true;
+        }
+        list.Children.Clear();
         foreach(var a in others){
-            var row=list.Children.OfType<Expander>().FirstOrDefault(item=>(string)item.Tag==a.alias);
-            if(row==null){
-                var heading=new Grid();heading.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});heading.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
-                var label=Text("","FontNote",false);label.Margin=new Thickness(2,0,8,0);
-                var compact=Text("","FontCaption",true);compact.MaxWidth=112;compact.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(compact,1);heading.Children.Add(label);heading.Children.Add(compact);
-                var body=new StackPanel {Margin=new Thickness(8,2,8,8)};
-                var sep=new System.Windows.Controls.Border {Height=1,Margin=new Thickness(0,0,0,4)};sep.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty,"RowStroke");body.Children.Add(sep);
-                var action=new Button {HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,6),Style=(Style)root.Resources["TonalButton"]};
-                string alias=a.alias;action.Click+=delegate {
-                    if(busy||data==null)return;
-                    var current=data.accounts.FirstOrDefault(account=>account.alias==alias);if(current==null)return;
-                    if(data.selection!=null&&AccountPresentation.Usable(current)){if(PreferAccountRequested!=null){action.Content="切换中…";PreferAccountRequested(alias);}}
-                    else if(AccountSelected!=null)AccountSelected(alias);
-                };body.Children.Add(action);
-                foreach(string name in new[]{"Quota","FiveReset","WeekReset","State","Updated"}){var line=Text("",name=="Quota"?"FontBody":"FontCaption",name!="Quota");line.Name=name;body.Children.Add(line);}
-                row=new Expander {Tag=alias,Header=heading,Content=body,IsExpanded=expanded.Contains(alias),Margin=new Thickness(0,0,0,6),Padding=new Thickness(8,2,8,2),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Stretch};
-                row.SetResourceReference(Control.FontSizeProperty,"FontNote");
-                row.SetResourceReference(Control.BackgroundProperty,"SoftBtnSurface");
-                row.Expanded+=delegate {expanded.Add(alias);};row.Collapsed+=delegate {expanded.Remove(alias);};list.Children.Insert(index,row);
-            }else if(list.Children.IndexOf(row)!=index){list.Children.Remove(row);list.Children.Insert(index,row);}
-            index++;
-            var header=(Grid)row.Header;var nameText=(TextBlock)header.Children[0];var summary=(TextBlock)header.Children[1];
-            nameText.Text=AccountNames.Label(a);nameText.ToolTip=nameText.Text;summary.Text=AccountPresentation.Summary(a);summary.ToolTip=summary.Text;
-            var details=(StackPanel)row.Content;var choose=details.Children.OfType<Button>().Single();choose.IsEnabled=!busy;
-            if(!busy||!object.Equals(choose.Content,"切换中…"))choose.Content=data.selection!=null&&AccountPresentation.Usable(a)?"优先使用并主显示":"设为主显示";
-            SetRowLine(details,"Quota",a.supported?string.Join(" · ",AccountPresentation.QuotaParts(a,false)):null).Foreground=Resource(AccountPresentation.Usable(a)?"Ink":"Muted");
-            SetRowLine(details,"FiveReset",a.supported&&a.fiveHour!=null?"五小时 "+AccountPresentation.Reset(a.fiveHour.resetAt):null);
-            SetRowLine(details,"WeekReset",a.supported&&a.weekly!=null?"周额度 "+AccountPresentation.Reset(a.weekly.resetAt):null);
-            string status=AccountPresentation.State(a),cached=AccountPresentation.CacheState(a);
-            SetRowLine(details,"State",status+(cached.Length>0?" · "+cached:""));SetRowLine(details,"Updated",AccountPresentation.Updated(a.lastSuccessAt));
+            string alias=a.alias;
+            bool usable=AccountPresentation.Usable(a);
+            bool isPinned=manual&&data.selection.alias==alias;
+
+            var card=new System.Windows.Controls.Border {
+                CornerRadius=new CornerRadius(8),
+                BorderThickness=new Thickness(1),
+                Padding=new Thickness(9,7,8,7),
+                Margin=new Thickness(0,0,0,5),
+                Cursor=Cursors.Hand,
+                ToolTip="点击切换主卡片查看此账号详情"
+            };
+            card.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty,isPinned?"StatusSurface":"RowSurface");
+            card.SetResourceReference(System.Windows.Controls.Border.BorderBrushProperty,isPinned?"StatusBorder":"RowStroke");
+            card.MouseEnter+=delegate {if(!isPinned)card.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty,"RowHover");};
+            card.MouseLeave+=delegate {card.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty,isPinned?"StatusSurface":"RowSurface");};
+            card.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){
+                var src=e.OriginalSource as DependencyObject;
+                if(src!=null&&FindAncestor<Button>(src)!=null)return;
+                if(AccountSelected!=null)AccountSelected(alias);
+            };
+
+            var rowGrid=new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
+
+            var left=new StackPanel {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)};
+            var titleRow=new StackPanel {Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+            var dot=new System.Windows.Shapes.Ellipse {Width=6,Height=6,Margin=new Thickness(0,0,5,0),VerticalAlignment=VerticalAlignment.Center};
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,usable?"Accent":"Muted");
+            titleRow.Children.Add(dot);
+            var nameText=Text(AccountNames.Label(a),"FontNote",false);
+            nameText.FontWeight=FontWeights.SemiBold;
+            nameText.MaxWidth=isPinned?132:170;
+            nameText.ToolTip=AccountNames.Label(a);
+            titleRow.Children.Add(nameText);
+            if(isPinned){
+                var pinBadge=new System.Windows.Controls.Border {CornerRadius=new CornerRadius(5),Padding=new Thickness(5,1,5,1),Margin=new Thickness(5,0,0,0),VerticalAlignment=VerticalAlignment.Center};
+                pinBadge.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty,"Accent");
+                var pinTxt=new TextBlock {Text="★ 优先",FontSize=9.5,FontWeight=FontWeights.SemiBold};
+                pinTxt.SetResourceReference(TextBlock.ForegroundProperty,"PrimaryInk");
+                pinBadge.Child=pinTxt;
+                titleRow.Children.Add(pinBadge);
+            }
+            left.Children.Add(titleRow);
+
+            string summary=AccountPresentation.Summary(a);
+            string stateStr=AccountPresentation.State(a);
+            string subLine=a.supported?(summary+" · "+stateStr):stateStr;
+            var subText=Text(subLine,"FontCaption",true);
+            subText.Margin=new Thickness(11,2,0,0);
+            subText.ToolTip=subLine;
+            left.Children.Add(subText);
+            rowGrid.Children.Add(left);
+
+            if(data.selection!=null&&(isPinned||usable)){
+                var actBtn=new Button {
+                    VerticalAlignment=VerticalAlignment.Center,
+                    Padding=new Thickness(8,3,8,3),
+                    MinHeight=24,
+                    FontSize=11,
+                    IsEnabled=!busy,
+                    Content=isPinned?"恢复自动":"设为优先",
+                    Style=(Style)root.Resources[isPinned?"ActionButton":"TonalButton"]
+                };
+                actBtn.Click+=delegate(object sender,RoutedEventArgs e){
+                    e.Handled=true;
+                    if(busy||PreferAccountRequested==null)return;
+                    actBtn.Content="切换中…";
+                    PreferAccountRequested(isPinned?null:alias);
+                };
+                Grid.SetColumn(actBtn,1);
+                rowGrid.Children.Add(actBtn);
+            }
+
+            card.Child=rowGrid;
+            list.Children.Add(card);
         }
     }
-    private TextBlock SetRowLine(StackPanel details,string name,string value)
+    private static T FindAncestor<T>(DependencyObject current) where T:DependencyObject
     {
-        var line=details.Children.OfType<TextBlock>().Single(item=>item.Name==name);line.Text=value;line.Visibility=value==null?Visibility.Collapsed:Visibility.Visible;return line;
+        for(var d=current;d!=null;d=d is Visual?VisualTreeHelper.GetParent(d):LogicalTreeHelper.GetParent(d)){
+            var match=d as T;
+            if(match!=null)return match;
+        }
+        return null;
     }
     internal void ShowSettings(){ShowPopup();if(codexActions==null)Settings(true);}
 
@@ -2183,6 +2585,7 @@ internal sealed class QuotaPopup : Window
         if(show){
             B<CheckBox>("ConfirmSwitchSetting").IsChecked=!ServiceEndpoint.SkipCodexSwitchConfirm;
             B<CheckBox>("UseSystemProxySetting").IsChecked=ServiceEndpoint.UseSystemProxy;
+            if(RefreshOfficialAccountsRequested!=null)RefreshOfficialAccountsRequested();
             var a=MainAccount;noteAlias=a==null?null:a.alias;B<TextBox>("NoteInput").Text=a==null?"":AccountNames.Note(a.alias)??"";B<TextBlock>("RawAlias").Text=a==null?"尚无账号":AccountNames.Label(a);B<Button>("SaveNoteButton").IsEnabled=a!=null;SetSettingsNotice(sub2Mode?"":"备注仅保存在这台电脑。");
         }
     }

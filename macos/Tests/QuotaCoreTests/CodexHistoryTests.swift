@@ -820,6 +820,53 @@ final class CodexHistoryTests: XCTestCase {
         }
     }
 
+    func testOfficialAccountPoolSaveSwitchPrepareNewAndRemove() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("official-pool-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func makeJWT(email: String, accountID: String, plan: String) -> String {
+            func b64url(_ s: String) -> String {
+                Data(s.utf8).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+            }
+            let h = b64url(#"{"alg":"none"}"#)
+            let p = b64url(#"{"email":"\#(email)","https://api.openai.com/auth":{"chatgpt_account_id":"\#(accountID)","chatgpt_plan_type":"\#(plan)"}}"#)
+            return "\(h).\(p).sig"
+        }
+
+        let authA = Data(#"{"auth_mode":"chatgpt","tokens":{"id_token":"\#(makeJWT(email: "alice@example.invalid", accountID: "acct-aaa", plan: "plus"))","access_token":"tok-a"}}"# .utf8)
+        let authB = Data(#"{"auth_mode":"chatgpt","tokens":{"id_token":"\#(makeJWT(email: "bob@example.invalid", accountID: "acct-bbb", plan: "pro"))","access_token":"tok-b"}}"# .utf8)
+        let proxyAuth = Data(#"{"OPENAI_API_KEY":"sk-proxy-test","auth_mode":"apikey"}"#.utf8)
+        XCTAssertNil(OfficialAccountStore.parseOfficialAuth(proxyAuth))
+
+        try authA.write(to: root.appendingPathComponent("auth.json"))
+        let first = OfficialAccountStore.list(personalHome: root)
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(first[0].label, "alice@example.invalid (Plus)")
+        let slotA = first[0].id
+
+        try OfficialAccountStore.prepareNewLogin(personalHome: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("auth.json").path))
+        XCTAssertEqual(OfficialAccountStore.list(personalHome: root).count, 1)
+
+        try authB.write(to: root.appendingPathComponent("auth.json"))
+        let both = OfficialAccountStore.list(personalHome: root)
+        XCTAssertEqual(both.count, 2)
+        let slotB = try XCTUnwrap(both.first(where: { $0.email == "bob@example.invalid" })?.id)
+
+        try OfficialAccountStore.switchTo(slotID: slotA, personalHome: root)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("auth.json")), authA)
+        let configText = try String(contentsOf: root.appendingPathComponent("config.toml"), encoding: .utf8)
+        XCTAssertTrue(configText.contains(#"cli_auth_credentials_store = "file""#))
+
+        XCTAssertTrue(try OfficialAccountStore.remove(slotID: slotB, personalHome: root))
+        let remaining = OfficialAccountStore.list(personalHome: root)
+        XCTAssertEqual(remaining.map(\.id), [slotA])
+    }
+
     private func writeChat(_ id: String, title: String, root: URL, provider: String = "openai") throws -> URL {
         let timestamp = "2024-09-13T09:00:00.000Z"
         let folder = root.appendingPathComponent("sessions/2024/09/13")

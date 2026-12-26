@@ -12,12 +12,14 @@ struct QuotaDetail: View {
     let openSettings: () -> Void
     var openCodex: () -> Void = {}
     var openOfficialCodex: () -> Void = {}
+    var openOfficialAccount: (_ slotID: String?, _ prepareNewLogin: Bool) -> Void = { _, _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 8) {
-                if Brand.cpaOnly { Image(systemName: "gauge.with.dots.needle.50percent") }
-                else { SwitchboxBrandMark(size: 22) }
+                if Brand.cpaOnly {
+                    MacSettingsIconBadge(systemName: "square.grid.2x2.fill", color: AtelierTheme.accentControl, size: 22)
+                } else { SwitchboxBrandMark(size: 22) }
                 VStack(alignment: .leading, spacing: 0.5) {
                     Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度")
                         .font(.system(size: 13, weight: .semibold))
@@ -206,6 +208,9 @@ struct QuotaDetail: View {
                             }
                         }
                     } else if let account = store.account {
+                        let isManual = store.result?.selection?.mode == "manual"
+                        let pinnedAlias = isManual ? store.result?.selection?.alias : nil
+                        let isViewingPinned = pinnedAlias == account.alias
                         AtelierCard(accented: true, spacing: 8, padding: 12) {
                             HStack(alignment: .center, spacing: 8) {
                                 Text(store.label(account)).font(.headline).lineLimit(2).textSelection(.enabled)
@@ -216,19 +221,43 @@ struct QuotaDetail: View {
                                 )
                             }
                             if (store.result?.accounts.count ?? 0) > 1 {
-                                Picker("查看账号", selection: Binding(get: { store.account?.alias ?? "" }, set: store.select)) {
-                                    ForEach(store.result?.accounts ?? []) { Text(store.label($0)).tag($0.alias) }
+                                Picker("账号池", selection: Binding(get: { store.account?.alias ?? "" }, set: store.select)) {
+                                    ForEach(store.result?.accounts ?? []) { item in
+                                        let prefix = (pinnedAlias == item.alias) ? "★ " : ""
+                                        Text("\(prefix)\(store.label(item))").tag(item.alias)
+                                    }
                                 }.controlSize(.small)
                             }
                             if store.result?.selectionSupported == true {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(store.selectionText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                    HStack(spacing: 6) {
-                                        Button(store.activity == .selecting ? "切换中…" : "优先使用并主显示") { store.preferAccount(account.alias) }.disabled(!store.canPreferAccount)
-                                            .help("更改当前 API Key 的优先调用账号；同一 Key 的其他设备也会看到此选择。临时失败仍可在授权池内回退。")
-                                        Button("恢复自动排序") { store.preferAccount(nil) }
-                                            .disabled(!store.canChangeSelection || store.result?.selection?.mode != "manual")
-                                    }.controlSize(.small)
+                                HStack(spacing: 6) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isViewingPinned ? "star.fill" : (isManual ? "star" : "arrow.triangle.branch"))
+                                            .font(.caption2)
+                                        Text(isViewingPinned ? "当前优先调用" : store.selectionText)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(isViewingPinned ? AtelierTheme.accent : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(isViewingPinned ? AtelierTheme.BannerTone.info.fill : Color.primary.opacity(0.055))
+                                    .clipShape(Capsule())
+                                    Spacer(minLength: 4)
+                                    if isViewingPinned {
+                                        Button(store.activity == .selecting ? "切换中…" : "恢复自动") {
+                                            store.preferAccount(nil)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(!store.canChangeSelection)
+                                    } else {
+                                        Button(store.activity == .selecting ? "切换中…" : "设为优先") {
+                                            store.preferAccount(account.alias)
+                                        }
+                                        .buttonStyle(AtelierPrimaryButton())
+                                        .controlSize(.small)
+                                        .disabled(!store.canPreferAccount)
+                                        .help("更改当前 API Key 的优先调用账号；同一 Key 的其他设备也会看到此选择。")
+                                    }
                                 }
                             }
                             MacHairlineDivider()
@@ -327,13 +356,36 @@ struct QuotaDetail: View {
             }
             MacHairlineDivider()
             HStack(spacing: 8) {
-                Button(action: openOfficialCodex) {
-                    Label("个人 Codex", systemImage: "macwindow")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if store.officialAccounts.isEmpty {
+                    Button(action: openOfficialCodex) {
+                        Label("个人 Codex", systemImage: "macwindow")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(MacHoverMenuButtonStyle())
+                    .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
+                } else {
+                    Menu {
+                        ForEach(store.officialAccounts) { slot in
+                            Button {
+                                openOfficialAccount(slot.id, false)
+                            } label: {
+                                Text(slot.isActive ? "★ \(slot.label)（上次使用）" : slot.label)
+                            }
+                        }
+                        Divider()
+                        Button("登录新官方账号…") {
+                            openOfficialAccount(nil, true)
+                        }
+                    } label: {
+                        Label("个人 Codex", systemImage: "macwindow")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("一键切回已保存的官方 ChatGPT 账号（免重登），或登录新账号。")
                 }
-                .buttonStyle(MacHoverMenuButtonStyle())
-                .help("用 ChatGPT 登录官方 Codex。已登录时直接进入。")
                 Spacer()
                 if !store.memberMode {
                     Button {
@@ -533,6 +585,7 @@ struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let closeSettings: () -> Void
     var openQuota: () -> Void = {}
+    var openOfficialAccount: (_ slotID: String?, _ prepareNewLogin: Bool) -> Void = { _, _ in }
     @AppStorage("confirmCodexLaunch", store: Brand.defaults) private var confirmCodexLaunch = true
     @State private var server = ""
     @State private var key = ""
@@ -568,8 +621,9 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                if Brand.cpaOnly { Image(systemName: "gauge.with.dots.needle.50percent").font(.title) }
-                else { SwitchboxBrandMark(size: 36) }
+                if Brand.cpaOnly {
+                    MacSettingsIconBadge(systemName: "square.grid.2x2.fill", color: AtelierTheme.accentControl, size: 36)
+                } else { SwitchboxBrandMark(size: 36) }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
                         Text(Brand.title)
@@ -695,6 +749,57 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("官方 ChatGPT 账号（免重登切换）") {
+                    if store.officialAccounts.isEmpty {
+                        HStack(spacing: 10) {
+                            MacSettingsIconBadge(systemName: "person.crop.circle.badge.plus", color: AtelierTheme.accentControl)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("暂无已保存的官方账号")
+                                Text("登录官方 Codex 后自动归档登录态，切回时无需重新浏览器登录")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("打开官方") {
+                                openOfficialAccount(nil, false)
+                            }
+                            .controlSize(.small)
+                        }
+                    } else {
+                        ForEach(store.officialAccounts) { slot in
+                            HStack(spacing: 10) {
+                                MacSettingsIconBadge(systemName: slot.isActive ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle", color: AtelierTheme.accentControl)
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(slot.label).lineLimit(1)
+                                    Text(slot.isActive ? "最近使用的官方账号" : "已保存登录态 · 点击一键切回")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("切回打开") {
+                                    openOfficialAccount(slot.id, false)
+                                }
+                                .buttonStyle(AtelierPrimaryButton())
+                                .controlSize(.small)
+                                Button {
+                                    store.removeOfficialAccount(slot.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("移除本地保存的登录态")
+                            }
+                        }
+                        HStack {
+                            Spacer()
+                            Button("+ 登录新官方账号") {
+                                openOfficialAccount(nil, true)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
                 Section("版本与更新") {
                     HStack(alignment: .center, spacing: 10) {
                         MacSettingsIconBadge(systemName: "arrow.triangle.2.circlepath.circle.fill", color: AtelierTheme.accentControl)
@@ -706,7 +811,7 @@ struct SettingsView: View {
                                 } else if let newer = store.availableUpdateVersion {
                                     Text("发现新版本 v\(newer)，点击立即更新并重启")
                                 } else {
-                                    Text("检查 Switchbox 额度助手新版本")
+                                    Text("检查 \(Brand.name) 额度助手新版本")
                                 }
                             }
                             .font(.caption)
@@ -741,21 +846,50 @@ struct SettingsView: View {
                             .disabled(store.checkingUpdate || store.memberSigningIn)
                         }
                     }
-                    if store.updateFallbackToWeb, let url = URL(string: store.origin + "/mac") {
-                        Link(destination: url) {
-                            Label("无法原地替换，前往网页手动下载", systemImage: "arrow.up.right.square")
-                                .font(.callout)
+                    if store.updateFallbackToWeb {
+                        let fallbackURL = store.memberMode ? URL(string: store.origin + "/mac") : CpaPublicReleaseUpdater.releasesWebURL
+                        if let url = fallbackURL {
+                            Link(destination: url) {
+                                Label("无法原地替换，前往网页手动下载", systemImage: "arrow.up.right.square")
+                                    .font(.callout)
+                            }
                         }
                     }
                 }
 
                 if !member, let account = store.account {
-                    Section("账号显示与备注") {
+                    let isManual = store.result?.selection?.mode == "manual"
+                    let pinnedAlias = isManual ? store.result?.selection?.alias : nil
+                    let isViewingPinned = pinnedAlias == account.alias
+                    Section("账号调用与备注") {
                         Picker("主显示账号", selection: Binding(get: { account.alias }, set: { store.select($0); editNote($0) })) {
-                            ForEach(store.result?.accounts ?? []) { Text(store.label($0)).tag($0.alias) }
+                            ForEach(store.result?.accounts ?? []) { item in
+                                Text((pinnedAlias == item.alias ? "★ " : "") + store.label(item)).tag(item.alias)
+                            }
                         }
-                        Text("此选择仅切换显示。优先调用及恢复自动排序请在菜单栏详情中操作。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if store.result?.selectionSupported == true {
+                            HStack(spacing: 8) {
+                                Text(store.selectionText)
+                                    .font(.caption)
+                                    .foregroundStyle(isManual ? AtelierTheme.accent : .secondary)
+                                Spacer()
+                                if isViewingPinned {
+                                    Button("恢复自动排序") { store.preferAccount(nil) }
+                                        .controlSize(.small)
+                                        .disabled(!store.canChangeSelection)
+                                } else {
+                                    Button("优先使用此账号") { store.preferAccount(account.alias) }
+                                        .buttonStyle(AtelierPrimaryButton())
+                                        .controlSize(.small)
+                                        .disabled(!store.canPreferAccount)
+                                    if isManual {
+                                        Button("恢复自动") { store.preferAccount(nil) }
+                                            .controlSize(.small)
+                                            .disabled(!store.canChangeSelection)
+                                    }
+                                }
+                            }
+                        }
                         LabeledContent("备注对象") {
                             HStack(spacing: 8) {
                                 Text(noteName).font(.callout).foregroundStyle(.secondary).lineLimit(1)

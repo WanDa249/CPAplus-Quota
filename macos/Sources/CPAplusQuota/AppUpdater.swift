@@ -44,6 +44,27 @@ enum AppUpdater {
         save: (String) throws -> Void,
         onStatus: @MainActor @escaping (String) -> Void
     ) async throws {
+        try await runUpdateFlow(filename: asset.filename, version: asset.version, onStatus: onStatus) { zipURL in
+            try await client.downloadMacRelease(asset, to: zipURL, load: load, save: save)
+        }
+    }
+
+    static func downloadExtractAndReplacePublic(
+        asset: CpaPublicReleaseUpdater.PublicReleaseAsset,
+        userAgentVersion: String,
+        onStatus: @MainActor @escaping (String) -> Void
+    ) async throws {
+        try await runUpdateFlow(filename: asset.filename, version: asset.version, onStatus: onStatus) { zipURL in
+            try await CpaPublicReleaseUpdater.downloadRelease(asset, to: zipURL, userAgentVersion: userAgentVersion)
+        }
+    }
+
+    private static func runUpdateFlow(
+        filename: String,
+        version: String,
+        onStatus: @MainActor @escaping (String) -> Void,
+        download: (URL) async throws -> Void
+    ) async throws {
         let targetURL = try validateInstallTarget()
         let fileManager = FileManager.default
         let tempRoot = fileManager.temporaryDirectory.appendingPathComponent("switchbox-update-" + UUID().uuidString, isDirectory: true)
@@ -55,12 +76,12 @@ enum AppUpdater {
             }
         }
 
-        let zipURL = tempRoot.appendingPathComponent(asset.filename)
+        let zipURL = tempRoot.appendingPathComponent(filename)
         let extractDir = tempRoot.appendingPathComponent("extract", isDirectory: true)
         try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
-        await onStatus("正在下载并校验 v\(asset.version)…")
-        try await client.downloadMacRelease(asset, to: zipURL, load: load, save: save)
+        await onStatus("正在下载并校验 v\(version)…")
+        try await download(zipURL)
 
         await onStatus("正在解压并验证安装包…")
         try runTool("/usr/bin/ditto", arguments: ["-xk", zipURL.path, extractDir.path], failure: .unzipFailed)

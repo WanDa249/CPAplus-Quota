@@ -19,6 +19,7 @@ internal sealed class QuotaForm : Form
     private int codexStatusVersion;
     private bool codexStatusError,codexBusy,codexCancelable,deviceRecovery,teamWelcome;
     private CodexRunMode codexRunMode=CodexRunMode.Stopped;
+    private System.Collections.Generic.List<OfficialAccountSlot> officialAccounts=new System.Collections.Generic.List<OfficialAccountSlot>();
     private string availableUpdateVersion,updateStatusMessage;
     private bool checkingUpdate,updatingApp;
     private int? updateProgressPercent;
@@ -32,6 +33,8 @@ internal sealed class QuotaForm : Form
     internal event Action<string,bool> KeySaveRequested;
     internal event Action<int,long> CodexSetupRequested;
     internal event Action PersonalCodexRequested,Sub2CodexRequested,CodexHistoryRequested,EnableBrowserConnectionRequested;
+    internal event Action<string> OfficialAccountSwitchRequested,RemoveOfficialAccountRequested;
+    internal event Action AddOfficialAccountRequested,RefreshOfficialAccountsRequested;
     internal event Action OfficialDeviceLoginRequested,OpenLegacyHistoryRequested,OpenIndependentChatRequested,RecoverHistoryRequested,RebindDeviceRequested,OpenTeamCliRequested;
     internal event Action OpenDefaultCodexRequested,ConfigureCodexAddressRequested;
     internal event Action CancelCodexRequested;
@@ -58,6 +61,10 @@ internal sealed class QuotaForm : Form
         popup.RebindDeviceRequested+=delegate {if(RebindDeviceRequested!=null)RebindDeviceRequested();};
         popup.OpenTeamCliRequested+=delegate {if(OpenTeamCliRequested!=null)OpenTeamCliRequested();};
         popup.PersonalCodexRequested+=delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();};
+        popup.OfficialAccountSwitchRequested+=delegate(string slotId) {if(OfficialAccountSwitchRequested!=null)OfficialAccountSwitchRequested(slotId);};
+        popup.AddOfficialAccountRequested+=delegate {if(AddOfficialAccountRequested!=null)AddOfficialAccountRequested();};
+        popup.RemoveOfficialAccountRequested+=delegate(string slotId) {if(RemoveOfficialAccountRequested!=null)RemoveOfficialAccountRequested(slotId);};
+        popup.RefreshOfficialAccountsRequested+=delegate {if(RefreshOfficialAccountsRequested!=null)RefreshOfficialAccountsRequested();};
         popup.OfficialDeviceLoginRequested+=delegate {if(OfficialDeviceLoginRequested!=null)OfficialDeviceLoginRequested();};
         popup.Sub2CodexRequested+=delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();};
         popup.CodexHistoryRequested+=delegate {if(CodexHistoryRequested!=null)CodexHistoryRequested();};
@@ -90,6 +97,7 @@ internal sealed class QuotaForm : Form
         popup.SetDeviceRecovery(deviceRecovery);
         popup.SetTeamWelcome(teamWelcome);
         popup.SetCodexRunMode(codexRunMode);
+        popup.SetOfficialAccounts(officialAccounts);
         popup.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage,updatingApp,updateProgressPercent);
     }
     internal void ShowSettings(){EnsurePopup();popup.ShowSettings();}
@@ -117,6 +125,10 @@ internal sealed class QuotaForm : Form
     internal void SetCodexCancelable(bool value){codexCancelable=value;if(popup!=null)popup.SetCodexCancelable(value);}
     internal void SetTeamWelcome(bool value){teamWelcome=value;if(popup!=null)popup.SetTeamWelcome(value);}
     internal void SetCodexRunMode(CodexRunMode mode){codexRunMode=mode;if(popup!=null)popup.SetCodexRunMode(mode);}
+    internal void SetOfficialAccounts(System.Collections.Generic.List<OfficialAccountSlot> slots){
+        officialAccounts=slots??new System.Collections.Generic.List<OfficialAccountSlot>();
+        if(popup!=null)popup.SetOfficialAccounts(officialAccounts);
+    }
     internal void SetUpdateState(string availableVersion,bool checking,string statusMessage,bool updating=false,int? progressPercent=null){
         availableUpdateVersion=availableVersion;checkingUpdate=checking;updateStatusMessage=statusMessage;updatingApp=updating;updateProgressPercent=progressPercent;
         if(popup!=null)popup.SetUpdateState(availableVersion,checking,statusMessage,updating,progressPercent);

@@ -1,7 +1,205 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+internal sealed class CpaPublicRelease
+{
+    internal string Version { get; set; }
+    internal string AssetName { get; set; }
+    internal string DownloadUrl { get; set; }
+    internal string ChecksumsUrl { get; set; }
+}
+
+internal static class CpaPublicUpdater
+{
+    internal const string ReleasesApiUrl = "https://api.github.com/repos/WanDa249/CPAplus-Quota/releases?per_page=20";
+    internal const string ReleasesWebUrl = "https://github.com/WanDa249/CPAplus-Quota/releases";
+    private const string TagPrefix = "cpa-windows-v";
+
+    internal static bool IsAllowedDownloadUri(Uri uri)
+    {
+        if (uri == null || !uri.IsAbsoluteUri) return false;
+        if (!String.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!String.IsNullOrEmpty(uri.UserInfo)) return false;
+        string host = (uri.Host ?? "").ToLowerInvariant();
+        return host == "github.com" || host == "api.github.com" ||
+               host == "objects.githubusercontent.com" ||
+               host.EndsWith(".githubusercontent.com", StringComparison.Ordinal);
+    }
+
+    internal static CpaPublicRelease ParseLatestWindowsRelease(string releasesJson)
+    {
+        if (String.IsNullOrWhiteSpace(releasesJson)) return null;
+        object parsed;
+        try { parsed = new JavaScriptSerializer().DeserializeObject(releasesJson); }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+
+        var list = parsed as object[];
+        if (list == null) return null;
+        CpaPublicRelease best = null;
+        foreach (object itemObj in list) {
+            var item = itemObj as Dictionary<string, object>;
+            if (item == null) continue;
+            object draftObj;
+            if (item.TryGetValue("draft", out draftObj) && draftObj is bool && (bool)draftObj) continue;
+            object tagObj;
+            string tag = item.TryGetValue("tag_name", out tagObj) ? (tagObj as string) : null;
+            if (String.IsNullOrWhiteSpace(tag) || !tag.StartsWith(TagPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            string version = tag.Substring(TagPrefix.Length).Trim();
+            if (version.Length == 0) continue;
+
+            object assetsObj;
+            var assets = item.TryGetValue("assets", out assetsObj) ? (assetsObj as object[]) : null;
+            if (assets == null) continue;
+
+            string expectedAsset = "CPAplusQuota-" + version + ".exe";
+            string downloadUrl = null;
+            string checksumsUrl = null;
+            foreach (object assetObj in assets) {
+                var asset = assetObj as Dictionary<string, object>;
+                if (asset == null) continue;
+                object nameObj, urlObj;
+                string name = asset.TryGetValue("name", out nameObj) ? (nameObj as string) : null;
+                string url = asset.TryGetValue("browser_download_url", out urlObj) ? (urlObj as string) : null;
+                if (String.IsNullOrEmpty(name) || String.IsNullOrEmpty(url)) continue;
+                Uri uri;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !IsAllowedDownloadUri(uri)) continue;
+                if (String.Equals(name, expectedAsset, StringComparison.OrdinalIgnoreCase)) downloadUrl = url;
+                else if (String.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)) checksumsUrl = url;
+            }
+            if (downloadUrl == null) continue;
+            if (best == null || Sub2QuotaApi.IsNewerVersion(version, best.Version)) {
+                best = new CpaPublicRelease {
+                    Version = version,
+                    AssetName = expectedAsset,
+                    DownloadUrl = downloadUrl,
+                    ChecksumsUrl = checksumsUrl
+                };
+            }
+        }
+        return best;
+    }
+
+    internal static string ParseSha256ForFile(string checksumsText, string filename)
+    {
+        if (String.IsNullOrWhiteSpace(checksumsText) || String.IsNullOrWhiteSpace(filename)) return null;
+        foreach (string line in Regex.Split(checksumsText, "\r\n|\n")) {
+            var match = Regex.Match(line.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+            if (!match.Success) continue;
+            string listed = match.Groups[2].Value.Trim();
+            if (String.Equals(listed, filename, StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(Path.GetFileName(listed), filename, StringComparison.OrdinalIgnoreCase))
+                return match.Groups[1].Value.ToLowerInvariant();
+        }
+        return null;
+    }
+
+    private static HttpRequestMessage CreatePublicRequest(Uri uri, bool acceptJson)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        req.Headers.TryAddWithoutValidation("User-Agent", "CPAplusQuota/" + UiFonts.AppVersion);
+        if (acceptJson) req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+        req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+        return req;
+    }
+
+    private static async Task<HttpResponseMessage> SendWithAllowedRedirectsAsync(HttpClient client, Uri initialUri, bool acceptJson, CancellationToken cancellation)
+    {
+        Uri current = initialUri;
+        for (int hop = 0; hop < 6; hop++) {
+            if (!IsAllowedDownloadUri(current))
+                throw new InvalidOperationException("更新地址不在受信任的 GitHub 域名白名单内，已取消下载。");
+            using (var req = CreatePublicRequest(current, acceptJson)) {
+                var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellation);
+                int code = (int)response.StatusCode;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    var loc = response.Headers.Location;
+                    response.Dispose();
+                    if (loc == null) throw new HttpRequestException("更新跳转缺少目标地址。");
+                    current = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                    continue;
+                }
+                return response;
+            }
+        }
+        throw new HttpRequestException("更新跳转次数过多。");
+    }
+
+    internal static async Task<CpaPublicRelease> FetchLatestWindowsReleaseAsync(CancellationToken cancellation)
+    {
+        using (var handler = ServiceEndpoint.CreateHttpHandler())
+        using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) })
+        using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(ReleasesApiUrl), true, cancellation)) {
+            response.EnsureSuccessStatusCode();
+            string body = await response.Content.ReadAsStringAsync();
+            return ParseLatestWindowsRelease(body);
+        }
+    }
+
+    internal static async Task DownloadReleaseAsync(CpaPublicRelease release, string destinationPath, Action<int> onProgress, CancellationToken cancellation)
+    {
+        if (release == null || String.IsNullOrWhiteSpace(release.DownloadUrl))
+            throw new InvalidOperationException("未找到可用的公开更新包。");
+        string expectedSha256 = null;
+        if (!String.IsNullOrWhiteSpace(release.ChecksumsUrl)) {
+            using (var handler = ServiceEndpoint.CreateHttpHandler())
+            using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) })
+            using (var resp = await SendWithAllowedRedirectsAsync(client, new Uri(release.ChecksumsUrl), false, cancellation)) {
+                if (resp.IsSuccessStatusCode) {
+                    string sums = await resp.Content.ReadAsStringAsync();
+                    expectedSha256 = ParseSha256ForFile(sums, release.AssetName);
+                }
+            }
+        }
+
+        using (var handler = ServiceEndpoint.CreateHttpHandler())
+        using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) })
+        using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(release.DownloadUrl), false, cancellation)) {
+            response.EnsureSuccessStatusCode();
+            long? totalBytes = response.Content.Headers.ContentLength;
+            long copied = 0;
+            int lastPercent = -1;
+            using (var sha = SHA256.Create())
+            using (var source = await response.Content.ReadAsStreamAsync())
+            using (var target = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
+                byte[] buffer = new byte[65536];
+                int read;
+                while ((read = await source.ReadAsync(buffer, 0, buffer.Length, cancellation)) > 0) {
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                    await target.WriteAsync(buffer, 0, read, cancellation);
+                    copied += read;
+                    if (onProgress != null && totalBytes.HasValue && totalBytes.Value > 0) {
+                        int pct = (int)Math.Min(100, (copied * 100L) / totalBytes.Value);
+                        if (pct != lastPercent) {
+                            lastPercent = pct;
+                            onProgress(pct);
+                        }
+                    }
+                }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                await target.FlushAsync(cancellation);
+                if (totalBytes.HasValue && totalBytes.Value > 0 && copied != totalBytes.Value)
+                    throw new InvalidDataException("更新文件下载不完整，请重试。");
+                if (!String.IsNullOrEmpty(expectedSha256)) {
+                    var sb = new StringBuilder(64);
+                    foreach (byte b in sha.Hash) sb.Append(b.ToString("x2"));
+                    if (!String.Equals(sb.ToString(), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("更新文件 SHA-256 校验失败，已取消安装。");
+                }
+            }
+        }
+    }
+}
 
 internal static class AppSelfUpdater
 {

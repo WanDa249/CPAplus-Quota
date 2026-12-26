@@ -133,7 +133,7 @@ internal sealed class TaskbarStrip : Form
         if(a.weekly!=null)text.Append("\n"+(a.personalQuota?a.quotaPeriod:"周额度")+"重置 "+Theme.Time(a.weekly.resetAt));
         if(a.personalQuota&&!string.IsNullOrEmpty(a.quotaNote))text.Append("\n"+a.quotaNote);
         text.Append("\n最近成功 "+Theme.Time(a.lastSuccessAt)+(a.personalQuota?"\n点击查看团队额度和账本。":"\n点击查看全部绑定账号；滚轮切换显示账号。"));
-        text.Append("\n颜色：高于50%绿，高于20%至50%黄，20%及以下红；小圆点表示状态需注意。");
+        text.Append(Brand.CpaOnly?"\n颜色：高于50%蓝，高于20%至50%黄，20%及以下红；小圆点表示状态需注意。":"\n颜色：高于50%绿，高于20%至50%黄，20%及以下红；小圆点表示状态需注意。");
         tooltip.SetToolTip(this,text.ToString());lastText=null;
     }
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -166,6 +166,7 @@ internal sealed class TaskbarStrip : Form
         double displayed=Math.Round(remaining.Value);
         if(displayed<=20)return light?GdiColor.FromArgb(184,50,39):GdiColor.FromArgb(232,113,102);
         if(displayed<=50)return light?GdiColor.FromArgb(168,93,12):GdiColor.FromArgb(229,169,76);
+        if(Brand.CpaOnly)return light?GdiColor.FromArgb(0,103,192):GdiColor.FromArgb(96,205,255);
         return light?GdiColor.FromArgb(27,77,62):GdiColor.FromArgb(92,194,158);
     }
     private static MediaColor ToMedia(GdiColor c){return MediaColor.FromArgb(c.A,c.R,c.G,c.B);}

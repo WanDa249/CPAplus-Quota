@@ -202,11 +202,58 @@ internal static class ModelCatalogRegressionTest
                 "ProfileDesktopLaunch must not set CODEX_ELECTRON_USER_DATA_PATH");
             Assert(profileStart.EnvironmentVariables["CODEX_HOME"] == freshHome,
                 "ProfileDesktopLaunch must set CODEX_HOME");
+
+            // 16. Multi-account official ChatGPT login pool: JWT parse, auto-capture, switch, add-new, remove
+            string poolHome = Path.Combine(tempDir, "official-pool");
+            Directory.CreateDirectory(poolHome);
+            Func<string, string, string, string> makeJwt = (em, acctId, planType) => {
+                string headerB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"alg\":\"none\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                string payloadJson = "{\"email\":\"" + em + "\",\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"" + acctId + "\",\"chatgpt_plan_type\":\"" + planType + "\"}}";
+                string payloadB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                return headerB64 + "." + payloadB64 + ".sig";
+            };
+            string authA = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"" + makeJwt("alice@example.invalid", "acct-aaa-1111", "plus") + "\",\"access_token\":\"tok-a\"}}\n";
+            string authB = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"" + makeJwt("bob@example.invalid", "acct-bbb-2222", "pro") + "\",\"access_token\":\"tok-b\"}}\n";
+            string proxyApikey = CodexDefaultProfile.RenderAuthJson("sk-proxy-synthetic");
+            string dummyId, dummyLabel, dummyEmail, dummyPlan;
+            Assert(!CodexDefaultProfile.TryParseOfficialAuth(Encoding.UTF8.GetBytes(proxyApikey), out dummyId, out dummyLabel, out dummyEmail, out dummyPlan),
+                "TryParseOfficialAuth must reject apikey auth.json");
+
+            File.WriteAllText(Path.Combine(poolHome, "auth.json"), authA, new UTF8Encoding(false));
+            // Switch Official A -> Proxy (auto-archives A into official-accounts)
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(poolHome, "sk-cpa-pool-1",
+                cfg => CodexDefaultProfile.Team(cfg, "gpt-5.4", "https://cpa.example.invalid/v1", false, Path.Combine(poolHome, "sub2-team.models.json")));
+            var slotsAfterProxy = CodexDefaultProfile.ListOfficialAccounts(poolHome);
+            Assert(slotsAfterProxy.Count == 1 && slotsAfterProxy[0].Label == "alice@example.invalid (Plus)",
+                "Expected 1 archived official slot for Alice, got " + slotsAfterProxy.Count);
+            string slotA = slotsAfterProxy[0].Id;
+
+            // Prepare new official login (clears active auth.json, preserves Alice slot)
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(poolHome, null, null, true);
+            Assert(!File.Exists(Path.Combine(poolHome, "auth.json")), "prepareNewLogin should clear active auth.json");
+            Assert(CodexDefaultProfile.ListOfficialAccounts(poolHome).Count == 1, "prepareNewLogin must preserve saved official slots");
+
+            // Simulate user logging in as Official B
+            File.WriteAllText(Path.Combine(poolHome, "auth.json"), authB, new UTF8Encoding(false));
+            var slotsBoth = CodexDefaultProfile.ListOfficialAccounts(poolHome);
+            Assert(slotsBoth.Count == 2, "Expected 2 saved official slots (Alice & Bob), got " + slotsBoth.Count);
+            string slotB = slotsBoth.Find(s => s.Email == "bob@example.invalid").Id;
+            Assert(slotsBoth.Find(s => s.Id == slotB).Label == "bob@example.invalid (Pro)", "Unexpected Bob label");
+
+            // One-click switch from Official B -> Official A (without losing B)
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(poolHome, null, slotA, false);
+            Assert(File.ReadAllText(Path.Combine(poolHome, "auth.json")) == authA, "Switching to slotA did not restore exact Alice auth.json");
+            Assert(CodexDefaultProfile.ListOfficialAccounts(poolHome).Count == 2, "Switching to slotA must preserve slotB");
+
+            // Remove slotB
+            Assert(CodexDefaultProfile.RemoveOfficialAccount(poolHome, slotB), "RemoveOfficialAccount failed for slotB");
+            var slotsFinal = CodexDefaultProfile.ListOfficialAccounts(poolHome);
+            Assert(slotsFinal.Count == 1 && slotsFinal[0].Id == slotA, "Expected only slotA remaining after removing slotB");
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (15/15)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (16/16)");
         return 0;
     }
 }

@@ -455,3 +455,163 @@ public final class MemberAPI {
         }
     }
 }
+
+public enum CpaPublicReleaseUpdater {
+    public static let releasesAPIURL = URL(string: "https://api.github.com/repos/WanDa249/CPAplus-Quota/releases?per_page=20")!
+    public static let releasesWebURL = URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases")!
+    private static let tagPrefix = "cpa-macos-v"
+
+    public struct PublicReleaseAsset: Equatable, Sendable {
+        public let version: String
+        public let filename: String
+        public let downloadURL: URL
+        public let checksumsURL: URL?
+
+        public init(version: String, filename: String, downloadURL: URL, checksumsURL: URL?) {
+            self.version = version
+            self.filename = filename
+            self.downloadURL = downloadURL
+            self.checksumsURL = checksumsURL
+        }
+    }
+
+    private final class AllowedHostRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            if let url = request.url, CpaPublicReleaseUpdater.isAllowedDownloadURL(url) {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    public static func isAllowedDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        return host == "github.com" || host == "api.github.com" ||
+               host == "objects.githubusercontent.com" ||
+               host.hasSuffix(".githubusercontent.com")
+    }
+
+    public static func parseSHA256(from checksumsText: String, filename: String) -> String? {
+        let pattern = #"^([0-9a-fA-F]{64})\s+\*?(.+)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        for rawLine in checksumsText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let range = NSRange(line.startIndex..<line.endIndex, in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  match.numberOfRanges >= 3,
+                  let hashRange = Range(match.range(at: 1), in: line),
+                  let nameRange = Range(match.range(at: 2), in: line) else { continue }
+            let listed = String(line[nameRange]).trimmingCharacters(in: .whitespaces)
+            let listedBase = (listed as NSString).lastPathComponent
+            if listed.caseInsensitiveCompare(filename) == .orderedSame ||
+                listedBase.caseInsensitiveCompare(filename) == .orderedSame {
+                return String(line[hashRange]).lowercased()
+            }
+        }
+        return nil
+    }
+
+    public static func parseLatestMacRelease(from releasesJSON: Data) -> PublicReleaseAsset? {
+        guard let array = try? JSONSerialization.jsonObject(with: releasesJSON) as? [[String: Any]] else { return nil }
+        var best: PublicReleaseAsset?
+        for item in array {
+            if (item["draft"] as? Bool) == true { continue }
+            guard let tag = item["tag_name"] as? String,
+                  tag.lowercased().hasPrefix(tagPrefix) else { continue }
+            let version = String(tag.dropFirst(tagPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !version.isEmpty,
+                  let assets = item["assets"] as? [[String: Any]] else { continue }
+            let expectedAsset = "CPAplusQuota-\(version)-macos-universal-UNSIGNED.zip"
+            var downloadURL: URL?
+            var checksumsURL: URL?
+            for asset in assets {
+                guard let name = asset["name"] as? String,
+                      let rawURL = asset["browser_download_url"] as? String,
+                      let url = URL(string: rawURL),
+                      isAllowedDownloadURL(url) else { continue }
+                if name.caseInsensitiveCompare(expectedAsset) == .orderedSame {
+                    downloadURL = url
+                } else if name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame {
+                    checksumsURL = url
+                }
+            }
+            guard let downloadURL else { continue }
+            let candidate = PublicReleaseAsset(version: version, filename: expectedAsset, downloadURL: downloadURL, checksumsURL: checksumsURL)
+            if let current = best {
+                if MemberAPI.isNewerVersion(candidate.version, than: current.version) { best = candidate }
+            } else {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config, delegate: AllowedHostRedirectDelegate(), delegateQueue: nil)
+    }
+
+    public static func fetchLatestMacRelease(userAgentVersion: String = "0.1", session: URLSession? = nil) async throws -> PublicReleaseAsset? {
+        let owned = session == nil
+        let activeSession = session ?? makeSession()
+        defer { if owned { activeSession.invalidateAndCancel() } }
+        var request = URLRequest(url: releasesAPIURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await activeSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(http.statusCode, QuotaAPI.retryDelay(http.value(forHTTPHeaderField: "Retry-After")))
+        }
+        return parseLatestMacRelease(from: data)
+    }
+
+    public static func downloadRelease(_ asset: PublicReleaseAsset, to destinationURL: URL,
+                                       userAgentVersion: String = "0.1", session: URLSession? = nil) async throws {
+        guard isAllowedDownloadURL(asset.downloadURL),
+              !asset.filename.isEmpty,
+              !asset.filename.contains("/"),
+              !asset.filename.contains("..") else { throw APIError.invalidResponse }
+        let owned = session == nil
+        let activeSession = session ?? makeSession()
+        defer { if owned { activeSession.invalidateAndCancel() } }
+
+        var expectedSHA: String?
+        if let sumsURL = asset.checksumsURL, isAllowedDownloadURL(sumsURL) {
+            var sumsReq = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            sumsReq.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (sumsData, sumsResp) = try? await activeSession.data(for: sumsReq),
+               let http = sumsResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                expectedSHA = parseSHA256(from: String(decoding: sumsData, as: UTF8.self), filename: asset.filename)
+            }
+        }
+
+        var request = URLRequest(url: asset.downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+        request.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await activeSession.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw APIError.invalidResponse
+        }
+        #if canImport(CryptoKit)
+        if let expectedSHA {
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == expectedSHA.lowercased() else {
+                try? FileManager.default.removeItem(at: destinationURL)
+                throw APIError.invalidResponse
+            }
+        }
+        #endif
+        try data.write(to: destinationURL, options: .atomic)
+    }
+}

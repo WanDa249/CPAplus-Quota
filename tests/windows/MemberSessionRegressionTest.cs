@@ -207,6 +207,29 @@ internal static class MemberSessionRegressionTest
 
             AppSelfUpdater.HandleStartupArgs(new[] { "--cleanup-old", backup }, copyOld);
             Check(!System.IO.File.Exists(backup), "startup cleanup deletes old sibling backup");
+
+            // CPA public GitHub Releases updater parser & redirect host allowlist
+            string fakeReleases = "[" +
+                "{\"tag_name\":\"cpa-windows-v0.1.9-beta\",\"draft\":false,\"assets\":[{\"name\":\"CPAplusQuota-0.1.9-beta.exe\",\"browser_download_url\":\"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-windows-v0.1.9-beta/CPAplusQuota-0.1.9-beta.exe\"}]}," +
+                "{\"tag_name\":\"cpa-windows-v0.1.99-beta\",\"draft\":true,\"assets\":[{\"name\":\"CPAplusQuota-0.1.99-beta.exe\",\"browser_download_url\":\"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-windows-v0.1.99-beta/CPAplusQuota-0.1.99-beta.exe\"}]}," +
+                "{\"tag_name\":\"cpa-windows-v0.1.10-beta\",\"draft\":false,\"assets\":[{\"name\":\"CPAplusQuota-0.1.10-beta.exe\",\"browser_download_url\":\"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-windows-v0.1.10-beta/CPAplusQuota-0.1.10-beta.exe\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-windows-v0.1.10-beta/SHA256SUMS.txt\"}]}," +
+                "{\"tag_name\":\"cpa-macos-v0.2.0-beta\",\"draft\":false,\"assets\":[{\"name\":\"CPAplusQuota-0.2.0-beta-macos-universal-UNSIGNED.zip\",\"browser_download_url\":\"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-macos-v0.2.0-beta/CPAplusQuota-0.2.0-beta-macos-universal-UNSIGNED.zip\"}]}" +
+            "]";
+            var parsedRel = CpaPublicUpdater.ParseLatestWindowsRelease(fakeReleases);
+            Check(parsedRel != null && parsedRel.Version == "0.1.10-beta" && parsedRel.AssetName == "CPAplusQuota-0.1.10-beta.exe" && parsedRel.ChecksumsUrl != null,
+                "CPA public release parser selects highest non-draft cpa-windows-v* release");
+            string fakeSums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  CPAplusQuota-0.1.9-beta.exe\n" +
+                              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *CPAplusQuota-0.1.10-beta.exe\n";
+            Check(CpaPublicUpdater.ParseSha256ForFile(fakeSums, "CPAplusQuota-0.1.10-beta.exe") == new string('b', 64),
+                "CPA public SHA256SUMS parser extracts matching asset hash");
+            Check(CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://github.com/WanDa249/CPAplus-Quota/releases/download/v1/a.exe")),
+                "github.com HTTPS download URL allowed");
+            Check(CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://release-assets.githubusercontent.com/github-production-release-asset/123")),
+                "githubusercontent.com HTTPS download URL allowed");
+            Check(!CpaPublicUpdater.IsAllowedDownloadUri(new Uri("http://github.com/a.exe")) &&
+                  !CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://evil.example.invalid/a.exe")) &&
+                  !CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://user:pass@github.com/a.exe")),
+                "non-HTTPS, non-GitHub, and userinfo URLs rejected");
         } finally {
             try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch (System.IO.IOException) { }
         }

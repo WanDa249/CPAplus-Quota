@@ -74,7 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = NSHostingController(rootView: QuotaDetail(
             store: store, openSettings: { [weak self] in self?.showSettings() },
             openCodex: { [weak self] in self?.showCodex() },
-            openOfficialCodex: { [weak self] in self?.openOfficialCodex() }))
+            openOfficialCodex: { [weak self] in self?.openOfficialCodex() },
+            openOfficialAccount: { [weak self] slotID, prepareNew in self?.openOfficialCodex(slotID: slotID, prepareNewLogin: prepareNew) }))
         changes = store.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -264,12 +265,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: SettingsView(
                 store: store, closeSettings: { [weak window] in window?.performClose(nil) },
-                openQuota: { [weak self] in self?.showQuota() }))
+                openQuota: { [weak self] in self?.showQuota() },
+                openOfficialAccount: { [weak self] slotID, prepareNew in self?.openOfficialCodex(slotID: slotID, prepareNewLogin: prepareNew) }))
             window.center()
             settings = window
         }
         NSApp.activate(ignoringOtherApps: true)
         settings?.makeKeyAndOrderFront(nil)
+        store.refreshOfficialAccounts()
         store.read(force: true)
     }
     private func confirmLaunch(title: String, detail: String) -> Bool {
@@ -288,23 +291,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return true
     }
-    private func openOfficialCodex() {
+    private func openOfficialCodex(slotID: String? = nil, prepareNewLogin: Bool = false) {
         popover.performClose(nil)
+        let runningCodex = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated
+        }
         let runningProxy = NSWorkspace.shared.runningApplications.contains {
             $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated && isRecordedTeamCodex($0)
         }
-        let detail = runningProxy
-            ? "将先退出当前运行的 \(store.memberMode ? "团队" : "CPA") Codex 窗口，再以官方个人配置启动（聊天记录共用）。"
-            : "聊天记录共用，将使用官方 Codex 的登录与连接。"
-        guard confirmLaunch(title: "打开官方 Codex？", detail: detail) else { return }
+        let needsQuit = runningProxy || (runningCodex && (slotID != nil || prepareNewLogin))
+        let targetSlot = slotID.flatMap { id in store.officialAccounts.first { $0.id == id } }
+        let title: String
+        let detail: String
+        if prepareNewLogin {
+            title = "登录新的官方 ChatGPT 账号？"
+            detail = needsQuit
+                ? "将先保存当前官方账号并退出 Codex 窗口，随后打开官方 Codex 供新账号登录（聊天记录共用）。"
+                : "将先保存当前官方账号，清空活动登录并打开官方 Codex 供新账号登录（聊天记录共用）。"
+        } else if let targetSlot {
+            title = "切换到官方账号 \(targetSlot.label)？"
+            detail = needsQuit
+                ? "将先退出当前运行的 Codex 窗口，恢复该账号本地登录态免重登启动（聊天记录共用）。"
+                : "将直接恢复该账号本地登录态免重登启动官方 Codex（聊天记录共用）。"
+        } else {
+            title = "打开官方 Codex？"
+            detail = runningProxy
+                ? "将先退出当前运行的 \(store.memberMode ? "团队" : "CPA") Codex 窗口，再以官方个人配置启动（聊天记录共用）。"
+                : "聊天记录共用，将使用官方 Codex 的登录与连接。"
+        }
+        guard confirmLaunch(title: title, detail: detail) else { return }
         Task {
             do {
                 let app = try await CodexIdentity.verifiedDesktop()
-                if runningProxy {
+                if needsQuit {
                     try await CodexIdentity.requestGracefulQuitOfRunningCodex(ownsWindow: { [weak self] app in
-                        self?.isRecordedTeamCodex(app) ?? false
+                        guard let self else { return false }
+                        return (slotID != nil || prepareNewLogin) ? true : self.isRecordedTeamCodex(app)
                     }, confirm: { true })
                 }
+                if prepareNewLogin {
+                    try OfficialAccountStore.prepareNewLogin()
+                } else if let slotID {
+                    try OfficialAccountStore.switchTo(slotID: slotID)
+                } else {
+                    OfficialAccountStore.sync()
+                }
+                store.refreshOfficialAccounts()
                 try await launchOfficialCodex(app)
             } catch {
                 let alert = NSAlert()

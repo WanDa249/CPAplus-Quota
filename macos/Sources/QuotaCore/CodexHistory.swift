@@ -1620,3 +1620,290 @@ public struct CodexHistory {
         _ = try run(team, ["migrate-rollouts", "--apply"] + ids.flatMap { ["--thread", $0.uuidString.lowercased()] }, key: key)
     }
 }
+
+public struct OfficialAccountSlot: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let label: String
+    public let email: String?
+    public let plan: String?
+    public let updatedAt: Date
+    public let isActive: Bool
+
+    public init(id: String, label: String, email: String?, plan: String?, updatedAt: Date, isActive: Bool) {
+        self.id = id
+        self.label = label
+        self.email = email
+        self.plan = plan
+        self.updatedAt = updatedAt
+        self.isActive = isActive
+    }
+}
+
+public enum OfficialAccountStore {
+    public struct ParsedAuth: Equatable, Sendable {
+        public let id: String
+        public let label: String
+        public let email: String?
+        public let plan: String?
+    }
+
+    public static func defaultPersonalHome() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+    }
+
+    public static func directory(in personalHome: URL) -> URL {
+        personalHome.resolvingSymlinksInPath().appendingPathComponent("official-accounts", isDirectory: true)
+    }
+
+    public static func isValidSlotID(_ id: String) -> Bool {
+        id.count == 16 && id.unicodeScalars.allSatisfy {
+            ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f")
+        }
+    }
+
+    private static func decodeJWTPayload(_ jwt: String?) -> [String: Any]? {
+        guard let jwt = jwt?.trimmingCharacters(in: .whitespacesAndNewlines), !jwt.isEmpty else { return nil }
+        let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return nil }
+        var payload = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = payload.count % 4
+        if rem == 2 { payload += "==" }
+        else if rem == 3 { payload += "=" }
+        else if rem != 0 { return nil }
+        guard let raw = Data(base64Encoded: payload),
+              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    private static func nonEmptyString(_ dict: [String: Any]?, _ key: String) -> String? {
+        guard let raw = dict?[key] as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func isSymlink(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]) else { return false }
+        return values.isSymbolicLink == true
+    }
+
+    public static func parseOfficialAuth(_ data: Data) -> ParsedAuth? {
+        guard !data.isEmpty, data.count <= 1024 * 1024,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let mode = nonEmptyString(root, "auth_mode"), mode.lowercased() == "apikey" {
+            return nil
+        }
+        let tokens = root["tokens"] as? [String: Any]
+        let idToken = nonEmptyString(tokens, "id_token") ?? nonEmptyString(root, "id_token")
+        let accessToken = nonEmptyString(tokens, "access_token") ?? nonEmptyString(root, "access_token")
+        let refreshToken = nonEmptyString(tokens, "refresh_token") ?? nonEmptyString(root, "refresh_token")
+        var accountID = nonEmptyString(tokens, "account_id") ?? nonEmptyString(root, "account_id")
+        guard idToken != nil || accessToken != nil || refreshToken != nil else { return nil }
+
+        var email: String?
+        var plan: String?
+        for jwt in [idToken, accessToken] {
+            guard let claims = decodeJWTPayload(jwt) else { continue }
+            if email == nil { email = nonEmptyString(claims, "email") }
+            if let authClaims = claims["https://api.openai.com/auth"] as? [String: Any] {
+                if accountID == nil { accountID = nonEmptyString(authClaims, "chatgpt_account_id") }
+                if plan == nil { plan = nonEmptyString(authClaims, "chatgpt_plan_type") }
+            }
+            if email == nil, let profile = claims["https://api.openai.com/profile"] as? [String: Any] {
+                email = nonEmptyString(profile, "email")
+            }
+        }
+
+        let identityKey: String
+        if email != nil || accountID != nil {
+            identityKey = (email ?? "").lowercased() + "|" + (accountID ?? "").lowercased()
+        } else if let refreshToken {
+            identityKey = "rt|" + refreshToken
+        } else {
+            identityKey = "raw|" + sha256Hex(data)
+        }
+        let slotID = String(sha256Hex(Data(identityKey.utf8)).prefix(16))
+
+        let planTag: String? = plan.map { raw in
+            switch raw.lowercased() {
+            case "plus": return "Plus"
+            case "pro": return "Pro"
+            case "team": return "Team"
+            case "enterprise": return "Enterprise"
+            case "free": return "Free"
+            default: return raw
+            }
+        }
+        let label: String
+        if let email {
+            label = planTag.map { "\(email) (\($0))" } ?? email
+        } else if let accountID {
+            let short = String(accountID.prefix(8))
+            label = planTag.map { "官方账号 · \(short) (\($0))" } ?? "官方账号 · \(short)"
+        } else {
+            label = "官方账号 · \(slotID.prefix(6))"
+        }
+        return ParsedAuth(id: slotID, label: label, email: email, plan: plan)
+    }
+
+    @discardableResult
+    private static func saveSnapshot(_ data: Data, personalHome: URL, markActive: Bool) -> String? {
+        guard let parsed = parseOfficialAuth(data) else { return nil }
+        let fm = FileManager.default
+        let dir = directory(in: personalHome)
+        guard !isSymlink(personalHome), !isSymlink(dir) else { return nil }
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let slotURL = dir.appendingPathComponent(parsed.id + ".auth.json")
+            guard !isSymlink(slotURL) else { return nil }
+            try data.write(to: slotURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: slotURL.path)
+            if markActive {
+                let activeURL = dir.appendingPathComponent(".active")
+                guard !isSymlink(activeURL) else { return parsed.id }
+                try Data((parsed.id + "\n").utf8).write(to: activeURL, options: .atomic)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: activeURL.path)
+            }
+            return parsed.id
+        } catch {
+            return nil
+        }
+    }
+
+    private static func activeSlotID(in personalHome: URL) -> String? {
+        let activeURL = directory(in: personalHome).appendingPathComponent(".active")
+        guard !isSymlink(activeURL),
+              let raw = try? String(contentsOf: activeURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return isValidSlotID(trimmed) ? trimmed : nil
+    }
+
+    public static func sync(personalHome: URL = defaultPersonalHome()) {
+        let fm = FileManager.default
+        let home = personalHome.resolvingSymlinksInPath()
+        guard fm.fileExists(atPath: home.path), !isSymlink(home) else { return }
+        let backupURL = home.appendingPathComponent("auth.official.backup.json")
+        if fm.fileExists(atPath: backupURL.path), !isSymlink(backupURL),
+           let data = try? Data(contentsOf: backupURL) {
+            saveSnapshot(data, personalHome: home, markActive: false)
+        }
+        let authURL = home.appendingPathComponent("auth.json")
+        if fm.fileExists(atPath: authURL.path), !isSymlink(authURL),
+           let data = try? Data(contentsOf: authURL) {
+            saveSnapshot(data, personalHome: home, markActive: true)
+        }
+    }
+
+    public static func list(personalHome: URL = defaultPersonalHome()) -> [OfficialAccountSlot] {
+        let home = personalHome.resolvingSymlinksInPath()
+        sync(personalHome: home)
+        let dir = directory(in: home)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path), !isSymlink(dir),
+              let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        let active = activeSlotID(in: home)
+        var slots: [OfficialAccountSlot] = []
+        for url in files where url.lastPathComponent.hasSuffix(".auth.json") {
+            guard !isSymlink(url),
+                  let data = try? Data(contentsOf: url),
+                  let parsed = parseOfficialAuth(data),
+                  url.lastPathComponent == parsed.id + ".auth.json" else { continue }
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            slots.append(OfficialAccountSlot(
+                id: parsed.id,
+                label: parsed.label,
+                email: parsed.email,
+                plan: parsed.plan,
+                updatedAt: mtime,
+                isActive: parsed.id == active
+            ))
+        }
+        slots.sort { a, b in
+            if a.isActive != b.isActive { return a.isActive }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
+        }
+        return slots
+    }
+
+    private static func ensureFileCredentialStore(in personalHome: URL) throws {
+        let fm = FileManager.default
+        let configURL = personalHome.appendingPathComponent("config.toml")
+        guard !isSymlink(configURL) else { throw CodexHistory.Failure.configurationRecovery }
+        let existing = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
+        var lines = existing.isEmpty ? [String]() : existing.components(separatedBy: .newlines)
+        var inRoot = true
+        var found = false
+        for i in lines.indices {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") { inRoot = false }
+            if inRoot, trimmed.range(of: #"^(?:cli_auth_credentials_store|"cli_auth_credentials_store"|'cli_auth_credentials_store')\s*="#, options: .regularExpression) != nil {
+                lines[i] = "cli_auth_credentials_store = \"file\""
+                found = true
+            }
+        }
+        if !found {
+            lines.insert("cli_auth_credentials_store = \"file\"", at: 0)
+        }
+        let rendered = lines.joined(separator: "\n").trimmingCharacters(in: .newlines) + "\n"
+        try fm.createDirectory(at: personalHome, withIntermediateDirectories: true)
+        try Data(rendered.utf8).write(to: configURL, options: .atomic)
+    }
+
+    public static func switchTo(slotID: String, personalHome: URL = defaultPersonalHome()) throws {
+        guard isValidSlotID(slotID) else { throw CodexHistory.Failure.configurationRecovery }
+        let home = personalHome.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        sync(personalHome: home)
+        let dir = directory(in: home)
+        let slotURL = dir.appendingPathComponent(slotID + ".auth.json")
+        guard !isSymlink(dir), !isSymlink(slotURL), fm.fileExists(atPath: slotURL.path) else {
+            throw CodexHistory.Failure.configurationRecovery
+        }
+        let data = try Data(contentsOf: slotURL)
+        let authURL = home.appendingPathComponent("auth.json")
+        guard !isSymlink(authURL) else { throw CodexHistory.Failure.configurationRecovery }
+        try data.write(to: authURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authURL.path)
+        let activeURL = dir.appendingPathComponent(".active")
+        try Data((slotID + "\n").utf8).write(to: activeURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: activeURL.path)
+        try ensureFileCredentialStore(in: home)
+    }
+
+    public static func prepareNewLogin(personalHome: URL = defaultPersonalHome()) throws {
+        let home = personalHome.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        sync(personalHome: home)
+        let authURL = home.appendingPathComponent("auth.json")
+        if fm.fileExists(atPath: authURL.path), !isSymlink(authURL) {
+            try fm.removeItem(at: authURL)
+        }
+        try ensureFileCredentialStore(in: home)
+    }
+
+    @discardableResult
+    public static func remove(slotID: String, personalHome: URL = defaultPersonalHome()) throws -> Bool {
+        guard isValidSlotID(slotID) else { return false }
+        let home = personalHome.resolvingSymlinksInPath()
+        let dir = directory(in: home)
+        let slotURL = dir.appendingPathComponent(slotID + ".auth.json")
+        let fm = FileManager.default
+        guard !isSymlink(dir), !isSymlink(slotURL), fm.fileExists(atPath: slotURL.path) else { return false }
+        try fm.removeItem(at: slotURL)
+        if activeSlotID(in: home) == slotID {
+            let activeURL = dir.appendingPathComponent(".active")
+            if fm.fileExists(atPath: activeURL.path) { try? fm.removeItem(at: activeURL) }
+        }
+        return true
+    }
+}

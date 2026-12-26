@@ -315,4 +315,37 @@ final class MemberTests: XCTestCase {
         XCTAssertTrue(MemberAPI.isNewerVersion("0.2.0-beta", than: "0.1.99"))
         XCTAssertFalse(MemberAPI.isNewerVersion("0.1.22-beta", than: "0.1.23"))
     }
+
+    func testCpaPublicReleaseUpdaterParsingAndHostAllowlist() throws {
+        let json = """
+        [
+          {"tag_name":"cpa-macos-v0.1.10-beta","draft":false,"assets":[
+            {"name":"CPAplusQuota-0.1.10-beta-macos-universal-UNSIGNED.zip","browser_download_url":"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-macos-v0.1.10-beta/CPAplusQuota-0.1.10-beta-macos-universal-UNSIGNED.zip"}
+          ]},
+          {"tag_name":"cpa-macos-v0.9.9-beta","draft":true,"assets":[
+            {"name":"CPAplusQuota-0.9.9-beta-macos-universal-UNSIGNED.zip","browser_download_url":"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-macos-v0.9.9-beta/CPAplusQuota-0.9.9-beta-macos-universal-UNSIGNED.zip"}
+          ]},
+          {"tag_name":"cpa-macos-v0.1.11-beta","draft":false,"assets":[
+            {"name":"CPAplusQuota-0.1.11-beta-macos-universal-UNSIGNED.zip","browser_download_url":"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-macos-v0.1.11-beta/CPAplusQuota-0.1.11-beta-macos-universal-UNSIGNED.zip"},
+            {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/WanDa249/CPAplus-Quota/releases/download/cpa-macos-v0.1.11-beta/SHA256SUMS.txt"}
+          ]}
+        ]
+        """
+        let parsed = try XCTUnwrap(CpaPublicReleaseUpdater.parseLatestMacRelease(from: Data(json.utf8)))
+        XCTAssertEqual(parsed.version, "0.1.11-beta")
+        XCTAssertEqual(parsed.filename, "CPAplusQuota-0.1.11-beta-macos-universal-UNSIGNED.zip")
+        XCTAssertNotNil(parsed.checksumsURL)
+
+        let sums = """
+        \(String(repeating: "a", count: 64))  CPAplusQuota-0.1.10-beta-macos-universal-UNSIGNED.zip
+        \(String(repeating: "c", count: 64)) *CPAplusQuota-0.1.11-beta-macos-universal-UNSIGNED.zip
+        """
+        XCTAssertEqual(CpaPublicReleaseUpdater.parseSHA256(from: sums, filename: parsed.filename), String(repeating: "c", count: 64))
+
+        XCTAssertTrue(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases/download/v1/a.zip")!))
+        XCTAssertTrue(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/assets/123")!))
+        XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "http://github.com/a.zip")!))
+        XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://evil.example.invalid/a.zip")!))
+        XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://user:pass@github.com/a.zip")!))
+    }
 }

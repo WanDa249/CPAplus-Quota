@@ -19,10 +19,12 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var memberSigningIn = false
     @Published private(set) var availableUpdateVersion: String?
     @Published private(set) var availableUpdateAsset: MemberAPI.MacReleaseAsset?
+    @Published private(set) var availablePublicUpdateAsset: CpaPublicReleaseUpdater.PublicReleaseAsset?
     @Published private(set) var checkingUpdate = false
     @Published private(set) var updatingApp = false
     @Published private(set) var updateFallbackToWeb = false
     @Published private(set) var updateCheckMessage = ""
+    @Published private(set) var officialAccounts: [OfficialAccountSlot] = []
     private var lastUpdateCheckAt = Date.distantPast
     private var memberAPI: MemberAPI?
     @Published private(set) var codexSessionID = UUID()
@@ -105,7 +107,12 @@ final class QuotaStore: ObservableObject {
 
     init() {
         loadPreferences()
-        guard !Brand.isFixture, !origin.isEmpty else { return }
+        guard !Brand.isFixture else { return }
+        refreshOfficialAccounts()
+        if !memberMode {
+            checkForUpdates(manual: false)
+        }
+        guard !origin.isEmpty else { return }
         do {
             if memberMode {
                 if try memberKeychain.read(origin: origin) != nil { memberAPI = try MemberAPI(origin: origin) }
@@ -114,6 +121,18 @@ final class QuotaStore: ObservableObject {
             key = try keychain.read(origin: origin)
             if key != nil { api = try QuotaAPI(origin: origin) }
         } catch { message = error.localizedDescription }
+    }
+
+    func refreshOfficialAccounts() {
+        guard !Brand.isFixture else { return }
+        officialAccounts = OfficialAccountStore.list()
+    }
+
+    func removeOfficialAccount(_ slotID: String) {
+        guard !Brand.isFixture else { return }
+        if (try? OfficialAccountStore.remove(slotID: slotID)) == true {
+            refreshOfficialAccounts()
+        }
     }
     // Isolate transport and preferences for app-state tests; never load a user's key.
     init(api: QuotaAPI, key: String, origin: String, defaults: UserDefaults) {
@@ -386,6 +405,7 @@ final class QuotaStore: ObservableObject {
         memberLoaded = false
         availableUpdateVersion = nil
         availableUpdateAsset = nil
+        availablePublicUpdateAsset = nil
         updateFallbackToWeb = false
         updateCheckMessage = ""
         lastUpdateCheckAt = Date.distantPast
@@ -469,8 +489,10 @@ final class QuotaStore: ObservableObject {
         }
     }
     func checkForUpdates(manual: Bool = false) {
-        guard !Brand.isFixture, memberMode, let client = memberAPI, !checkingUpdate, !updatingApp, !memberSigningIn else {
-            if manual && !checkingUpdate && !updatingApp {
+        guard !Brand.isFixture, !checkingUpdate, !updatingApp, !memberSigningIn else { return }
+        let publicCpa = !memberMode
+        if !publicCpa, memberAPI == nil {
+            if manual {
                 updateCheckMessage = "请先登录团队账号后再检查更新"
             }
             return
@@ -482,34 +504,80 @@ final class QuotaStore: ObservableObject {
         if manual { updateCheckMessage = "正在检查更新…" }
         let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.24"
         let session = codexSessionID
-        let expectedOrigin = client.origin
+        let client = memberAPI
+        let expectedOrigin = client?.origin ?? origin
         Task { [weak self] in
             defer { self?.checkingUpdate = false }
             do {
                 guard let self else { return }
-                let latest = try await client.latestMacRelease(
-                    load: { try self.memberKeychain.read(origin: expectedOrigin) },
-                    save: { try self.memberKeychain.save($0, origin: expectedOrigin) }
-                )
-                guard self.codexSessionID == session, self.origin == expectedOrigin else { return }
-                if let latest, MemberAPI.isNewerVersion(latest.version, than: currentVersion) {
-                    self.availableUpdateAsset = latest
-                    self.availableUpdateVersion = latest.version
-                    self.updateCheckMessage = "发现新版本 v\(latest.version)"
-                } else {
-                    self.availableUpdateAsset = nil
-                    self.availableUpdateVersion = nil
-                    if manual { self.updateCheckMessage = "已是最新版本（v\(currentVersion)）" }
+                if publicCpa {
+                    let latest = try await CpaPublicReleaseUpdater.fetchLatestMacRelease(userAgentVersion: currentVersion)
+                    guard !self.memberMode else { return }
+                    if let latest, MemberAPI.isNewerVersion(latest.version, than: currentVersion) {
+                        self.availableUpdateAsset = nil
+                        self.availablePublicUpdateAsset = latest
+                        self.availableUpdateVersion = latest.version
+                        self.updateCheckMessage = "发现新版本 v\(latest.version)"
+                    } else {
+                        self.availableUpdateAsset = nil
+                        self.availablePublicUpdateAsset = nil
+                        self.availableUpdateVersion = nil
+                        if manual { self.updateCheckMessage = "已是最新版本（v\(currentVersion)）" }
+                    }
+                } else if let client {
+                    let latest = try await client.latestMacRelease(
+                        load: { try self.memberKeychain.read(origin: expectedOrigin) },
+                        save: { try self.memberKeychain.save($0, origin: expectedOrigin) }
+                    )
+                    guard self.codexSessionID == session, self.origin == expectedOrigin else { return }
+                    if let latest, MemberAPI.isNewerVersion(latest.version, than: currentVersion) {
+                        self.availablePublicUpdateAsset = nil
+                        self.availableUpdateAsset = latest
+                        self.availableUpdateVersion = latest.version
+                        self.updateCheckMessage = "发现新版本 v\(latest.version)"
+                    } else {
+                        self.availablePublicUpdateAsset = nil
+                        self.availableUpdateAsset = nil
+                        self.availableUpdateVersion = nil
+                        if manual { self.updateCheckMessage = "已是最新版本（v\(currentVersion)）" }
+                    }
                 }
             } catch {
-                guard let self, self.codexSessionID == session else { return }
+                guard let self else { return }
+                if !publicCpa, self.codexSessionID != session { return }
                 if manual { self.updateCheckMessage = "暂时无法检查更新" }
             }
         }
     }
     func installAvailableUpdate() {
-        guard !Brand.isFixture, memberMode, let client = memberAPI, let asset = availableUpdateAsset,
-              !updatingApp, !checkingUpdate, !memberSigningIn else { return }
+        guard !Brand.isFixture, !updatingApp, !checkingUpdate, !memberSigningIn else { return }
+        let publicCpa = !memberMode
+        let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.24"
+        if publicCpa {
+            guard let asset = availablePublicUpdateAsset else { return }
+            updatingApp = true
+            updateFallbackToWeb = false
+            updateCheckMessage = "准备更新到 v\(asset.version)…"
+            Task { [weak self] in
+                do {
+                    guard let self else { return }
+                    try await AppUpdater.downloadExtractAndReplacePublic(
+                        asset: asset,
+                        userAgentVersion: currentVersion,
+                        onStatus: { [weak self] message in
+                            self?.updateCheckMessage = message
+                        }
+                    )
+                } catch {
+                    guard let self else { return }
+                    self.updatingApp = false
+                    self.updateFallbackToWeb = true
+                    self.updateCheckMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let client = memberAPI, let asset = availableUpdateAsset else { return }
         updatingApp = true
         updateFallbackToWeb = false
         updateCheckMessage = "准备更新到 v\(asset.version)…"
@@ -580,6 +648,9 @@ final class QuotaStore: ObservableObject {
                 self.gate.success()
                 if data.refreshStatus == "deferred" || data.refreshStatus == "error" {
                     self.gate.failure(APIError.http(429, 60), now: Date())
+                }
+                if Date().timeIntervalSince(self.lastUpdateCheckAt) >= 6 * 3600 {
+                    self.checkForUpdates(manual: false)
                 }
                 if let selection = data.selection, selection.mode == "manual", let alias = selection.alias,
                    changeSelection || previousSelection != selection {
