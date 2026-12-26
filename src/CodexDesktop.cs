@@ -212,12 +212,11 @@ internal sealed class CodexDesktop
         string workDir=Directory.Exists(personalHome)?personalHome:Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var start=new ProcessStartInfo(LaunchExecutable(app)) {UseShellExecute=false,WorkingDirectory=workDir};
         start.EnvironmentVariables["CODEX_HOME"]=personalHome;
-        foreach(string name in new[]{"SUB2_CODEX_API_KEY","SWITCHBOX_MODEL_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN","OPENAI_API_KEY","OPENAI_BASE_URL"})
+        foreach(string name in new[]{"SUB2_CODEX_API_KEY","SWITCHBOX_MODEL_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_ELECTRON_USER_DATA_PATH"})
             start.EnvironmentVariables.Remove(name);
         if(start.EnvironmentVariables.ContainsKey(WrapperConfig)) {
             start.EnvironmentVariables.Remove("CODEX_CLI_PATH");
             start.EnvironmentVariables.Remove("CODEX_APP_RUNTIME_CLI_PATH");
-            start.EnvironmentVariables.Remove("CODEX_ELECTRON_USER_DATA_PATH");
         }
         start.EnvironmentVariables.Remove(WrapperCli);
         start.EnvironmentVariables.Remove(WrapperConfig);
@@ -226,16 +225,17 @@ internal sealed class CodexDesktop
 
     internal static ProcessStartInfo ProfileDesktopLaunch(string app,string home)
     {
-        string windowData=Path.Combine(home,"switchbox-profile.desktop");
-        EnsureLocalDirectory(windowData);
+        // Use the default Electron user-data-dir so Codex holds the single OS instance lock
+        // (clicking notifications, taskbar icon, Start menu, or Skydive focuses this window
+        // instead of spawning a second unauthenticated "Sign in to ChatGPT" window).
+        EnsureLocalDirectory(home);
         var start=PersonalLaunch(app,home);
-        start.Arguments=Arguments(new[]{"--user-data-dir="+windowData});
-        foreach(string name in new[]{"CODEX_CLI_PATH","CODEX_APP_RUNTIME_CLI_PATH","CODEX_ACCESS_TOKEN","CODEX_API_KEY",
-            "OPENAI_API_KEY","OPENAI_BASE_URL","OPENAI_IDENTITY_TOKEN_FILE","OPENAI_IDENTITY_TOKEN_SOURCE",
+        foreach(string name in new[]{"CODEX_CLI_PATH","CODEX_APP_RUNTIME_CLI_PATH","CODEX_ELECTRON_USER_DATA_PATH",
+            "CODEX_ACCESS_TOKEN","CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL",
+            "OPENAI_IDENTITY_TOKEN_FILE","OPENAI_IDENTITY_TOKEN_SOURCE",
             "CODEX_APP_SERVER_CHATGPT_BASE_URL","CODEX_APP_SERVER_LOGIN_ISSUER","CODEX_APP_SERVER_LOGIN_CLIENT_ID",
             "CODEX_REFRESH_TOKEN_URL_OVERRIDE","CODEX_REVOKE_TOKEN_URL_OVERRIDE"})
             start.EnvironmentVariables.Remove(name);
-        start.EnvironmentVariables["CODEX_ELECTRON_USER_DATA_PATH"]=windowData;
         return start;
     }
 

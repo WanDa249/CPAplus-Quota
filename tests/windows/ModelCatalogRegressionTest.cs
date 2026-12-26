@@ -194,11 +194,19 @@ internal static class ModelCatalogRegressionTest
             Assert(File.Exists(Path.Combine(freshHome, "auth.json")), "Fresh proxy auth.json missing");
             CodexDefaultProfile.ApplyOfficialConfigAndAuth(freshHome);
             Assert(!File.Exists(Path.Combine(freshHome, "auth.json")), "Fresh official switch leaked proxy auth.json");
+            // 15. ProfileDesktopLaunch uses default Electron user-data-dir (single instance lock) and strips CODEX_ELECTRON_USER_DATA_PATH
+            var profileStart = CodexDesktop.ProfileDesktopLaunch(fakeApp, freshHome);
+            Assert(string.IsNullOrEmpty(profileStart.Arguments) || !profileStart.Arguments.Contains("--user-data-dir"),
+                "ProfileDesktopLaunch must not pass split --user-data-dir: " + profileStart.Arguments);
+            Assert(!profileStart.EnvironmentVariables.ContainsKey("CODEX_ELECTRON_USER_DATA_PATH"),
+                "ProfileDesktopLaunch must not set CODEX_ELECTRON_USER_DATA_PATH");
+            Assert(profileStart.EnvironmentVariables["CODEX_HOME"] == freshHome,
+                "ProfileDesktopLaunch must set CODEX_HOME");
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (14/14)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (15/15)");
         return 0;
     }
 }
