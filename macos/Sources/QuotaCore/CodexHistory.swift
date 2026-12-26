@@ -999,9 +999,14 @@ public struct CodexHistory {
 
     private static func openAIModelRank(_ id: String) -> Int {
         let lower = id.lowercased()
-        if lower.contains("codex") || lower.hasPrefix("gpt-5") { return 0 }
-        if lower.hasPrefix("gpt-") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") { return 1 }
-        return 2
+        let auxiliary = lower.contains("auto-review") || lower.contains("mini") || lower.contains("nano") || lower.contains("spark")
+        if lower == "gpt-5.4" { return 0 }
+        if lower.hasPrefix("gpt-5") && lower.contains("codex") && !auxiliary { return 1 }
+        if lower.hasPrefix("gpt-5") && !auxiliary { return 2 }
+        if lower.hasPrefix("gpt-5") { return 3 }
+        if lower.hasPrefix("gpt-") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") { return 4 }
+        if lower.contains("codex") { return 5 }
+        return 6
     }
 
     public static func normalizeCatalog(data: Data) throws -> (defaultModel: String, catalog: Data) {

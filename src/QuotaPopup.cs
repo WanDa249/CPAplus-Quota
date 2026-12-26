@@ -106,6 +106,12 @@ internal sealed class QuotaPopup : Window
             var appMark=B<System.Windows.Controls.Image>("CpaAppMark");
             appMark.Source=LoadEmbeddedAppIcon();
             appMark.Visibility=appMark.Source!=null?Visibility.Visible:Visibility.Collapsed;
+            var teamBtn=B<Button>("TeamSetupButton");
+            teamBtn.Style=(Style)root.Resources["LaunchTileButton"];
+            teamBtn.SetResourceReference(Button.PaddingProperty,"LaunchTilePadding");
+            teamBtn.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            B<StackPanel>("TeamSetupDefaultContent").Visibility=Visibility.Collapsed;
+            B<DockPanel>("CpaSetupTileContent").Visibility=Visibility.Visible;
             B<Button>("EnableBrowserConnection").Visibility=Visibility.Collapsed;
         }
         B<CheckBox>("UseSystemProxySetting").Click+=delegate {
@@ -704,24 +710,41 @@ internal sealed class QuotaPopup : Window
     private void UpdateOfficialButtonProminence()
     {
         bool isPrimaryHero=root==null||B<Button>("TeamSetupButton").Visibility!=Visibility.Visible;
+        if(Brand.CpaOnly){
+            Resources["CpaTileBadgeBg"]=Brush(light?"#3B8AD6":"#2E78C2");
+            Resources["CpaTileTitleInk"]=Brush(light?"#1B4978":"#E8F4FF");
+            Resources["CpaTileSubInk"]=Brush(light?"#53799E":"#9ECAF2");
+            Resources["CpaTileArrowBg"]=Brush(light?"#162B79C2":"#267CC4FA");
+            Resources["CpaTileArrowInk"]=Brush(light?"#2365A8":"#8CD0FC");
+        }
         if(root!=null){
             var btn=B<Button>("OfficialCodexButton");
-            btn.Style=(Style)root.Resources[isPrimaryHero?"PrimaryButton":"LaunchTileButton"];
+            if(Brand.CpaOnly)
+                btn.Style=(Style)root.Resources[isPrimaryHero?"LaunchTileButton":"ActionButton"];
+            else
+                btn.Style=(Style)root.Resources[isPrimaryHero?"PrimaryButton":"LaunchTileButton"];
         }
-        if(isPrimaryHero){
+        if(Brand.CpaOnly&&isPrimaryHero){
+            Resources["OfficialBadgeBg"]=Brush(light?"#3B8AD6":"#2E78C2");
+            Resources["OfficialBadgeInk"]=Brush("#FFFFFF");
+            Resources["OfficialTitleInk"]=Brush(light?"#1B4978":"#E8F4FF");
+            Resources["OfficialSubInk"]=Brush(light?"#53799E":"#9ECAF2");
+            Resources["OfficialArrowBg"]=Brush(light?"#162B79C2":"#267CC4FA");
+            Resources["OfficialArrowInk"]=Brush(light?"#2365A8":"#8CD0FC");
+        }else if(Brand.CpaOnly){
+            Resources["OfficialBadgeBg"]=Brush(light?"#EAF3FC":"#1E3247");
+            Resources["OfficialBadgeInk"]=Brush(light?"#2B79C2":"#7CC4FA");
+            Resources["OfficialTitleInk"]=Resources["Ink"];
+            Resources["OfficialSubInk"]=Resources["Muted"];
+            Resources["OfficialArrowBg"]=Brush(light?"#101F2933":"#1AFFFFFF");
+            Resources["OfficialArrowInk"]=Resources["Muted"];
+        }else if(isPrimaryHero){
             Resources["OfficialBadgeBg"]=Brush(light?"#26FFFFFF":"#24FFFFFF");
-            Resources["OfficialBadgeInk"]=Brush(Brand.CpaOnly?"#FFFFFF":(light?"#D8EFAE":"#F4F8F6"));
+            Resources["OfficialBadgeInk"]=Brush(light?"#D8EFAE":"#F4F8F6");
             Resources["OfficialTitleInk"]=Resources["PrimaryInk"];
             Resources["OfficialSubInk"]=Resources["PrimarySubInk"];
             Resources["OfficialArrowBg"]=Brush(light?"#24FFFFFF":"#22FFFFFF");
             Resources["OfficialArrowInk"]=Resources["PrimaryInk"];
-        }else if(Brand.CpaOnly){
-            Resources["OfficialBadgeBg"]=Brush(light?"#3584CE":"#2E78C2");
-            Resources["OfficialBadgeInk"]=Brush("#FFFFFF");
-            Resources["OfficialTitleInk"]=Brush(light?"#1E568E":"#E6F4FF");
-            Resources["OfficialSubInk"]=Brush(light?"#53799E":"#9ECAF2");
-            Resources["OfficialArrowBg"]=Brush(light?"#182B79C2":"#267CC4FA");
-            Resources["OfficialArrowInk"]=Brush(light?"#2365A8":"#8CD0FC");
         }else{
             Resources["OfficialBadgeBg"]=Resources["Accent"];
             Resources["OfficialBadgeInk"]=Brush(light?"#FFFFFF":"#071711");
@@ -1669,7 +1692,7 @@ internal sealed class QuotaPopup : Window
         var combo=B<ComboBox>("OfficialAccountCombo");
         suppressingComboSync=true;
         try {
-            combo.ItemsSource=officialAccounts.Select(s=>s.IsActive?(s.Label+" · 上次使用"):s.Label).ToList();
+            combo.ItemsSource=officialAccounts.Select(s=>s.Label).ToList();
             if(hasAny){
                 int idx=officialAccounts.FindIndex(s=>s.Id==selectedOfficialSlotId);
                 if(idx<0)idx=officialAccounts.FindIndex(s=>s.IsActive);

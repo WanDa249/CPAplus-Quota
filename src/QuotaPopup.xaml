@@ -766,14 +766,28 @@
             <Border CornerRadius="9" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource HeroTopGlint}" IsHitTestVisible="False"/>
             <StackPanel Margin="{DynamicResource CardPadding}">
               <TextBlock Text="Codex 启动与切换" FontSize="{DynamicResource FontCaption}" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="{DynamicResource SectionTitleMargin}"/>
-              <Button x:Name="TeamSetupButton" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="打开团队 Codex" ToolTip="继续本机聊天时，上下文会发给团队网关。" Visibility="Collapsed" MinHeight="{DynamicResource PrimaryCtaHeight}" Margin="0,0,0,7">
-                <StackPanel>
-                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <Path Data="M 1,1.5 L 5.2,5.2 L 1,8.9 M 6.6,9 L 11,9" Stroke="{DynamicResource MarkInk}" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="12" Height="10.5" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock x:Name="TeamSetupTitle" Text="打开团队 Codex" FontSize="{DynamicResource FontBody}" Foreground="{DynamicResource PrimaryInk}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Button x:Name="TeamSetupButton" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="打开团队 Codex" ToolTip="继续本机聊天时，上下文会发给团队网关。" Visibility="Collapsed" MinHeight="{DynamicResource PrimaryCtaHeight}" Margin="0,0,0,8">
+                <Grid>
+                  <StackPanel x:Name="TeamSetupDefaultContent">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                      <Path Data="M 1,1.5 L 5.2,5.2 L 1,8.9 M 6.6,9 L 11,9" Stroke="{DynamicResource MarkInk}" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="12" Height="10.5" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock x:Name="TeamSetupTitle" Text="打开团队 Codex" FontSize="{DynamicResource FontBody}" Foreground="{DynamicResource PrimaryInk}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock x:Name="TeamSetupSub" Text="使用团队周期额度" FontSize="{DynamicResource FontPrimarySub}" Foreground="{DynamicResource PrimarySubInk}" Margin="0,1,0,0" HorizontalAlignment="Center"/>
                   </StackPanel>
-                  <TextBlock x:Name="TeamSetupSub" Text="使用团队周期额度" FontSize="{DynamicResource FontPrimarySub}" Foreground="{DynamicResource PrimarySubInk}" Margin="0,1,0,0" HorizontalAlignment="Center"/>
-                </StackPanel>
+                  <DockPanel x:Name="CpaSetupTileContent" Visibility="Collapsed" LastChildFill="True">
+                    <Border DockPanel.Dock="Right" Width="24" Height="24" CornerRadius="12" Background="{DynamicResource CpaTileArrowBg}" VerticalAlignment="Center" Margin="8,0,0,0">
+                      <TextBlock Text="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource FontMicro}" Foreground="{DynamicResource CpaTileArrowInk}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <Border DockPanel.Dock="Left" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource CpaTileBadgeBg}" VerticalAlignment="Center" Margin="0,0,10,0">
+                      <Path Data="M 1,1.5 L 5.2,5.2 L 1,8.9 M 6.6,9 L 11,9" Stroke="#FFFFFF" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="12.5" Height="11" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="CpaSetupTitle" Text="打开 CPA Codex" FontSize="{DynamicResource FontBody}" FontWeight="SemiBold" Foreground="{DynamicResource CpaTileTitleInk}" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock x:Name="CpaSetupSub" Text="使用 CPA 密钥一键配置" FontSize="{DynamicResource FontPrimarySub}" Foreground="{DynamicResource CpaTileSubInk}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Grid>
               </Button>
               <Button x:Name="OfficialCodexButton" Style="{StaticResource LaunchTileButton}" AutomationProperties.Name="打开官方 Codex · ChatGPT 登录" Padding="{DynamicResource LaunchTilePadding}" HorizontalContentAlignment="Stretch" MinHeight="{DynamicResource PrimaryCtaHeight}">
                 <DockPanel LastChildFill="True">

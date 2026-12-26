@@ -258,37 +258,65 @@ internal sealed class CodexDesktop
     {
         try {
             if(desktop.HasExited)return;
-            bool closeSent=false;
-            try { closeSent=desktop.CloseMainWindow(); }
-            catch(InvalidOperationException) { if(desktop.HasExited)return; }
-            if(closeSent){
-                onQuit();
+            bool quitRequested=false;
+            IntPtr window=IntPtr.Zero;
+            try { desktop.Refresh(); window=desktop.MainWindowHandle; } catch(InvalidOperationException) { if(desktop.HasExited)return; }
+            if(window!=IntPtr.Zero) {
+                if(DesktopFacts.IsIconic(window))DesktopFacts.ShowWindowAsync(window,9);
+                for(int attempt=0;attempt<4;attempt++) {
+                    cancellation.ThrowIfCancellationRequested();
+                    DesktopFacts.SetForegroundWindow(window);
+                    if(DesktopFacts.GetForegroundWindow()==window) {
+                        // Windows Codex registers Ctrl+Q for native Quit (unlike WM_CLOSE which hides to tray).
+                        SendKeys.SendWait("^q");
+                        quitRequested=true;
+                        onQuit();
+                        break;
+                    }
+                    await Task.Delay(80,cancellation);
+                    if(desktop.HasExited)return;
+                }
+                if(!quitRequested) {
+                    try {
+                        if(desktop.CloseMainWindow()) {
+                            quitRequested=true;
+                            onQuit();
+                        }
+                    } catch(InvalidOperationException) { if(desktop.HasExited)return; }
+                }
+            }
+            if(quitRequested) {
                 var grace=Stopwatch.StartNew();
-                while(grace.ElapsedMilliseconds<1800){
+                while(grace.ElapsedMilliseconds<3200) {
                     if(desktop.HasExited)return;
                     await Task.Delay(120,cancellation);
                 }
             }
-            IntPtr window=desktop.MainWindowHandle;
-            if(window==IntPtr.Zero||desktop.HasExited)return;
-            if(DesktopFacts.IsIconic(window))DesktopFacts.ShowWindowAsync(window,9);
-            for(int attempt=0;attempt<10;attempt++) {
-                cancellation.ThrowIfCancellationRequested();
-                DesktopFacts.SetForegroundWindow(window);
-                if(DesktopFacts.GetForegroundWindow()==window) {
-                    // Windows Codex registers Ctrl+Q for the native Quit action.
-                    SendKeys.SendWait("^q");
-                    if(!closeSent)onQuit();
-                    return;
-                }
-                await Task.Delay(100,cancellation);
-                if(desktop.HasExited)return;
-            }
-            if(!closeSent)
-                throw new CodexSetupException("Windows 未能切到 Codex 窗口。请打开 Codex 窗口后，再从助手重试切换。");
         } catch(InvalidOperationException) {
             if(!desktop.HasExited)throw;
         }
+    }
+
+    private static void TerminateDesktopProcessTree(Process desktop)
+    {
+        int pid;
+        try {
+            if(desktop.HasExited)return;
+            pid=desktop.Id;
+        } catch(InvalidOperationException) { return; }
+        try {
+            var kill=new ProcessStartInfo("taskkill.exe","/PID "+pid+" /T /F") {
+                UseShellExecute=false,CreateNoWindow=true,
+                RedirectStandardOutput=true,RedirectStandardError=true
+            };
+            using(var proc=Process.Start(kill)) {
+                if(proc!=null)proc.WaitForExit(5000);
+            }
+        } catch(System.ComponentModel.Win32Exception) { }
+        catch(InvalidOperationException) { }
+        try { if(!desktop.HasExited)desktop.Kill(); }
+        catch(InvalidOperationException) { }
+        catch(System.ComponentModel.Win32Exception) { }
     }
 
     private static bool SafeMatchesPid(Process process,int pid,int session,string app,long started)
@@ -303,8 +331,7 @@ internal sealed class CodexDesktop
     private static bool SafeIsCandidate(Process process,int session,string app)
     {
         try {
-            return !process.HasExited && process.SessionId==session &&
-                process.MainWindowHandle!=IntPtr.Zero && InstalledDesktopMatches(process,app);
+            return !process.HasExited && process.SessionId==session && InstalledDesktopMatches(process,app);
         } catch(System.ComponentModel.Win32Exception) { return false; }
         catch(InvalidOperationException) { return false; }
     }
@@ -330,10 +357,11 @@ internal sealed class CodexDesktop
             .SelectMany(Process.GetProcessesByName)
             .ToArray();
         try {
-            var window=processes.FirstOrDefault(process=>SafeMatchesPid(process,pid,session,app,started));
-            if(window==null) {
-                var candidates=processes.Where(process=>SafeIsCandidate(process,session,app)).ToArray();
-                if(candidates.Length==0)return;
+            var targets=new List<Process>();
+            var recorded=processes.FirstOrDefault(process=>SafeMatchesPid(process,pid,session,app,started));
+            if(recorded!=null)targets.Add(recorded);
+            var candidates=processes.Where(process=>process!=recorded && SafeIsCandidate(process,session,app)).ToArray();
+            if(candidates.Length>0) {
                 var matching=await Task.Run(()=>{
                     var hits=new List<Process>();
                     foreach(var candidate in candidates){
@@ -342,25 +370,44 @@ internal sealed class CodexDesktop
                     }
                     return hits;
                 },cancellation);
-                if(matching.Count>1)
-                    throw new CodexSetupException("检测到多个使用默认聊天的 Codex 窗口，请先退出这些窗口再切换。");
-                if(matching.Count==0)return;
-                window=matching[0];
+                targets.AddRange(matching);
             }
-            if(window.MainWindowHandle==IntPtr.Zero) {
-                bool busy=await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation);
-                if(busy)
-                    throw new CodexSetupException("这份聊天仍在后台写入。请结束当前会话后重试。");
-                return;
-            }
+            if(targets.Count==0)return;
+
             progress("正在准备让 Codex 正常退出…");
-            await RequestDesktopQuit(window,cancellation,()=>
-                progress("已请求 Codex 退出。取消将停止切换，已发出的退出请求仍可能生效。"));
+            bool announcedQuit=false;
+            foreach(var target in targets) {
+                await RequestDesktopQuit(target,cancellation,()=>{
+                    if(!announcedQuit){
+                        announcedQuit=true;
+                        progress("已请求 Codex 退出。取消将停止切换，已发出的退出请求仍可能生效。");
+                    }
+                });
+            }
+
+            // Wait briefly for graceful exit; if Windows Codex minimized to tray or stayed resident, clean up idle process tree.
+            Func<bool> allExited=()=>targets.All(p=>{try{return p.HasExited;}catch(InvalidOperationException){return true;}});
+            var graceWait=Stopwatch.StartNew();
+            while(!allExited() && graceWait.ElapsedMilliseconds<2000) {
+                await Task.Delay(150,cancellation);
+            }
+            if(!allExited()) {
+                var busyWait=Stopwatch.StartNew();
+                while(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation)) {
+                    if(busyWait.ElapsedMilliseconds>=8000)
+                        throw new CodexSetupException("Codex 正在写入会话，请等当前回复结束后再点切换。");
+                    progress("检测到 Codex 正在保存聊天记录，等待写入完成…");
+                    await Task.Delay(250,cancellation);
+                }
+                progress("Codex 仍在后台驻留，正在结束旧进程以便切换…");
+                foreach(var target in targets) {
+                    cancellation.ThrowIfCancellationRequested();
+                    await Task.Run(()=>TerminateDesktopProcessTree(target),cancellation);
+                }
+            }
             var timer=Stopwatch.StartNew();
-            while(timer.ElapsedMilliseconds<15000) {
-                bool exited=false;
-                try { exited=window.HasExited; } catch(InvalidOperationException) { exited=true; }
-                if(exited&&!(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation)))return;
+            while(timer.ElapsedMilliseconds<8000) {
+                if(allExited() && !(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation)))return;
                 await Task.Delay(150,cancellation);
             }
             throw new CodexSetupException("Codex 尚未退出。请处理退出提示，或在 Codex 中按 Ctrl+Q，再点切换。");
@@ -378,6 +425,9 @@ internal sealed class CodexDesktop
                     using(entry) {
                         var command=entry["CommandLine"] as string;
                         if(String.IsNullOrEmpty(command))return false;
+                        // Skip Electron child helper processes (--type=renderer/gpu-process/utility/crashpad-handler).
+                        if(System.Text.RegularExpressions.Regex.IsMatch(command,@"(?:^|\s)--type=",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                            return false;
                         return UsesDefaultHistory(command,home,Path.Combine(
                             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
                     }

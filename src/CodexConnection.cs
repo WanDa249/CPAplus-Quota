@@ -226,13 +226,15 @@ internal sealed class CodexConnection
 
     private static int OpenAIModelRank(string id)
     {
-        if (id.IndexOf("codex", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            id.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase)) return 0;
-        if (id.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("o1", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("o3", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("o4", StringComparison.OrdinalIgnoreCase)) return 1;
-        return 2;
+        string lower = (id ?? "").ToLowerInvariant();
+        bool auxiliary = lower.Contains("auto-review") || lower.Contains("mini") || lower.Contains("nano") || lower.Contains("spark");
+        if (lower == "gpt-5.4") return 0;
+        if (lower.StartsWith("gpt-5") && lower.Contains("codex") && !auxiliary) return 1;
+        if (lower.StartsWith("gpt-5") && !auxiliary) return 2;
+        if (lower.StartsWith("gpt-5")) return 3;
+        if (lower.StartsWith("gpt-") || lower.StartsWith("o1") || lower.StartsWith("o3") || lower.StartsWith("o4")) return 4;
+        if (lower.Contains("codex")) return 5;
+        return 6;
     }
 
     internal static void NormalizeCatalog(string json, out string defaultModel, out string catalogJson)

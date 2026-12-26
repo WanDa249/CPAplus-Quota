@@ -138,8 +138,8 @@ internal static class ModelCatalogRegressionTest
                 Environment.SetEnvironmentVariable("CODEX_API_KEY", prevCodexKey);
                 Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", prevCodexTok);
             }
-            // 11. OpenAI /v1/models { data: [{ id }] } synthesizes a Codex-compatible catalog and prioritizes GPT-5/Codex
-            string openAiJson = "{\"object\":\"list\",\"data\":[{\"id\":\"claude-sonnet-4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.3-codex\"},{\"id\":\"gpt-5.4\"},{\"id\":\"bad model\"}]}";
+            // 11. OpenAI /v1/models { data: [{ id }] } synthesizes a Codex-compatible catalog and prioritizes GPT-5.4 over auxiliary codex-auto-review
+            string openAiJson = "{\"object\":\"list\",\"data\":[{\"id\":\"codex-auto-review\"},{\"id\":\"claude-sonnet-4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.3-codex\"},{\"id\":\"gpt-5.4\"},{\"id\":\"bad model\"}]}";
             string openAiChosen = conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.177.4", new FakeCatalogHandler(openAiJson), CancellationToken.None)
                 .GetAwaiter().GetResult();
             Assert(openAiChosen == "gpt-5.4", "Expected gpt-5.4 from OpenAI data list, got " + openAiChosen);
