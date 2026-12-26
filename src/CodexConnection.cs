@@ -442,8 +442,6 @@ internal sealed class CodexConnection
                     } },
                     { "supports_reasoning_summaries", true },
                     { "support_verbosity", true },
-                    { "apply_patch_tool_type", "freeform" },
-                    { "web_search_tool_type", "cached" },
                     { "truncation_policy", new Dictionary<string, object> { { "mode", "bytes" }, { "limit", 10000 } } },
                     { "supports_parallel_tool_calls", true },
                     { "experimental_supported_tools", new object[0] },
