@@ -347,5 +347,18 @@ final class MemberTests: XCTestCase {
         XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "http://github.com/a.zip")!))
         XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://evil.example.invalid/a.zip")!))
         XCTAssertFalse(CpaPublicReleaseUpdater.isAllowedDownloadURL(URL(string: "https://user:pass@github.com/a.zip")!))
+
+        let atom = """
+        <feed>
+          <entry><link href="https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-macos-v0.1.11-beta"/></entry>
+          <entry><link href="https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-macos-v0.1.12-beta"/></entry>
+          <entry><link href="https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-windows-v0.9.9-beta"/></entry>
+        </feed>
+        """
+        let atomRel = try XCTUnwrap(CpaPublicReleaseUpdater.parseLatestMacReleaseFromAtom(atom))
+        XCTAssertEqual(atomRel.version, "0.1.12-beta")
+        XCTAssertEqual(atomRel.filename, "CPAplusQuota-0.1.12-beta-macos-universal-UNSIGNED.zip")
+        XCTAssertTrue(CpaPublicReleaseUpdater.isNewerVersion("0.1.12", than: "0.1.12-beta"))
+        XCTAssertFalse(CpaPublicReleaseUpdater.isNewerVersion("0.1.12-beta", than: "0.1.12"))
     }
 }

@@ -166,7 +166,7 @@ internal sealed class TaskbarStrip : Form
         double displayed=Math.Round(remaining.Value);
         if(displayed<=20)return light?GdiColor.FromArgb(184,50,39):GdiColor.FromArgb(232,113,102);
         if(displayed<=50)return light?GdiColor.FromArgb(168,93,12):GdiColor.FromArgb(229,169,76);
-        if(Brand.CpaOnly)return light?GdiColor.FromArgb(0,103,192):GdiColor.FromArgb(96,205,255);
+        if(Brand.CpaOnly)return light?GdiColor.FromArgb(43,121,194):GdiColor.FromArgb(124,196,250);
         return light?GdiColor.FromArgb(27,77,62):GdiColor.FromArgb(92,194,158);
     }
     private static MediaColor ToMedia(GdiColor c){return MediaColor.FromArgb(c.A,c.R,c.G,c.B);}

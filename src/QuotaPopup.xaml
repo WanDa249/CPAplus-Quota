@@ -439,16 +439,7 @@
             </Grid>
           </Viewbox>
         </Border>
-        <Border x:Name="CpaFluentMark" Visibility="Collapsed" Width="{DynamicResource MarkSize}" Height="{DynamicResource MarkSize}" CornerRadius="6" Background="{DynamicResource MarkBgBrush}" BorderBrush="#40FFFFFF" BorderThickness="0.75" Margin="0,0,8,0" SnapsToDevicePixels="False">
-          <Grid Width="10" Height="10" VerticalAlignment="Center" HorizontalAlignment="Center" SnapsToDevicePixels="False">
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="1.5"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.5"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource MarkInk}" CornerRadius="1"/>
-            <Border Grid.Row="0" Grid.Column="2" Background="{DynamicResource MarkInk}" CornerRadius="1" Opacity="0.88"/>
-            <Border Grid.Row="2" Grid.Column="0" Background="{DynamicResource MarkInk}" CornerRadius="1" Opacity="0.88"/>
-            <Border Grid.Row="2" Grid.Column="2" Background="{DynamicResource MarkInk}" CornerRadius="1" Opacity="0.72"/>
-          </Grid>
-        </Border>
+        <Image x:Name="CpaAppMark" Visibility="Collapsed" Width="22" Height="22" Margin="0,0,8,0" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True"/>
         <TextBlock x:Name="Heading" Text="Codex 额度" FontSize="{DynamicResource FontHeading}" FontWeight="SemiBold" VerticalAlignment="Center">
           <TextBlock.RenderTransform><TranslateTransform x:Name="HeadingSlide" Y="0"/></TextBlock.RenderTransform>
         </TextBlock>
@@ -533,12 +524,12 @@
                 </Border>
                 <TextBlock x:Name="AccountName" FontSize="{DynamicResource FontAccount}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0"/>
               </DockPanel>
-              <DockPanel x:Name="HomeRoutingRow" Visibility="Collapsed" Margin="0,7,0,0" LastChildFill="True">
-                <Button x:Name="HomeRoutingAction" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Content="设为优先" Padding="9,3" MinHeight="24" FontSize="{DynamicResource FontCaption}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                <Border x:Name="HomeRoutingPill" CornerRadius="6" Padding="7,2.5" Background="{DynamicResource StatusSurface}" BorderBrush="{DynamicResource StatusBorder}" BorderThickness="0.75" HorizontalAlignment="Left" VerticalAlignment="Center">
+              <DockPanel x:Name="HomeRoutingRow" Visibility="Collapsed" Margin="0,9,0,2" LastChildFill="True">
+                <Button x:Name="HomeRoutingAction" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Content="设为优先" Padding="10,3.5" MinHeight="25" FontSize="{DynamicResource FontCaption}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                <Border x:Name="HomeRoutingPill" CornerRadius="7" Padding="8,3" Background="{DynamicResource StatusSurface}" BorderBrush="{DynamicResource StatusBorder}" BorderThickness="0.75" HorizontalAlignment="Left" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="HomeRoutingIcon" Text="&#xE735;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <TextBlock x:Name="HomeRoutingText" FontSize="{DynamicResource FontCaption}" FontWeight="Medium" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" MaxWidth="175" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HomeRoutingIcon" Text="&#xE735;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                    <TextBlock x:Name="HomeRoutingText" FontSize="{DynamicResource FontCaption}" FontWeight="Medium" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" MaxWidth="172" VerticalAlignment="Center"/>
                   </StackPanel>
                 </Border>
               </DockPanel>
@@ -668,8 +659,8 @@
         <TextBlock x:Name="CacheNote" Grid.Row="1" FontSize="{DynamicResource FontCaption}" MinHeight="{DynamicResource RowMinTextHeight}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,0"/>
       </Grid>
 
-      <Expander x:Name="OtherAccounts" Foreground="{DynamicResource Muted}" FontSize="{DynamicResource FontNote}" IsExpanded="False" BorderThickness="0" Margin="0,4,0,0">
-        <ScrollViewer x:Name="OtherScroll" MaxHeight="210" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False" PanningMode="VerticalOnly" Margin="0,4,0,0" Padding="0,0,5,0">
+      <Expander x:Name="OtherAccounts" Foreground="{DynamicResource Muted}" FontSize="{DynamicResource FontNote}" IsExpanded="False" BorderThickness="0" Margin="0,8,0,0">
+        <ScrollViewer x:Name="OtherScroll" MaxHeight="210" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False" PanningMode="VerticalOnly" Margin="0,6,0,0" Padding="0,0,5,0">
           <ScrollViewer.Template><ControlTemplate TargetType="ScrollViewer">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" CanContentScroll="{TemplateBinding CanContentScroll}" Margin="{TemplateBinding Padding}"/>
@@ -798,18 +789,18 @@
                   </StackPanel>
                 </DockPanel>
               </Button>
-              <Border x:Name="OfficialAccountsPanel" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="8" Padding="9,7" Margin="0,7,0,0">
+              <Border x:Name="OfficialAccountsPanel" Background="{DynamicResource RowSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="8" Padding="10,9" Margin="0,10,0,0">
                 <StackPanel>
-                  <DockPanel Margin="0,0,0,5">
-                    <Button x:Name="AddOfficialAccountButton" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Content="+ 登录新账号" Padding="8,2.5" MinHeight="22" FontSize="{DynamicResource FontCaption}" ToolTip="保存当前官方账号后，打开官方 Codex 登录新的 ChatGPT 账号"/>
+                  <DockPanel Margin="0,0,0,7">
+                    <Button x:Name="AddOfficialAccountButton" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Content="+ 登录新账号" Padding="9,3" MinHeight="24" FontSize="{DynamicResource FontCaption}" ToolTip="保存当前官方账号后，打开官方 Codex 登录新的 ChatGPT 账号"/>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock Text="已保存的官方账号" FontSize="{DynamicResource FontCaption}" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
                       <TextBlock x:Name="OfficialAccountCount" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}" Margin="5,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                   </DockPanel>
                   <DockPanel x:Name="OfficialAccountsPickerRow" Visibility="Collapsed">
-                    <Button x:Name="RemoveOfficialAccountButton" DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Content="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" Width="28" MinHeight="28" Padding="0" Margin="6,0,0,0" ToolTip="移除当前选中的已保存官方账号" AutomationProperties.Name="移除已保存官方账号"/>
-                    <ComboBox x:Name="OfficialAccountCombo" MinHeight="28" AutomationProperties.Name="选择已保存的官方账号"/>
+                    <Button x:Name="RemoveOfficialAccountButton" DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Content="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" Width="30" MinHeight="30" Padding="0" Margin="7,0,0,0" ToolTip="移除当前选中的已保存官方账号" AutomationProperties.Name="移除已保存官方账号"/>
+                    <ComboBox x:Name="OfficialAccountCombo" MinHeight="30" AutomationProperties.Name="选择已保存的官方账号"/>
                   </DockPanel>
                   <TextBlock x:Name="OfficialAccountsEmptyHint" Text="用官方 Codex 登录后将自动归档，支持多账号一键切回免重登。" FontSize="{DynamicResource FontCaption}" LineHeight="{DynamicResource LineHeightCaption}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -835,18 +826,18 @@
       <!-- CPA-only Routing & Notes -->
       <Border x:Name="RoutingCard" Style="{StaticResource GroupCard}" Visibility="Collapsed" Margin="{DynamicResource CardGapMargin}">
         <StackPanel>
-          <DockPanel Margin="0,0,0,4">
-            <Border x:Name="RoutingModeBadge" DockPanel.Dock="Right" CornerRadius="8" Padding="7,1.5" Background="{DynamicResource StatusSurface}" BorderBrush="{DynamicResource StatusBorder}" BorderThickness="0.75" VerticalAlignment="Center">
+          <DockPanel Margin="0,0,0,6">
+            <Border x:Name="RoutingModeBadge" DockPanel.Dock="Right" CornerRadius="8" Padding="8,2" Background="{DynamicResource StatusSurface}" BorderBrush="{DynamicResource StatusBorder}" BorderThickness="0.75" VerticalAlignment="Center">
               <TextBlock x:Name="RoutingModeBadgeText" FontSize="{DynamicResource FontMicro}" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
             </Border>
             <TextBlock Text="账号调用策略" FontSize="{DynamicResource FontCaption}" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
           </DockPanel>
-          <TextBlock x:Name="RoutingSummaryText" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" Margin="0,2,0,2"/>
-          <TextBlock x:Name="RoutingTargetHint" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,7"/>
+          <TextBlock x:Name="RoutingSummaryText" FontSize="{DynamicResource FontNote}" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" Margin="0,0,0,3"/>
+          <TextBlock x:Name="RoutingTargetHint" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
           <Grid x:Name="RoutingActions" Visibility="Collapsed">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Button x:Name="UsePrimaryButton" Style="{StaticResource ActionButton}" MinHeight="31" Content="优先使用当前账号"/>
-            <Button x:Name="AutoRouteButton" Grid.Column="2" Style="{StaticResource ActionButton}" MinHeight="31" Content="按优先级自动排序"/>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Button x:Name="UsePrimaryButton" Style="{StaticResource ActionButton}" MinHeight="32" Padding="10,5" Content="优先使用当前账号"/>
+            <Button x:Name="AutoRouteButton" Grid.Column="2" Style="{StaticResource ActionButton}" MinHeight="32" Padding="10,5" Content="按优先级自动排序"/>
           </Grid>
         </StackPanel>
       </Border>

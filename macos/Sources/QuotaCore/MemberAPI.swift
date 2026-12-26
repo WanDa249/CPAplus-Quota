@@ -458,8 +458,22 @@ public final class MemberAPI {
 
 public enum CpaPublicReleaseUpdater {
     public static let releasesAPIURL = URL(string: "https://api.github.com/repos/WanDa249/CPAplus-Quota/releases?per_page=20")!
+    public static let releasesAtomURL = URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases.atom")!
     public static let releasesWebURL = URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases")!
     private static let tagPrefix = "cpa-macos-v"
+
+    public static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        if MemberAPI.isNewerVersion(candidate, than: current) { return true }
+        let c = candidate.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
+        let cur = current.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
+        let cParts = c.split(separator: "-", maxSplits: 1)
+        let curParts = cur.split(separator: "-", maxSplits: 1)
+        guard cParts.first == curParts.first else { return false }
+        if cParts.count == 1 && curParts.count > 1 { return true }
+        if cParts.count > 1 && curParts.count == 1 { return false }
+        if cParts.count > 1 && curParts.count > 1 { return cParts[1] > curParts[1] }
+        return false
+    }
 
     public struct PublicReleaseAsset: Equatable, Sendable {
         public let version: String
@@ -530,6 +544,8 @@ public enum CpaPublicReleaseUpdater {
                   let assets = item["assets"] as? [[String: Any]] else { continue }
             let expectedAsset = "CPAplusQuota-\(version)-macos-universal-UNSIGNED.zip"
             var downloadURL: URL?
+            var fallbackAssetName: String?
+            var fallbackURL: URL?
             var checksumsURL: URL?
             for asset in assets {
                 guard let name = asset["name"] as? String,
@@ -538,14 +554,42 @@ public enum CpaPublicReleaseUpdater {
                       isAllowedDownloadURL(url) else { continue }
                 if name.caseInsensitiveCompare(expectedAsset) == .orderedSame {
                     downloadURL = url
+                } else if fallbackURL == nil && name.lowercased().hasPrefix("cpaplusquota") && name.lowercased().hasSuffix(".zip") {
+                    fallbackAssetName = name
+                    fallbackURL = url
                 } else if name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame {
                     checksumsURL = url
                 }
             }
-            guard let downloadURL else { continue }
-            let candidate = PublicReleaseAsset(version: version, filename: expectedAsset, downloadURL: downloadURL, checksumsURL: checksumsURL)
+            guard let chosenURL = downloadURL ?? fallbackURL else { continue }
+            let chosenName = downloadURL != nil ? expectedAsset : (fallbackAssetName ?? expectedAsset)
+            let candidate = PublicReleaseAsset(version: version, filename: chosenName, downloadURL: chosenURL, checksumsURL: checksumsURL)
             if let current = best {
-                if MemberAPI.isNewerVersion(candidate.version, than: current.version) { best = candidate }
+                if isNewerVersion(candidate.version, than: current.version) { best = candidate }
+            } else {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    public static func parseLatestMacReleaseFromAtom(_ atomXML: String) -> PublicReleaseAsset? {
+        let pattern = #"releases/tag/(cpa-macos-v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let fullRange = NSRange(atomXML.startIndex..<atomXML.endIndex, in: atomXML)
+        var best: PublicReleaseAsset?
+        for match in regex.matches(in: atomXML, range: fullRange) {
+            guard match.numberOfRanges >= 3,
+                  let tagRange = Range(match.range(at: 1), in: atomXML),
+                  let verRange = Range(match.range(at: 2), in: atomXML) else { continue }
+            let tag = String(atomXML[tagRange])
+            let version = String(atomXML[verRange])
+            let filename = "CPAplusQuota-\(version)-macos-universal-UNSIGNED.zip"
+            guard let dl = URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases/download/\(tag)/\(filename)"),
+                  let sums = URL(string: "https://github.com/WanDa249/CPAplus-Quota/releases/download/\(tag)/SHA256SUMS.txt") else { continue }
+            let candidate = PublicReleaseAsset(version: version, filename: filename, downloadURL: dl, checksumsURL: sums)
+            if let current = best {
+                if isNewerVersion(candidate.version, than: current.version) { best = candidate }
             } else {
                 best = candidate
             }
@@ -564,16 +608,30 @@ public enum CpaPublicReleaseUpdater {
         let owned = session == nil
         let activeSession = session ?? makeSession()
         defer { if owned { activeSession.invalidateAndCancel() } }
-        var request = URLRequest(url: releasesAPIURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
-        let (data, response) = try await activeSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw APIError.http(http.statusCode, QuotaAPI.retryDelay(http.value(forHTTPHeaderField: "Retry-After")))
+        var primaryError: Error?
+        do {
+            var request = URLRequest(url: releasesAPIURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+            let (data, response) = try await activeSession.data(for: request)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let parsed = parseLatestMacRelease(from: data) {
+                return parsed
+            }
+        } catch {
+            primaryError = error
         }
-        return parseLatestMacRelease(from: data)
+        // Fallback to GitHub public Releases Atom feed (immune to 60/hr API rate limit).
+        var atomReq = URLRequest(url: releasesAtomURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        atomReq.setValue("CPAplusQuota/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        atomReq.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        let (atomData, atomResp) = try await activeSession.data(for: atomReq)
+        guard let http = atomResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            if let primaryError { throw primaryError }
+            throw APIError.invalidResponse
+        }
+        return parseLatestMacReleaseFromAtom(String(decoding: atomData, as: UTF8.self))
     }
 
     public static func downloadRelease(_ asset: PublicReleaseAsset, to destinationURL: URL,

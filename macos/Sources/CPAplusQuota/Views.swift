@@ -18,7 +18,7 @@ struct QuotaDetail: View {
         VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 8) {
                 if Brand.cpaOnly {
-                    MacSettingsIconBadge(systemName: "square.grid.2x2.fill", color: AtelierTheme.accentControl, size: 22)
+                    CpaBrandMark(size: 22)
                 } else { SwitchboxBrandMark(size: 22) }
                 VStack(alignment: .leading, spacing: 0.5) {
                     Text(store.memberMode ? "Switchbox 额度" : "CPAplus 额度")
@@ -622,7 +622,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 if Brand.cpaOnly {
-                    MacSettingsIconBadge(systemName: "square.grid.2x2.fill", color: AtelierTheme.accentControl, size: 36)
+                    CpaBrandMark(size: 36)
                 } else { SwitchboxBrandMark(size: 36) }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {

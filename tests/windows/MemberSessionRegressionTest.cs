@@ -230,6 +230,19 @@ internal static class MemberSessionRegressionTest
                   !CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://evil.example.invalid/a.exe")) &&
                   !CpaPublicUpdater.IsAllowedDownloadUri(new Uri("https://user:pass@github.com/a.exe")),
                 "non-HTTPS, non-GitHub, and userinfo URLs rejected");
+
+            string fakeAtom = "<feed><entry><link href=\"https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-windows-v0.1.10-beta\"/></entry>" +
+                              "<entry><link href=\"https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-windows-v0.1.11-beta\"/></entry>" +
+                              "<entry><link href=\"https://github.com/WanDa249/CPAplus-Quota/releases/tag/cpa-macos-v0.9.0-beta\"/></entry></feed>";
+            var atomRel = CpaPublicUpdater.ParseLatestWindowsReleaseFromAtom(fakeAtom);
+            Check(atomRel != null && atomRel.Version == "0.1.11-beta" &&
+                  atomRel.DownloadUrl.EndsWith("/cpa-windows-v0.1.11-beta/CPAplusQuota-0.1.11-beta.exe") &&
+                  atomRel.ChecksumsUrl.EndsWith("/cpa-windows-v0.1.11-beta/SHA256SUMS.txt"),
+                "CPA Atom fallback parser extracts highest cpa-windows-v* release");
+            Check(CpaPublicUpdater.IsNewerVersion("0.1.11", "0.1.11-beta") &&
+                  !CpaPublicUpdater.IsNewerVersion("0.1.11-beta", "0.1.11") &&
+                  CpaPublicUpdater.IsNewerVersion("0.1.11-beta.2", "0.1.11-beta.1"),
+                "CPA version comparator handles stable over beta and suffix ordering");
         } finally {
             try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch (System.IO.IOException) { }
         }

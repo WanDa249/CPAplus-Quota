@@ -30,6 +30,61 @@ struct SwitchboxBrandMark: View {
     }
 }
 
+/// Layered frosted Fluent glass card + dual blue/teal quota bars matching cpa-quota.ico.
+struct CpaBrandMark: View {
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            // Back sky-blue tilted layer
+            RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.28, green: 0.67, blue: 0.98), Color(red: 0.14, green: 0.49, blue: 0.86)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: size * 0.72, height: size * 0.72)
+                .offset(x: size * 0.13, y: -size * 0.10)
+
+            // Front frosted glass quota card
+            RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.96), Color(red: 0.89, green: 0.95, blue: 1.0)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                        .stroke(Color(red: 0.73, green: 0.85, blue: 0.98), lineWidth: max(0.75, size * 0.03))
+                )
+                .overlay(
+                    VStack(alignment: .leading, spacing: size * 0.10) {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(red: 0.80, green: 0.88, blue: 0.97))
+                            Capsule().fill(Color(red: 0.15, green: 0.48, blue: 0.86)).frame(width: size * 0.36)
+                        }
+                        .frame(width: size * 0.50, height: max(2.2, size * 0.12))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(red: 0.80, green: 0.88, blue: 0.97))
+                            Capsule().fill(Color(red: 0.12, green: 0.64, blue: 0.75)).frame(width: size * 0.26)
+                        }
+                        .frame(width: size * 0.50, height: max(2.2, size * 0.12))
+                    }
+                    .padding(.top, size * 0.06)
+                )
+                .frame(width: size * 0.76, height: size * 0.72)
+                .offset(x: -size * 0.08, y: size * 0.08)
+                .shadow(color: Color(red: 0.12, green: 0.40, blue: 0.76).opacity(0.18), radius: size * 0.08, y: size * 0.04)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 enum SwitchboxRelayGeometry {
     static let nodes: [CGPoint] = [
         CGPoint(x: 44, y: 16),

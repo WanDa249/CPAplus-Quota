@@ -513,7 +513,7 @@ final class QuotaStore: ObservableObject {
                 if publicCpa {
                     let latest = try await CpaPublicReleaseUpdater.fetchLatestMacRelease(userAgentVersion: currentVersion)
                     guard !self.memberMode else { return }
-                    if let latest, MemberAPI.isNewerVersion(latest.version, than: currentVersion) {
+                    if let latest, CpaPublicReleaseUpdater.isNewerVersion(latest.version, than: currentVersion) {
                         self.availableUpdateAsset = nil
                         self.availablePublicUpdateAsset = latest
                         self.availableUpdateVersion = latest.version

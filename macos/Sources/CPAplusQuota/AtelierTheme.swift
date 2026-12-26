@@ -21,7 +21,7 @@ enum AtelierTheme {
             switch self {
             case .info:
                 return Brand.cpaOnly
-                    ? AtelierTheme.dynamicNSColor(light: 0xEBF4FD, dark: 0x182C40)
+                    ? AtelierTheme.dynamicNSColor(light: 0xF0F6FE, dark: 0x1C2E42)
                     : AtelierTheme.dynamicNSColor(light: 0xEAF2ED, dark: 0x1A2A23)
             case .warning: return AtelierTheme.dynamicNSColor(light: 0xFBF5EB, dark: 0x2B2214)
             case .danger: return AtelierTheme.dynamicNSColor(light: 0xFCF3F2, dark: 0x2B1B19)
@@ -32,7 +32,7 @@ enum AtelierTheme {
             switch self {
             case .info:
                 return Brand.cpaOnly
-                    ? AtelierTheme.dynamicNSColor(light: 0x004B8D, dark: 0xBFE6FF)
+                    ? AtelierTheme.dynamicNSColor(light: 0x2365A8, dark: 0xBDE2FF)
                     : AtelierTheme.dynamicNSColor(light: 0x143A2F, dark: 0xC6E6D7)
             case .warning: return AtelierTheme.dynamicNSColor(light: 0x7D4508, dark: 0xF5CFA0)
             case .danger: return AtelierTheme.dynamicNSColor(light: 0x9B261C, dark: 0xF7BDB7)
@@ -63,14 +63,14 @@ enum AtelierTheme {
         }
     }
 
-    // Core adaptive palette: Switchbox uses Atelier Spruce; CPAplus uses Microsoft Fluent Blue.
+    // Core adaptive palette: Switchbox uses Atelier Spruce; CPAplus uses airy Microsoft Fluent Mist Blue.
     /// Prominent control tint (white text on .borderedProminent clears WCAG AA in both Aqua and Dark Aqua).
     static let accentControlNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0x0067C0, dark: 0x0070C9)
+        ? dynamicNSColor(light: 0x2B79C2, dark: 0x2E78C2)
         : dynamicNSColor(light: 0x1B4D3E, dark: 0x2D7A60)
     /// Foreground accent for tabular figures, healthy progress bars, links, and top keylines.
     static let accentNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0x0067C0, dark: 0x60CDFF)
+        ? dynamicNSColor(light: 0x2B79C2, dark: 0x7CC4FA)
         : dynamicNSColor(light: 0x1B4D3E, dark: 0x4DB38F)
     /// Mid-range quota (21-50%), frozen待核对, and stale cache warning.
     static let warningNSColor = dynamicNSColor(light: 0xA85D0C, dark: 0xE8AE4F)
@@ -78,20 +78,20 @@ enum AtelierTheme {
     static let dangerNSColor = dynamicNSColor(light: 0xB83227, dark: 0xF28A80)
     /// Unavailable, unsupported, or neutral caption accent.
     static let neutralNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0x5C6670, dark: 0x9AA5B1)
+        ? dynamicNSColor(light: 0x64748B, dark: 0x9AA8B8)
         : dynamicNSColor(light: 0x5E6660, dark: 0x9AA39D)
 
     static let canvasNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0xF3F5F8, dark: 0x1B1E23, lightAlpha: 0.96, darkAlpha: 0.94)
+        ? dynamicNSColor(light: 0xF6F8FB, dark: 0x1E2228, lightAlpha: 0.96, darkAlpha: 0.94)
         : dynamicNSColor(light: 0xF7F7F5, dark: 0x111312, lightAlpha: 0.96, darkAlpha: 0.94)
     static let cardNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0xFFFFFF, dark: 0x242830)
+        ? dynamicNSColor(light: 0xFFFFFF, dark: 0x262B33)
         : dynamicNSColor(light: 0xFFFFFF, dark: 0x1A1E1C)
     static let cardBorderNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0xDCE3EC, dark: 0x363D4A)
+        ? dynamicNSColor(light: 0xDCE7F3, dark: 0x36404F)
         : dynamicNSColor(light: 0xE3E4DF, dark: 0x2C322E)
     static let brandMarkBgNSColor = Brand.cpaOnly
-        ? dynamicNSColor(light: 0x0067C0, dark: 0x0070C9)
+        ? dynamicNSColor(light: 0x2B79C2, dark: 0x2E78C2)
         : dynamicNSColor(light: 0x1B4D3E, dark: 0x215342)
     static let brandMarkInkNSColor = Brand.cpaOnly
         ? dynamicNSColor(light: 0xFFFFFF, dark: 0xFFFFFF)

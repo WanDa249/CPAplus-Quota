@@ -70,6 +70,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        try {
+            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+        } catch (NotSupportedException) { }
         if(args.Length==2&&args[0]=="--codex-provider-credential") {
             try {
                 string value=CredentialStore.Load(CodexDefaultProfile.CredentialTarget(args[1]));
@@ -339,7 +342,7 @@ internal sealed class TrayContext : ApplicationContext
             if (publicCpa) {
                 var release = await CpaPublicUpdater.FetchLatestWindowsReleaseAsync(CancellationToken.None);
                 if (exiting || useSub2) return;
-                if (release != null && Sub2QuotaApi.IsNewerVersion(release.Version, UiFonts.AppVersion)) {
+                if (release != null && CpaPublicUpdater.IsNewerVersion(release.Version, UiFonts.AppVersion)) {
                     availableCpaRelease = release;
                     availableUpdateVersion = release.Version;
                     updateStatusMessage = "发现新版本 v" + release.Version + "，点击立即更新并重启";

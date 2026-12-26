@@ -22,8 +22,30 @@ internal sealed class CpaPublicRelease
 internal static class CpaPublicUpdater
 {
     internal const string ReleasesApiUrl = "https://api.github.com/repos/WanDa249/CPAplus-Quota/releases?per_page=20";
+    internal const string ReleasesAtomUrl = "https://github.com/WanDa249/CPAplus-Quota/releases.atom";
     internal const string ReleasesWebUrl = "https://github.com/WanDa249/CPAplus-Quota/releases";
     private const string TagPrefix = "cpa-windows-v";
+
+    internal static bool IsNewerVersion(string candidate, string current)
+    {
+        if (Sub2QuotaApi.IsNewerVersion(candidate, current)) return true;
+        if (String.IsNullOrWhiteSpace(candidate) || String.IsNullOrWhiteSpace(current)) return false;
+        string c = candidate.Trim();
+        string cur = current.Trim();
+        if (c.StartsWith("v", StringComparison.OrdinalIgnoreCase)) c = c.Substring(1);
+        if (cur.StartsWith("v", StringComparison.OrdinalIgnoreCase)) cur = cur.Substring(1);
+        int cDash = c.IndexOf('-');
+        int curDash = cur.IndexOf('-');
+        string cCore = cDash >= 0 ? c.Substring(0, cDash) : c;
+        string curCore = curDash >= 0 ? cur.Substring(0, curDash) : cur;
+        if (!String.Equals(cCore, curCore, StringComparison.Ordinal)) return false;
+        // Stable release (no suffix) is newer than prerelease of same core version.
+        if (cDash < 0 && curDash >= 0) return true;
+        if (cDash >= 0 && curDash < 0) return false;
+        if (cDash >= 0 && curDash >= 0)
+            return String.CompareOrdinal(c.Substring(cDash + 1), cur.Substring(curDash + 1)) > 0;
+        return false;
+    }
 
     internal static bool IsAllowedDownloadUri(Uri uri)
     {
@@ -64,6 +86,8 @@ internal static class CpaPublicUpdater
 
             string expectedAsset = "CPAplusQuota-" + version + ".exe";
             string downloadUrl = null;
+            string fallbackAssetName = null;
+            string fallbackDownloadUrl = null;
             string checksumsUrl = null;
             foreach (object assetObj in assets) {
                 var asset = assetObj as Dictionary<string, object>;
@@ -75,15 +99,41 @@ internal static class CpaPublicUpdater
                 Uri uri;
                 if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !IsAllowedDownloadUri(uri)) continue;
                 if (String.Equals(name, expectedAsset, StringComparison.OrdinalIgnoreCase)) downloadUrl = url;
+                else if (fallbackDownloadUrl == null && name.StartsWith("CPAplusQuota", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                    fallbackAssetName = name;
+                    fallbackDownloadUrl = url;
+                }
                 else if (String.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)) checksumsUrl = url;
             }
-            if (downloadUrl == null) continue;
-            if (best == null || Sub2QuotaApi.IsNewerVersion(version, best.Version)) {
+            string chosenUrl = downloadUrl ?? fallbackDownloadUrl;
+            string chosenName = downloadUrl != null ? expectedAsset : fallbackAssetName;
+            if (chosenUrl == null) continue;
+            if (best == null || IsNewerVersion(version, best.Version)) {
                 best = new CpaPublicRelease {
                     Version = version,
-                    AssetName = expectedAsset,
-                    DownloadUrl = downloadUrl,
+                    AssetName = chosenName,
+                    DownloadUrl = chosenUrl,
                     ChecksumsUrl = checksumsUrl
+                };
+            }
+        }
+        return best;
+    }
+
+    internal static CpaPublicRelease ParseLatestWindowsReleaseFromAtom(string atomXml)
+    {
+        if (String.IsNullOrWhiteSpace(atomXml)) return null;
+        CpaPublicRelease best = null;
+        foreach (Match match in Regex.Matches(atomXml, @"releases/tag/(cpa-windows-v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))", RegexOptions.IgnoreCase)) {
+            string tag = match.Groups[1].Value;
+            string version = match.Groups[2].Value;
+            string assetName = "CPAplusQuota-" + version + ".exe";
+            if (best == null || IsNewerVersion(version, best.Version)) {
+                best = new CpaPublicRelease {
+                    Version = version,
+                    AssetName = assetName,
+                    DownloadUrl = "https://github.com/WanDa249/CPAplus-Quota/releases/download/" + tag + "/" + assetName,
+                    ChecksumsUrl = "https://github.com/WanDa249/CPAplus-Quota/releases/download/" + tag + "/SHA256SUMS.txt"
                 };
             }
         }
@@ -137,12 +187,30 @@ internal static class CpaPublicUpdater
 
     internal static async Task<CpaPublicRelease> FetchLatestWindowsReleaseAsync(CancellationToken cancellation)
     {
+        Exception primaryError = null;
         using (var handler = ServiceEndpoint.CreateHttpHandler())
-        using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) })
-        using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(ReleasesApiUrl), true, cancellation)) {
-            response.EnsureSuccessStatusCode();
-            string body = await response.Content.ReadAsStringAsync();
-            return ParseLatestWindowsRelease(body);
+        using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) }) {
+            try {
+                using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(ReleasesApiUrl), true, cancellation)) {
+                    if (response.IsSuccessStatusCode) {
+                        string body = await response.Content.ReadAsStringAsync();
+                        var parsed = ParseLatestWindowsRelease(body);
+                        if (parsed != null) return parsed;
+                    }
+                }
+            } catch (HttpRequestException ex) { primaryError = ex; }
+            catch (IOException ex) { primaryError = ex; }
+            catch (InvalidOperationException ex) { primaryError = ex; }
+
+            // Fallback to GitHub public Releases Atom feed (no 60/hr API rate limit).
+            using (var atomResp = await SendWithAllowedRedirectsAsync(client, new Uri(ReleasesAtomUrl), false, cancellation)) {
+                if (!atomResp.IsSuccessStatusCode) {
+                    if (primaryError != null) throw primaryError;
+                    atomResp.EnsureSuccessStatusCode();
+                }
+                string atom = await atomResp.Content.ReadAsStringAsync();
+                return ParseLatestWindowsReleaseFromAtom(atom);
+            }
         }
     }
 
