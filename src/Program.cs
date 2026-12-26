@@ -848,7 +848,12 @@ internal sealed class TrayContext : ApplicationContext
                     CredentialStore.Save(CodexConnection.Credential(origin),selectedKeyId.ToString(System.Globalization.CultureInfo.InvariantCulture),"Switchbox Codex binding");
                 };
                 if(!directResume){saveTeamBinding();form.SetDeviceRecovery(false);}
-                if(action==CodexAction.Cli) { connection.Launch(exe,key); return null; }
+                if(action==CodexAction.Cli) {
+                    CodexDefaultProfile.ApplyProxyConfigAndAuth(home,key,config=>CodexDefaultProfile.Team(config,model,origin+"/v1",
+                        CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json")));
+                    connection.Launch(exe,key);
+                    return null;
+                }
                 desktop=new CodexDesktop(home,exe,app,key,model,origin+"/v1",CodexConnection.SupportsRemoteCatalog(version));
                 if(cockpit!=null)cockpit.CompleteStep("catalog","已同步团队模型（默认："+(string.IsNullOrEmpty(model)?"自动":model)+"）");
                 return desktop;
@@ -863,8 +868,9 @@ internal sealed class TrayContext : ApplicationContext
                     cockpit.CompleteCancelled("已转入向导选择团队分组与聊天选项。");
                 string binding=expectedMember>0?"成员 #"+expectedMember+" · 设备密钥 #"+keyId:null;
                 var opened=await form.ShowCodexEditor(null,historyFirst,true,prepare,origin,binding,options,
-                    ()=>Brand.MemberOnly ? CodexDesktop.ScanLegacyChats(CodexConnection.PersonalHome(),app) :
-                        CodexDesktop.ScanInstalledChats(home,app),action==CodexAction.ResumeWindow);
+                    ()=>Brand.MemberOnly&&Directory.Exists(CodexConnection.LegacyMemberHome())
+                        ? CodexDesktop.ScanLegacyChats(CodexConnection.LegacyMemberHome(),app)
+                        : CodexDesktop.ScanInstalledChats(home,app),action==CodexAction.ResumeWindow);
                 form.SetCodexStatus(rebind&&!opened.HasValue?"本机绑定的团队设备已失效，请重新选择。":null,rebind&&!opened.HasValue);
             } else {
                 if(await prepare(options==null?null:options[0])==null){
@@ -878,11 +884,11 @@ internal sealed class TrayContext : ApplicationContext
                         if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
                         form.SetCodexStatus(text);
                         if(cockpit!=null){
-                            if(text.StartsWith("正在备份并切换",StringComparison.Ordinal)){
+                            if(text.StartsWith("正在写入官方格式",StringComparison.Ordinal)||text.StartsWith("正在备份并切换",StringComparison.Ordinal)){
                                 cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
                                 cockpit.StartStep("switch",text);
                             }else if(text.StartsWith("正在启动团队",StringComparison.Ordinal)){
-                                cockpit.CompleteStep("switch","团队配置、密钥与聊天快照写入完成");
+                                cockpit.CompleteStep("switch","团队配置与 auth.json 写入完成（历史零改写）");
                                 cockpit.StartStep("launch",text);
                             }else{
                                 cockpit.UpdateActiveDetail("quit",text);
@@ -897,7 +903,8 @@ internal sealed class TrayContext : ApplicationContext
                 else if(action==CodexAction.PreviousTeamWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
                 else if(action==CodexAction.NewChat)desktop.Open(isolated:true);
                 else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory,
-                    scanChats:Brand.MemberOnly ? (Func<List<CodexDesktop.Chat>>)(()=>CodexDesktop.ScanLegacyChats(CodexConnection.PersonalHome(),app)) : null);
+                    scanChats:Brand.MemberOnly&&Directory.Exists(CodexConnection.LegacyMemberHome())
+                        ? (Func<List<CodexDesktop.Chat>>)(()=>CodexDesktop.ScanLegacyChats(CodexConnection.LegacyMemberHome(),app)) : null);
             }
             if(action!=CodexAction.ResumeWindow&&desktop!=null)form.SetCodexStatus(null);
             if(desktop!=null && desktop.LastOpenedIsolated.HasValue &&
@@ -1012,6 +1019,8 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
             if(action==CodexAction.Cli) {
+                CodexDefaultProfile.ApplyProxyConfigAndAuth(home,cpaKey,config=>CodexDefaultProfile.Team(config,model,origin+"/v1",
+                    CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json")));
                 connection.Launch(exe,cpaKey);
                 form.SetCodexStatus("已启动 CPA Codex CLI（默认模型："+model+"）。");
                 return;
@@ -1024,11 +1033,11 @@ internal sealed class TrayContext : ApplicationContext
                     if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
                     form.SetCodexStatus(text);
                     if(cockpit!=null) {
-                        if(text.StartsWith("正在备份并切换",StringComparison.Ordinal)) {
+                        if(text.StartsWith("正在写入官方格式",StringComparison.Ordinal)||text.StartsWith("正在备份并切换",StringComparison.Ordinal)) {
                             cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
                             cockpit.StartStep("switch",text);
                         } else if(text.StartsWith("正在启动 CPA",StringComparison.Ordinal)||text.StartsWith("正在启动团队",StringComparison.Ordinal)) {
-                            cockpit.CompleteStep("switch","CPA 配置、凭据与聊天快照写入完成");
+                            cockpit.CompleteStep("switch","CPA 配置与 auth.json 写入完成（历史零改写）");
                             cockpit.StartStep("launch",text);
                         } else {
                             cockpit.UpdateActiveDetail("quit",text);
@@ -1105,7 +1114,7 @@ internal sealed class TrayContext : ApplicationContext
                     cockpit.CompleteStep("detect","已找到 Codex 桌面应用");
                     cockpit.StartStep("quit","检查是否有运行中的旧 Codex 窗口…");
                 }
-                var official=CodexDesktop.ProfileDesktopLaunch(officialApp,nativeHome);
+                var official=CodexDesktop.PersonalLaunch(officialApp,nativeHome);
                 await CodexDesktop.PrepareHistorySwitch(officialApp,nativeHome,text=>{
                     if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
                     form.SetCodexStatus(text);
@@ -1114,12 +1123,12 @@ internal sealed class TrayContext : ApplicationContext
                 if(exiting)return;
                 if(cockpit!=null){
                     cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
-                    cockpit.StartStep("switch","正在备份当前聊天记录并写入官方配置…");
+                    cockpit.StartStep("switch","正在恢复官方配置与登录态…");
                 }
-                form.SetCodexStatus("正在备份并切换本机聊天…");
-                await Task.Run(()=>CodexHistorySwitch.SwitchProfileCancelable(nativeHome,false,true,CodexDefaultProfile.Official,cancellation,BeginCodexCommit));
+                form.SetCodexStatus("正在恢复官方配置与登录态…");
+                await Task.Run(()=>CodexDefaultProfile.ApplyOfficialConfigAndAuth(nativeHome,BeginCodexCommit));
                 if(exiting)return;
-                if(cockpit!=null)cockpit.CompleteStep("switch","官方配置与聊天快照已就绪");
+                if(cockpit!=null)cockpit.CompleteStep("switch","官方配置与登录态已恢复（历史零改写）");
                 if(deviceLogin) {
                     if(cockpit!=null)cockpit.StartStep("device","正在启动设备码登录终端，请按提示完成授权…");
                     var login=CodexDesktop.OfficialDeviceLogin(officialApp,official);

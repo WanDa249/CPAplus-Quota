@@ -34,28 +34,35 @@ internal static class ModelCatalogRegressionTest
         Assert(!CodexConnection.SupportsRemoteCatalog("0.120.0"), "0.120.0 must use local model_catalog_json");
         Assert(!CodexConnection.SupportsRemoteCatalog("1.0.0"), "1.0.0 must use local model_catalog_json");
 
-        // 2. CodexDefaultProfile.Team must emit model_catalog_json and omit model_catalog_url
+        // 2. CodexDefaultProfile.Team must emit Cockpit official-format config (model_provider = "openai" + openai_base_url + file store + model_catalog_json)
         string catalogPath = @"C:\Users\test\.codex\sub2-team.models.json";
         string helperPath = @"C:\Users\test\AppData\Local\CPAplusQuota\Codex\SwitchboxCredential-0.1.50.0.exe";
         bool remote = CodexConnection.SupportsRemoteCatalog("0.177.4");
         string teamToml = CodexDefaultProfile.Team(
-            "model_provider = \"openai\"\nmodel = \"old\"\n",
+            "model_provider = \"openai\"\nmodel = \"old\"\nmodel_reasoning_effort = \"high\"\n\n[mcp_servers.demo]\ncommand = \"echo\"\n",
             "gpt-5.4",
             "https://sub2.ecanda.top/v1",
             remote,
             catalogPath,
             helperPath
         );
+        Assert(teamToml.Contains("model_provider = \"openai\""), "Team config must use official model_provider = openai:\n" + teamToml);
+        Assert(teamToml.Contains("openai_base_url = \"https://sub2.ecanda.top/v1\""), "Team config missing openai_base_url:\n" + teamToml);
+        Assert(teamToml.Contains("cli_auth_credentials_store = \"file\""), "Team config missing cli_auth_credentials_store = file:\n" + teamToml);
         Assert(teamToml.Contains("model_catalog_json = \"C:\\\\Users\\\\test\\\\.codex\\\\sub2-team.models.json\""),
             "Team config missing model_catalog_json:\n" + teamToml);
         Assert(!teamToml.Contains("model_catalog_url"), "Team config must NOT contain model_catalog_url:\n" + teamToml);
         Assert(!teamToml.Contains("\\/"), "Team config must NOT contain TOML-invalid escaped slashes:\n" + teamToml);
-        Assert(teamToml.Contains("requires_openai_auth = false"), "Team config missing requires_openai_auth = false");
+        Assert(!teamToml.Contains("sub2-team\""), "Team config must NOT use custom sub2-team provider:\n" + teamToml);
+        Assert(teamToml.Contains("model_reasoning_effort = \"high\"") && teamToml.Contains("[mcp_servers.demo]"), "Team config must preserve user preferences and MCP servers:\n" + teamToml);
 
-        // 3. CodexDefaultProfile.Official cleanly strips model_catalog_json
+        // 3. CodexDefaultProfile.Official cleanly strips openai_base_url, model_catalog_json, cli_auth_credentials_store
         string officialToml = CodexDefaultProfile.Official(teamToml);
         Assert(!officialToml.Contains("model_catalog_json"), "Official config should strip model_catalog_json:\n" + officialToml);
-        Assert(!officialToml.Contains("sub2-team"), "Official config should strip sub2-team provider:\n" + officialToml);
+        Assert(!officialToml.Contains("openai_base_url"), "Official config should strip openai_base_url:\n" + officialToml);
+        Assert(!officialToml.Contains("cli_auth_credentials_store"), "Official config should strip cli_auth_credentials_store:\n" + officialToml);
+        Assert(officialToml.Contains("forced_login_method = \"chatgpt\""), "Official config missing chatgpt login:\n" + officialToml);
+        Assert(officialToml.Contains("[mcp_servers.demo]"), "Official config must preserve user MCP servers:\n" + officialToml);
 
         // 4. CodexConnection.RefreshAsync writes BOTH local catalog file and config.toml with model_catalog_json
         string tempDir = Path.Combine(Path.GetTempPath(), "switchbox-win-test-" + Guid.NewGuid().ToString("N"));
@@ -99,12 +106,13 @@ internal static class ModelCatalogRegressionTest
             Assert(writtenConfig.Contains("[shell_environment_policy]") && writtenConfig.Contains("SUB2_CODEX_API_KEY"),
                 "Saved config.toml missing shell_environment_policy:\n" + writtenConfig);
 
-            // 8. Official() and Team() strip stale cli_auth_credentials_store
+            // 8. Official() strips stale cli_auth_credentials_store; Team() sets Cockpit file store
             string staleToml = "model = \"old\"\ncli_auth_credentials_store = \"ephemeral\"\n";
             string officialClean = CodexDefaultProfile.Official(staleToml);
             Assert(!officialClean.Contains("cli_auth_credentials_store"), "Official() must strip stale cli_auth_credentials_store:\n" + officialClean);
             string teamClean = CodexDefaultProfile.Team(staleToml, "gpt-5.4", "https://sub2.ecanda.top/v1", false, catalogPath, helperPath);
-            Assert(!teamClean.Contains("cli_auth_credentials_store"), "Team() must strip stale cli_auth_credentials_store:\n" + teamClean);
+            Assert(teamClean.Contains("cli_auth_credentials_store = \"file\"") && !teamClean.Contains("ephemeral"),
+                "Team() must replace stale ephemeral store with Cockpit file store:\n" + teamClean);
 
             // 9. CodexDesktop overrides exclude API keys from shell_environment_policy
             Assert(joined.Contains("shell_environment_policy.exclude="), "CodexDesktop overrides missing shell_environment_policy.exclude: " + joined);
@@ -150,11 +158,47 @@ internal static class ModelCatalogRegressionTest
             Assert(emptyThrew, "Empty OpenAI /v1/models must throw CodexSetupException");
             Assert(File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json")) == openAiCatalog,
                 "Failed OpenAI catalog refresh must preserve previous catalog");
+            // 13. Cockpit auth.json backup/restore + zero-rewrite shared rollout history
+            string cockpitHome = Path.Combine(tempDir, "cockpit-home");
+            Directory.CreateDirectory(Path.Combine(cockpitHome, "sessions", "2026", "12", "26"));
+            string rolloutPath = Path.Combine(cockpitHome, "sessions", "2026", "12", "26", "rollout-demo.jsonl");
+            string rolloutBytes = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"0191f2d4-3412-7123-8123-123456789abd\",\"model_provider\":\"openai\"}}\n";
+            File.WriteAllText(rolloutPath, rolloutBytes, new UTF8Encoding(false));
+            string officialAuthContent = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"official-synthetic\"}}\n";
+            File.WriteAllText(Path.Combine(cockpitHome, "auth.json"), officialAuthContent, new UTF8Encoding(false));
+
+            // Switch Official -> CPA proxy (backs up official auth.json)
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(cockpitHome, "sk-cpa-synthetic-1",
+                cfg => CodexDefaultProfile.Team(cfg, "gpt-5.4", "https://cpa.example.invalid/v1", false, Path.Combine(cockpitHome, "sub2-team.models.json")));
+            string proxyAuth1 = File.ReadAllText(Path.Combine(cockpitHome, "auth.json"));
+            Assert(proxyAuth1.Contains("\"auth_mode\": \"apikey\"") && proxyAuth1.Contains("sk-cpa-synthetic-1"), "Proxy auth.json mismatch: " + proxyAuth1);
+            Assert(File.ReadAllText(Path.Combine(cockpitHome, "auth.official.backup.json")) == officialAuthContent, "Official auth backup mismatch");
+
+            // Switch CPA proxy -> Switchbox proxy (must NOT overwrite official backup!)
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(cockpitHome, "sk-sub2-synthetic-2",
+                cfg => CodexDefaultProfile.Team(cfg, "gpt-5.4", "https://sub2.example.invalid/v1", false, Path.Combine(cockpitHome, "sub2-team.models.json")));
+            Assert(File.ReadAllText(Path.Combine(cockpitHome, "auth.json")).Contains("sk-sub2-synthetic-2"), "Second proxy switch did not update auth.json");
+            Assert(File.ReadAllText(Path.Combine(cockpitHome, "auth.official.backup.json")) == officialAuthContent, "Repeated proxy switch overwrote official auth backup!");
+
+            // Switch back to Official (restores exact official auth.json & cleans backup/marker)
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(cockpitHome);
+            Assert(File.ReadAllText(Path.Combine(cockpitHome, "auth.json")) == officialAuthContent, "Official auth.json not restored");
+            Assert(!File.Exists(Path.Combine(cockpitHome, "auth.official.backup.json")), "Official backup file not cleaned up");
+            Assert(!File.Exists(Path.Combine(cockpitHome, ".proxy-auth.sha256")), "Proxy marker not cleaned up");
+            Assert(File.ReadAllText(rolloutPath) == rolloutBytes, "Rollout history was unexpectedly modified!");
+
+            // 14. Brand new machine without official auth: proxy -> official removes proxy auth cleanly
+            string freshHome = Path.Combine(tempDir, "fresh-home");
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(freshHome, "sk-cpa-fresh-1",
+                cfg => CodexDefaultProfile.Team(cfg, "gpt-5.4", "https://cpa.example.invalid/v1", false, Path.Combine(freshHome, "sub2-team.models.json")));
+            Assert(File.Exists(Path.Combine(freshHome, "auth.json")), "Fresh proxy auth.json missing");
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(freshHome);
+            Assert(!File.Exists(Path.Combine(freshHome, "auth.json")), "Fresh official switch leaked proxy auth.json");
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (12/12)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (14/14)");
         return 0;
     }
 }

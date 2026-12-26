@@ -91,7 +91,14 @@ internal sealed class CodexConnection
 
     internal static string Home()
     {
-        return Brand.MemberOnly ? Path.Combine(Brand.LocalData, "Codex", "home") : PersonalHome();
+        // Both Official Codex, CPA Codex, and Switchbox Codex share ONE canonical ~/.codex history
+        // using official model_provider = "openai" (Cockpit standard).
+        return PersonalHome();
+    }
+
+    internal static string LegacyMemberHome()
+    {
+        return Path.Combine(Brand.LocalData, "Codex", "home");
     }
 
     internal static bool HasPendingHistory(string home)
@@ -409,15 +416,14 @@ internal sealed class CodexConnection
         } finally {if(File.Exists(temporary))File.Delete(temporary);}
     }
 
-    internal ProcessStartInfo LaunchStartInfo(string exe,string key)
+    internal ProcessStartInfo LaunchStartInfo(string exe, string key)
     {
-        var start=new ProcessStartInfo(exe,"--profile "+Profile+" -c cli_auth_credentials_store=ephemeral") {
-            UseShellExecute=false,WorkingDirectory=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        var start = new ProcessStartInfo(exe) {
+            UseShellExecute = false, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        start.EnvironmentVariables["CODEX_HOME"]=home;
-        foreach(string name in new[]{"CODEX_ACCESS_TOKEN","CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","SWITCHBOX_MODEL_KEY"})
+        start.EnvironmentVariables["CODEX_HOME"] = home;
+        foreach (string name in new[] { "SUB2_CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "SWITCHBOX_MODEL_KEY" })
             start.EnvironmentVariables.Remove(name);
-        start.EnvironmentVariables["SUB2_CODEX_API_KEY"]=key;
         return start;
     }
 

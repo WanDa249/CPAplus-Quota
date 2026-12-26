@@ -145,8 +145,8 @@ internal sealed class QuotaPopup : Window
             RequestConfirmedSwitch(team?"确认切换到团队 Codex":"确认切换到 CPA Codex",
                 team?"使用团队周期额度运行 Codex 桌面应用":"使用 CPA 密钥与代理配置运行 Codex",
                 new[]{SwitchQuitBullet(true),
-                    team?"自动备份当前聊天目录并写入团队网关配置":"自动备份当前聊天目录并写入 CPA 代理配置",
-                    team?"继续本机聊天时，对话上下文将发往团队网关":"继续本机聊天时，对话上下文将发往 CPA 服务"},
+                    team?"写入官方格式配置与团队密钥（备份官方登录态，历史零改写）":"写入官方格式配置与 CPA 密钥（备份官方登录态，历史零改写）",
+                    team?"与官方 Codex 共用同一套历史记录，随时可一键切回官方":"与官方 Codex 共用同一套历史记录，随时可一键切回官方"},
                 delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();});
         };
         B<Button>("CodexHistoryButton").Click+=delegate {ShowHistory();};
@@ -158,7 +158,7 @@ internal sealed class QuotaPopup : Window
         B<Button>("OpenTeamCli").Click+=delegate {if(OpenTeamCliRequested!=null)OpenTeamCliRequested();};
         B<Button>("OfficialCodexButton").Click+=delegate {
             RequestConfirmedSwitch("确认切换到官方 Codex","使用个人 ChatGPT 账号登录并启动",
-                new[]{SwitchQuitBullet(false),"自动备份当前聊天目录并切回官方配置","切换后实时展示进程，异常时给出排查指引"},
+                new[]{SwitchQuitBullet(false),"恢复官方配置与原有官方登录态，历史记录零改写无缝共用","切换后实时展示进程，异常时给出排查指引"},
                 delegate {if(PersonalCodexRequested!=null)PersonalCodexRequested();});
         };
         B<Button>("OfficialDeviceLoginButton").Click+=delegate {

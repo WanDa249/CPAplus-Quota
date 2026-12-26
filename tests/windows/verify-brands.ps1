@@ -76,9 +76,9 @@ try {
             $switchVault.GetMethod('Remove', $flags).Invoke($null, @($switchTarget))
         }
         $cpaToml = $cpaProfile.GetMethod('Team', $flags).Invoke($null, @("model = `"old`"`n", 'gpt-5.4', "$cpaOrigin/v1", $false, 'C:\test\sub2-team.models.json', 'C:\test\CPAplusCredential.exe'))
-        Assert ($cpaToml.Contains('name = "CPAplus"') -and $cpaToml.Contains('requires_openai_auth = false')) 'CPA CodexDefaultProfile.Team writes CPAplus provider'
+        Assert ($cpaToml.Contains('model_provider = "openai"') -and $cpaToml.Contains("openai_base_url = `"$cpaOrigin/v1`"") -and $cpaToml.Contains('cli_auth_credentials_store = "file"')) 'CPA CodexDefaultProfile.Team writes Cockpit official-format config'
         $officialToml = $cpaProfile.GetMethod('Official', $flags).Invoke($null, @($cpaToml))
-        Assert ($officialToml.Contains('model_provider = "openai"') -and !$officialToml.Contains('CPAplus') -and !$officialToml.Contains('model_catalog_json')) 'CPA CodexDefaultProfile.Official cleanly restores official config'
+        Assert ($officialToml.Contains('model_provider = "openai"') -and !$officialToml.Contains('openai_base_url') -and !$officialToml.Contains('model_catalog_json')) 'CPA CodexDefaultProfile.Official cleanly restores official config'
     } finally {
         $cpaVault.GetMethod('Remove', $flags).Invoke($null, @($name))
         $switchVault.GetMethod('Remove', $flags).Invoke($null, @($name))

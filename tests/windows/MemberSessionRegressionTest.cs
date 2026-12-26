@@ -75,8 +75,10 @@ internal static class MemberSessionRegressionTest
 
         // Run-mode detection from root config.toml
         Check(CodexDefaultProfile.DetectRunMode(false, "model_provider = \"sub2-team\"") == CodexRunMode.Stopped, "stopped codex returns Stopped");
-        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"sub2-team\"\n") == CodexRunMode.Team, "team provider returns Team");
-        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"openai\"\n[foo]\nmodel_provider = \"sub2-team\"\n") == CodexRunMode.Official, "root provider ignores table sections");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"sub2-team\"\n") == CodexRunMode.Team, "legacy sub2-team provider returns Team");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"openai\"\nopenai_base_url = \"https://cpa.example.invalid/v1\"\n") == CodexRunMode.Team, "Cockpit openai_base_url returns Team");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"openai\"\nopenai_base_url = \"https://api.openai.com/v1\"\n") == CodexRunMode.Official, "official api.openai.com base_url returns Official");
+        Check(CodexDefaultProfile.DetectRunMode(true, "model_provider = \"openai\"\n[foo]\nmodel_provider = \"sub2-team\"\nopenai_base_url = \"https://cpa.example.invalid/v1\"\n") == CodexRunMode.Official, "root provider/base_url ignores table sections");
         Check(CodexDefaultProfile.DetectRunMode(true, "# model_provider = \"sub2-team\"\n") == CodexRunMode.Official, "commented provider ignored");
         Check(CodexDefaultProfile.DetectRunMode(true, "") == CodexRunMode.Official, "empty config returns Official when running");
 

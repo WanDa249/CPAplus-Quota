@@ -448,16 +448,10 @@ internal sealed class CodexDesktop
     {
         await PrepareHistorySwitch(app,home,progress,cancellation);
         cancellation.ThrowIfCancellationRequested();
-        progress("正在备份并切换本机聊天…");
+        progress("正在写入官方格式配置与凭据…");
         await Task.Run(()=> {
-            string origin=new Uri(baseUrl).GetLeftPart(UriPartial.Authority);
-            string helper=CodexDefaultProfile.CredentialHelperPath();
-            CodexHistorySwitch.SwitchProfileCancelable(home,true,false,config=>CodexDefaultProfile.Team(config,model,baseUrl,
-                remoteCatalog,Path.Combine(home,Provider+".models.json"),helper),cancellation,()=>{
-                    if(beginCommit!=null)beginCommit();
-                    CodexDefaultProfile.InstallCredentialHelper();
-                    CredentialStore.Save(CodexDefaultProfile.CredentialTarget(origin),key,Brand.CpaOnly?"CPAplus Codex provider":"Switchbox Codex provider");
-                });
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(home,key,config=>CodexDefaultProfile.Team(config,model,baseUrl,
+                remoteCatalog,Path.Combine(home,Provider+".models.json")),beginCommit);
         });
         progress(Brand.CpaOnly?"正在启动 CPA Codex 桌面窗口…":"正在启动团队 Codex 桌面窗口…");
         var start=ProfileDesktopLaunch(app,home);

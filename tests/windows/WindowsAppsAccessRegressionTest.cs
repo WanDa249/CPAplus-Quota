@@ -105,14 +105,15 @@ internal static class WindowsAppsAccessRegressionTest
                 "gpt-5.4", "https://sub2.ecanda.top/v1", false);
             Assert(desktop != null, "CodexDesktop must allow null cli for default local-history mode");
 
-            CodexHistorySwitch.SwitchProfile(brandNewHome, true, false, cfg =>
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(brandNewHome, "sk-test-synthetic-0000000000000000", cfg =>
                 CodexDefaultProfile.Team(cfg, "gpt-5.4", "https://sub2.ecanda.top/v1", false,
-                    Path.Combine(brandNewHome, "sub2-team.models.json"),
-                    @"C:\Users\test\AppData\Local\CPAplusQuota\Codex\SwitchboxCredential-0.1.51.0.exe"));
+                    Path.Combine(brandNewHome, "sub2-team.models.json")));
             string written = File.ReadAllText(Path.Combine(brandNewHome, "config.toml"));
-            Assert(written.Contains("model_provider = \"sub2-team\""), "Missing sub2-team provider");
-            Assert(written.Contains("requires_openai_auth = false"), "Missing requires_openai_auth = false");
+            Assert(written.Contains("model_provider = \"openai\""), "Missing official model_provider = openai");
+            Assert(written.Contains("openai_base_url = \"https://sub2.ecanda.top/v1\""), "Missing openai_base_url");
+            Assert(written.Contains("cli_auth_credentials_store = \"file\""), "Missing cli_auth_credentials_store = file");
             Assert(written.Contains("model_catalog_json = "), "Missing model_catalog_json");
+            Assert(File.Exists(Path.Combine(brandNewHome, "auth.json")), "Missing Cockpit auth.json");
 
             // 7. ScanChats on empty existing home with restricted CLI (Win32=5) returns empty cleanly;
             //    with sessions/ present, converts Win32=5 into actionable CodexSetupException.
