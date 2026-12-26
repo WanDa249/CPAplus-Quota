@@ -110,9 +110,16 @@ internal sealed class SwitchSession
             retry);
     }
 
-    internal static SwitchSession CreateTeam(string origin, Action retry)
+    internal static SwitchSession CreateTeam(string origin, Action retry, bool cpa = false)
     {
-        var steps = new List<SwitchStep>
+        var steps = cpa ? new List<SwitchStep>
+        {
+            new SwitchStep("auth", "校验 CPA 服务与密钥", "核对 CPA 服务地址与 API Key"),
+            new SwitchStep("catalog", "检测本机 Codex 与拉取模型", "从 CPA /v1/models 同步可用模型"),
+            new SwitchStep("quit", "检查并退出旧 Codex 窗口", "确保当前会话与历史文件已安全释放"),
+            new SwitchStep("switch", "写入 CPA 配置与聊天记录", "原子写入 CPA 代理配置与本地凭据"),
+            new SwitchStep("launch", "启动 CPA Codex 桌面窗口", "使用 CPA 代理配置拉起窗口")
+        } : new List<SwitchStep>
         {
             new SwitchStep("auth", "校验团队登录与设备绑定", "核对 Switchbox 成员会话与设备密钥"),
             new SwitchStep("catalog", "检测本机 Codex 与拉取模型", "同步团队可用模型列表"),
@@ -121,10 +128,10 @@ internal sealed class SwitchSession
             new SwitchStep("launch", "启动团队 Codex 桌面窗口", "接入团队周期额度网关")
         };
         return new SwitchSession(
-            "team",
-            "切换到团队 Codex",
-            "已切换到团队 Codex",
-            string.IsNullOrEmpty(origin) ? "目标：团队 Switchbox 网关" : "目标：" + origin,
+            cpa ? "cpa" : "team",
+            cpa ? "切换到 CPA Codex" : "切换到团队 Codex",
+            cpa ? "已切换到 CPA Codex" : "已切换到团队 Codex",
+            string.IsNullOrEmpty(origin) ? (cpa ? "目标：CPA 服务" : "目标：团队 Switchbox 网关") : "目标：" + origin,
             steps,
             retry);
     }
@@ -329,7 +336,7 @@ internal sealed class SwitchSession
         TroubleshootHints = BuildTroubleshootHints(error, failed == null ? "" : failed.Key, ErrorSummary, out rebind, out recover, out downloadMirror);
         OfferRebind = OfferRebind || rebind;
         OfferRecoverHistory = OfferRecoverHistory || recover || HasPendingHistory();
-        OfferDownloadMirror = OfferDownloadMirror || downloadMirror;
+        OfferDownloadMirror = !Brand.CpaOnly && (OfferDownloadMirror || downloadMirror);
 
         Log("失败", FailedStepLabel + "：" + ErrorSummary);
         if (error != null)
@@ -342,7 +349,7 @@ internal sealed class SwitchSession
         var steps = SnapshotSteps();
         var logs = SnapshotLogs();
         var sb = new StringBuilder();
-        sb.AppendLine("=== Switchbox Codex 切换诊断报告 ===");
+        sb.AppendLine("=== " + Brand.Name + " Codex 切换诊断报告 ===");
         sb.AppendLine("助手版本: " + UiFonts.AppVersion);
         sb.AppendLine("系统版本: " + Environment.OSVersion.VersionString);
         sb.AppendLine("目标操作: " + Title + " (" + TargetSummary + ")");

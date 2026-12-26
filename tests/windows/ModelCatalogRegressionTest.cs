@@ -130,11 +130,31 @@ internal static class ModelCatalogRegressionTest
                 Environment.SetEnvironmentVariable("CODEX_API_KEY", prevCodexKey);
                 Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", prevCodexTok);
             }
+            // 11. OpenAI /v1/models { data: [{ id }] } synthesizes a Codex-compatible catalog and prioritizes GPT-5/Codex
+            string openAiJson = "{\"object\":\"list\",\"data\":[{\"id\":\"claude-sonnet-4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.3-codex\"},{\"id\":\"gpt-5.4\"},{\"id\":\"bad model\"}]}";
+            string openAiChosen = conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.177.4", new FakeCatalogHandler(openAiJson), CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Assert(openAiChosen == "gpt-5.4", "Expected gpt-5.4 from OpenAI data list, got " + openAiChosen);
+            string openAiCatalog = File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json"));
+            Assert(openAiCatalog.Contains("\"models\"") && openAiCatalog.Contains("\"slug\":\"gpt-5.4\"") && openAiCatalog.Contains("\"slug\":\"gpt-5.3-codex\"") &&
+                   openAiCatalog.Contains("\"shell_type\":\"shell_command\"") && openAiCatalog.Contains("\"truncation_policy\"") &&
+                   !openAiCatalog.Contains("bad model"),
+                "Synthesized OpenAI catalog invalid: " + openAiCatalog);
+
+            // 12. Empty OpenAI /v1/models fails safely without overwriting previous catalog
+            bool emptyThrew = false;
+            try {
+                conn.RefreshAsync("sk-test-synthetic-0000000000000000", "0.177.4", new FakeCatalogHandler("{\"object\":\"list\",\"data\":[]}"), CancellationToken.None)
+                    .GetAwaiter().GetResult();
+            } catch (CodexSetupException) { emptyThrew = true; }
+            Assert(emptyThrew, "Empty OpenAI /v1/models must throw CodexSetupException");
+            Assert(File.ReadAllText(Path.Combine(tempDir, "sub2-team.models.json")) == openAiCatalog,
+                "Failed OpenAI catalog refresh must preserve previous catalog");
         } finally {
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (10/10)");
+        Console.WriteLine("PASS_MODEL_CATALOG_REGRESSION_TESTS (12/12)");
         return 0;
     }
 }

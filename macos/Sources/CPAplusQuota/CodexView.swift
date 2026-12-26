@@ -57,7 +57,9 @@ struct CodexView: View {
         }
     }
 
-    private var usesSharedHistory: Bool { store?.memberMode == true }
+    private var isCpaMode: Bool { store != nil && store?.memberMode == false }
+    private var proxyLabel: String { isCpaMode ? "CPA Codex" : "团队 Codex" }
+    private var usesSharedHistory: Bool { store?.memberMode == true || isCpaMode }
 
     private var selectedOption: MemberAPI.CodexDeviceOption? {
         guard let selectedOptionID else { return nil }
@@ -65,7 +67,9 @@ struct CodexView: View {
     }
 
     private var hasKeyOrDevice: Bool {
-        !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedOption != nil
+        !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            selectedOption != nil ||
+            (isCpaMode && store?.configured == true)
     }
 
     static func preview(store: QuotaStore) -> CodexView {
@@ -124,9 +128,13 @@ struct CodexView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
-                SwitchboxBrandMark(size: 34)
+                if isCpaMode {
+                    MacHeroIconBadge(systemName: "gauge.with.dots.needle.50percent", color: AtelierTheme.accentControl, size: 34)
+                } else {
+                    SwitchboxBrandMark(size: 34)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("团队 Codex").font(.title3.weight(.semibold))
+                    Text(proxyLabel).font(.title3.weight(.semibold))
                     Text(URL(string: origin)?.host ?? origin).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -199,7 +207,7 @@ struct CodexView: View {
         } else {
             let mode = store?.codexRunMode ?? .stopped
             let isTeam = mode == .team
-            let label = mode == .team ? "团队 Codex 运行中" : (mode == .official ? "个人 Codex 运行中" : "桌面应用已验证")
+            let label = mode == .team ? "\(proxyLabel)运行中" : (mode == .official ? "个人 Codex 运行中" : "桌面应用已验证")
             let icon = mode == .stopped ? "checkmark.seal.fill" : "circle.fill"
             HStack(spacing: 4) {
                 Image(systemName: icon)
@@ -246,7 +254,7 @@ struct CodexView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    let mirrorURL = origin.isEmpty ? nil : URL(string: origin + "/mac")
+                    let mirrorURL = (!isCpaMode && !origin.isEmpty) ? URL(string: origin + "/mac") : nil
                     HStack(spacing: 14) {
                         if let mirrorURL {
                             Link(destination: mirrorURL) {
@@ -278,7 +286,7 @@ struct CodexView: View {
             HStack(spacing: 10) {
                 MacSettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: AtelierTheme.accentControl, size: 24)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("正在切换到团队 Codex")
+                    Text("正在切换到\(proxyLabel)")
                         .font(.subheadline.weight(.semibold))
                     Text("请勿强制关闭窗口，完成后将自动拉起桌面应用")
                         .font(.caption2)
@@ -383,6 +391,33 @@ struct CodexView: View {
                     .padding(.top, 6)
                 } label: {
                     Label("手动输入密钥", systemImage: "key.horizontal")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .onChange(of: manualKeyExpanded) { expanded in
+                    if !expanded { key = "" }
+                }
+            }
+        } else if isCpaMode {
+            AtelierCard(accented: true, spacing: 10, padding: 14) {
+                HStack(spacing: 10) {
+                    MacSettingsIconBadge(systemName: "key.fill", color: AtelierTheme.accentControl)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已连接 CPA 服务").font(.subheadline.weight(.medium))
+                        Text("自动使用已保存的 CPA 密钥并动态拉取模型，个人官方配置保持不变。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                MacHairlineDivider()
+                DisclosureGroup(isExpanded: $manualKeyExpanded) {
+                    SecureField("临时 CPA API Key（留空则使用已保存密钥）", text: $key)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy)
+                        .padding(.top, 6)
+                } label: {
+                    Label("手动覆盖密钥", systemImage: "key.horizontal")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -752,7 +787,7 @@ struct CodexView: View {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
         let sqlite = environment["CODEX_SQLITE_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
         return CodexHistory(personal: personal, cli: cli, origin: try Endpoint.normalize(origin),
-                            memberID: memberID, personalSQLiteHome: sqlite)
+                            memberID: memberID, personalSQLiteHome: sqlite, cpaScope: isCpaMode)
     }
 
     @MainActor private func initialLoad() async {
@@ -875,6 +910,10 @@ struct CodexView: View {
         try checkSession()
         let manual = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if !manual.isEmpty { return (nil, manual) }
+        if isCpaMode, let store, let sessionID {
+            let saved = try store.readCpaKey(session: sessionID, origin: origin)
+            return (nil, saved)
+        }
         guard let store, let sessionID, let option = selectedOption else { throw APIError.invalidKey }
         let resolved = try await store.resolveCodexKey(option: option, session: sessionID, origin: origin)
         return (resolved.deviceID, resolved.key)
@@ -903,12 +942,13 @@ struct CodexView: View {
         noUsableModels = false
         status = ""
         logs.removeAll()
+        let isCpa = isCpaMode
         steps = [
             PipelineStep(id: "desktop", title: "检查桌面应用"),
-            PipelineStep(id: "key", title: useOfficialConnection ? "确认历史归属" : "连接团队设备并获取模型"),
+            PipelineStep(id: "key", title: useOfficialConnection ? "确认历史归属" : (isCpa ? "校验 CPA 密钥并拉取模型" : "连接团队设备并获取模型")),
             PipelineStep(id: "quit", title: "检查已有 Codex 窗口"),
-            PipelineStep(id: "config", title: choices.isEmpty ? "写入团队配置" : "写入配置并导入 \(choices.count) 条聊天"),
-            PipelineStep(id: "launch", title: useOfficialConnection ? "打开官方 Codex Desktop" : "启动团队 Codex Desktop")
+            PipelineStep(id: "config", title: choices.isEmpty ? (isCpa ? "写入 CPA 配置" : "写入团队配置") : "写入配置并导入 \(choices.count) 条聊天"),
+            PipelineStep(id: "launch", title: useOfficialConnection ? "打开官方 Codex Desktop" : (isCpa ? "启动 CPA Codex Desktop" : "启动团队 Codex Desktop"))
         ]
         var currentStepId = "desktop"
         var backup: CodexHistory.ConfigurationBackup?
@@ -928,7 +968,7 @@ struct CodexView: View {
             try checkSession()
             updateStep("desktop", state: .done)
             currentStepId = "key"
-            updateStep("key", state: .active, detail: "检查设备密钥和可用模型")
+            updateStep("key", state: .active, detail: isCpa ? "校验 CPA 密钥并同步 /v1/models" : "检查设备密钥和可用模型")
             let memberID: Int?
             let hasManualKey = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if let store, store.memberMode {
@@ -946,9 +986,9 @@ struct CodexView: View {
             } else {
                 memberID = nil
             }
-            let effectiveShared = useShared && memberID != nil
+            let effectiveShared = useShared && (isCpa || memberID != nil)
             let history = try makeHistory(cli: cli, memberID: memberID)
-            if useShared && !hasManualKey && memberID == nil { throw APIError.unauthorized }
+            if useShared && !isCpa && !hasManualKey && memberID == nil { throw APIError.unauthorized }
             if let existingHome {
                 guard history.ownsMemberHome(existingHome) else { throw CodexHistory.Failure.history }
             }
@@ -1021,7 +1061,7 @@ struct CodexView: View {
                             // Keep existing canonical copy and proceed to open it.
                         }
                     }
-                    if useOfficialConnection { return 0 }
+                    if useOfficialConnection || isCpa { return 0 }
                     let failed = try history.migrateVerifiedChatsToSharedHistory()
                     if let chat = sharedChat, failed.contains(chat.id) {
                         throw CodexHistory.Failure.selectedChatRecovery

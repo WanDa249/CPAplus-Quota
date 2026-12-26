@@ -70,7 +70,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if(!Brand.CpaOnly&&args.Length==2&&args[0]=="--codex-provider-credential") {
+        if(args.Length==2&&args[0]=="--codex-provider-credential") {
             try {
                 string value=CredentialStore.Load(CodexDefaultProfile.CredentialTarget(args[1]));
                 if(String.IsNullOrWhiteSpace(value)) {Environment.ExitCode=1;return;}
@@ -170,7 +170,7 @@ internal sealed class TrayContext : ApplicationContext
     private static string TruncateTray(string text) { return text.Length <= 63 ? text : text.Substring(0, 63); }
     private string ModeTraySuffix()
     {
-        if (currentCodexMode == CodexRunMode.Team) return " · 团队 Codex";
+        if (currentCodexMode == CodexRunMode.Team) return useSub2 ? " · 团队 Codex" : " · CPA Codex";
         if (currentCodexMode == CodexRunMode.Official) return " · 个人 Codex";
         return "";
     }
@@ -369,7 +369,8 @@ internal sealed class TrayContext : ApplicationContext
         codexMenu.Children.Add(TrayMenuItem.Action("Codex 设置…", "\uE713", delegate {form.ShowSettings();}));
         codexMenu.Children.Add(TrayMenuItem.Action("打开默认 Codex", "\uE8A7", delegate {
             bool isTeam=ReadDefaultCodex();
-            form.RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以团队 Switchbox 模式启动":"将以官方 ChatGPT 模式启动",
+            string proxyMode=useSub2?"团队 Switchbox":"CPA 代理";
+            form.RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以"+proxyMode+"模式启动":"将以官方 ChatGPT 模式启动",
                 new[]{"如 Codex 正在运行，将先请求其正常退出","自动切换至已设定的默认模式并启动窗口","可在进程面板实时查看步骤与排查信息"},
                 async delegate {await OpenDefaultCodex();});
         }));
@@ -532,7 +533,7 @@ internal sealed class TrayContext : ApplicationContext
         try {
             ServiceEndpoint.DefaultCodexIsTeam=team;
             form.SetDefaultCodex(team);
-            form.SetReadFeedback(team?"已将团队 Switchbox 设为助手启动入口的默认配置。":"已将个人 Codex 设为助手启动入口的默认配置。");
+            form.SetReadFeedback(team?(useSub2?"已将团队 Switchbox 设为助手启动入口的默认配置。":"已将 CPA 代理设为助手启动入口的默认配置。"):"已将个人 Codex 设为助手启动入口的默认配置。");
         } catch(UnauthorizedAccessException) {
             form.SetStatus("Windows 未能保存默认配置。",true);
         } catch(System.Security.SecurityException) {
@@ -747,7 +748,16 @@ internal sealed class TrayContext : ApplicationContext
     {
         if(exiting||sub2SigningOut)return;
         if(codexBusy){form.ShowPopup();return;}
-        if(!useSub2||sub2==null) {
+        if(!useSub2) {
+            if(!Brand.MemberOnly&&expectedMember==0&&keyId<=0) {
+                await ConnectCpaCodex(action);
+                return;
+            }
+            if(ServiceEndpoint.HostedOrigin!=null&&expectedMember==0)StartTeamSetup();
+            else Configure("请先在助手中登录 Switchbox 成员账号。");
+            return;
+        }
+        if(sub2==null) {
             if(ServiceEndpoint.HostedOrigin!=null&&expectedMember==0)StartTeamSetup();
             else Configure("请先在助手中登录 Switchbox 成员账号。");
             return;
@@ -939,10 +949,133 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    private async Task ConnectCpaCodex(CodexAction action)
+    {
+        string rawOrigin=QuotaApi.BaseUrl;
+        string cpaKey=key;
+        if(String.IsNullOrEmpty(rawOrigin)||!QuotaApi.IsValidKey(cpaKey)) {
+            Configure("请先在助手中连接 CPA 服务地址与密钥。");
+            return;
+        }
+        string origin;
+        try { origin=ServiceEndpoint.Normalize(rawOrigin); }
+        catch(ArgumentException) {
+            Configure("CPA 服务地址格式无效，请重新配置。");
+            return;
+        }
+        codexBusy=true;
+        form.SetCodexBusy(true);
+        bool useCockpit=action==CodexAction.ResumeWindow;
+        SwitchSession cockpit=null;
+        if(useCockpit) {
+            cockpit=SwitchSession.CreateTeam(origin,delegate {var _=ConnectCpaCodex(action);},cpa:true);
+            activeCockpit=cockpit;
+            form.ShowSwitchCockpit(cockpit);
+            cockpit.StartStep("auth","核对 CPA 服务地址与 API Key…");
+        }
+        var cancellation=useCockpit?BeginCodexCancellation():CancellationToken.None;
+        bool quitRequested=false;
+        try {
+            form.SetCodexStatus("正在检查本机 Codex 并同步 CPA 模型…");
+            if(!useCockpit)form.ShowPopup();
+            string home=CodexConnection.Home();
+            var connection=new CodexConnection(home,origin);
+            if(cockpit!=null) {
+                cockpit.CompleteStep("auth","已识别 CPA 服务与 API Key");
+                cockpit.StartStep("catalog","正在扫描本机 Codex 应用与 CLI…");
+            }
+            string app=FindRunningCodexDesktop();
+            string exe=CodexConnection.FindExecutable();
+            if(app==null&&(action!=CodexAction.Cli||exe==null))
+                app=(exe==null?null:CodexDesktop.AdjacentDesktop(exe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
+            cancellation.ThrowIfCancellationRequested();
+            exe=action==CodexAction.Cli?exe??CodexDesktop.BundledCli(app):CodexDesktop.BundledCli(app)??exe;
+            if((action==CodexAction.Cli&&exe==null)||(action!=CodexAction.Cli&&app==null)) {
+                string missing=action==CodexAction.Cli?"未检测到 Codex CLI。安装后再试。":
+                    "未检测到可用的官方 Codex 桌面应用。请先从 Microsoft Store 或 OpenAI 官网安装 Codex，再点「打开 CPA Codex」。";
+                form.SetCodexStatus(missing,true);
+                if(cockpit!=null)cockpit.CompleteFailed(new CodexSetupException(missing),missing);
+                return;
+            }
+            bool versionFallback=false;
+            string version=await Task.Run(()=>CodexConnection.ReadVersionOrFallback(exe,action!=CodexAction.Cli,out versionFallback));
+            cancellation.ThrowIfCancellationRequested();
+            form.SetCodexStatus("正在从 CPA 服务拉取可用模型…");
+            if(cockpit!=null)cockpit.UpdateActiveDetail("catalog","正在从 "+origin+"/v1/models 同步可用模型（Codex "+(versionFallback?"兼容模式 "+version:(string.IsNullOrEmpty(version)?"已检测":version))+"）…");
+            Action saveCatalog=null;
+            string model=useCockpit?await connection.PrepareCatalogAsync(cpaKey,version,cancellation,write=>saveCatalog=write):
+                await connection.RefreshAsync(cpaKey,version,cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if(useSub2||key!=cpaKey) {
+                form.SetCodexStatus(null);
+                if(cockpit!=null&&cockpit.State==SwitchRunState.Running)cockpit.CompleteCancelled("账号环境已变更，切换已停止。");
+                return;
+            }
+            if(action==CodexAction.Cli) {
+                connection.Launch(exe,cpaKey);
+                form.SetCodexStatus("已启动 CPA Codex CLI（默认模型："+model+"）。");
+                return;
+            }
+            var desktop=new CodexDesktop(home,exe,app,cpaKey,model,origin+"/v1",CodexConnection.SupportsRemoteCatalog(version));
+            if(cockpit!=null)cockpit.CompleteStep("catalog","已同步 CPA 模型（默认："+model+"）");
+            if(action==CodexAction.ResumeWindow) {
+                if(cockpit!=null)cockpit.StartStep("quit","检查是否有运行中的 Codex 窗口…");
+                await desktop.OpenWithLocalHistory(text=>{
+                    if(text.StartsWith("已请求 Codex 退出",StringComparison.Ordinal))quitRequested=true;
+                    form.SetCodexStatus(text);
+                    if(cockpit!=null) {
+                        if(text.StartsWith("正在备份并切换",StringComparison.Ordinal)) {
+                            cockpit.CompleteStep("quit",quitRequested?"旧 Codex 窗口已正常退出":"未检测到运行中的旧窗口",!quitRequested);
+                            cockpit.StartStep("switch",text);
+                        } else if(text.StartsWith("正在启动 CPA",StringComparison.Ordinal)||text.StartsWith("正在启动团队",StringComparison.Ordinal)) {
+                            cockpit.CompleteStep("switch","CPA 配置、凭据与聊天快照写入完成");
+                            cockpit.StartStep("launch",text);
+                        } else {
+                            cockpit.UpdateActiveDetail("quit",text);
+                        }
+                    }
+                },cancellation,()=>{BeginCodexCommit();if(saveCatalog!=null)saveCatalog();});
+                SyncCodexRunMode();
+                form.SetCodexStatus("已打开 CPA Codex。");
+                if(cockpit!=null)cockpit.CompleteSuccess("已切换到 CPA Codex，桌面窗口正在启动。");
+            }
+            else if(action==CodexAction.PreviousTeamWindow)desktop.Open(isolated:ServiceEndpoint.Sub2CodexIsolated,resumeWindow:true);
+            else if(action==CodexAction.NewChat)desktop.Open(isolated:true);
+            else await form.ShowCodexEditor(desktop,action==CodexAction.CopyHistory);
+            if(action!=CodexAction.ResumeWindow)form.SetCodexStatus(null);
+        } catch(OperationCanceledException error) {
+            if(!exiting) {
+                string msg=cancellation.IsCancellationRequested?CancelledSwitchMessage(quitRequested):"连接 CPA 服务超时，请重试。";
+                form.SetCodexStatus(msg,!cancellation.IsCancellationRequested);
+                if(cockpit!=null) {
+                    if(cancellation.IsCancellationRequested)cockpit.CompleteCancelled(msg);
+                    else cockpit.CompleteFailed(error,msg);
+                }
+            }
+        } catch(CodexSetupException error) {
+            form.SetCodexStatus(error.Message,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,error.Message);
+        } catch(System.Net.Http.HttpRequestException error) {
+            const string msg="无法连接 CPA 服务获取模型列表。请检查网络和代理设置。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } catch(System.ComponentModel.Win32Exception error) {
+            const string msg="Windows 无法保存凭据或启动选定的 Codex。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } catch(SystemException error) {
+            const string msg="无法配置 CPA Codex。请检查 Codex 版本与文件权限。";
+            form.SetCodexStatus(msg,true);
+            if(cockpit!=null)cockpit.CompleteFailed(error,msg);
+        } finally {
+            if(cockpit!=null&&cockpit.State==SwitchRunState.Running)cockpit.CompleteCancelled("切换流程已结束。");
+            activeCockpit=null;EndCodexOperation();
+        }
+    }
+
     private async void OpenPersonalCodex(bool officialLogin=false,bool deviceLogin=false)
     {
         if(exiting)return;
-        if(Brand.CpaOnly){officialLogin=false;deviceLogin=false;}
         if(codexBusy){form.ShowPopup();return;}
         codexBusy=true;
         form.SetCodexBusy(true);
@@ -965,7 +1098,9 @@ internal sealed class TrayContext : ApplicationContext
                 string officialApp=FindRunningCodexDesktop()??(foundExe==null?null:CodexDesktop.AdjacentDesktop(foundExe))??await Task.Run(()=>CodexDesktop.InstalledDesktop());
                 cancellation.ThrowIfCancellationRequested();
                 if(exiting)return;
-                if(officialApp==null)throw new CodexSetupException("未检测到官方 Codex 桌面应用。请先前往团队首页（免梯子站内镜像）或 Microsoft Store 安装。");
+                if(officialApp==null)throw new CodexSetupException(Brand.CpaOnly
+                    ?"未检测到官方 Codex 桌面应用。请先从 Microsoft Store 或 OpenAI 官网安装。"
+                    :"未检测到官方 Codex 桌面应用。请先前往团队首页（免梯子站内镜像）或 Microsoft Store 安装。");
                 if(cockpit!=null){
                     cockpit.CompleteStep("detect","已找到 Codex 桌面应用");
                     cockpit.StartStep("quit","检查是否有运行中的旧 Codex 窗口…");
@@ -1078,7 +1213,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task RecoverLocalHistory(string home)
     {
-        if(exiting||codexBusy||Brand.CpaOnly)return;
+        if(exiting||codexBusy)return;
         codexBusy=true;
         form.SetCodexBusy(true);
         form.SetCodexStatus("正在恢复未完成的聊天记录切换…");

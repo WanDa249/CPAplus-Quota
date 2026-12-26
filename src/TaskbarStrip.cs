@@ -119,7 +119,7 @@ internal sealed class TaskbarStrip : Form
         string previous=selected;
         data=next;error=failure;
         var a=Account();
-        string modeLine=codexRunMode==CodexRunMode.Team?"当前模式：团队 Codex":(codexRunMode==CodexRunMode.Official?"当前模式：个人 Codex":null);
+        string modeLine=codexRunMode==CodexRunMode.Team?("当前模式："+(Brand.CpaOnly?"CPA Codex":"团队 Codex")):(codexRunMode==CodexRunMode.Official?"当前模式：个人 Codex":null);
         if(a==null){tooltip.SetToolTip(this,modeLine==null?(failure??"当前无绑定账号"):((failure??"当前无绑定账号")+"\n"+modeLine));return;}
         selected=a.alias;
         if(previous!=selected&&AccountSelected!=null)AccountSelected(selected);

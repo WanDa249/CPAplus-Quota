@@ -108,17 +108,23 @@ public struct CodexHistory {
     private let files = FileManager.default
     typealias Object = [String: Any]
 
-    public init(personal: URL, cli: URL, origin: String, memberID: Int? = nil, personalSQLiteHome: URL? = nil) {
+    public init(personal: URL, cli: URL, origin: String, memberID: Int? = nil, personalSQLiteHome: URL? = nil, cpaScope: Bool = false) {
         self.personal = personal.resolvingSymlinksInPath()
         self.cli = cli
         self.personalSQLiteHome = personalSQLiteHome?.resolvingSymlinksInPath() ?? self.personal
         let digest = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
-        let site = self.personal.appendingPathComponent("switchbox", isDirectory: true)
+        let rootName = cpaScope ? "cpa" : "switchbox"
+        let site = self.personal.appendingPathComponent(rootName, isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
         self.siteScope = site
-        self.scope = memberID.map {
-            site.appendingPathComponent("members", isDirectory: true).appendingPathComponent(String($0), isDirectory: true)
-        } ?? site
+        if let memberID {
+            self.scope = site.appendingPathComponent("members", isDirectory: true)
+                .appendingPathComponent(String(memberID), isDirectory: true)
+        } else if cpaScope {
+            self.scope = site.appendingPathComponent("shared-profile", isDirectory: true)
+        } else {
+            self.scope = site
+        }
     }
 
     private func environment(_ home: URL, key: String? = nil) -> [String: String] {
@@ -969,18 +975,7 @@ public struct CodexHistory {
         guard statusCode == 200 else {
             throw Self.classifyCatalogFailure(status: statusCode, body: catalog)
         }
-        guard let manifest = try JSONSerialization.jsonObject(with: catalog) as? Object,
-              let models = manifest["models"] as? [Object] else { throw Failure.catalog }
-        let available = models.filter { item in
-            guard item["visibility"] == nil || item["visibility"] as? String == "list",
-                  item["supported_in_api"] as? Bool != false,
-                  let slug = item["slug"] as? String else { return false }
-            return slug.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil
-        }
-        guard let defaultModel = available.first?["slug"] as? String else { throw Failure.noUsableModels }
-        var usableManifest = manifest
-        usableManifest["models"] = available
-        let usableCatalog = try JSONSerialization.data(withJSONObject: usableManifest)
+        let (defaultModel, usableCatalog) = try Self.normalizeCatalog(data: catalog)
         try Task.checkCancellation()
         let personalConfig: String?
         if home == shared {
@@ -1000,6 +995,76 @@ public struct CodexHistory {
                                            sharedHistory: home == shared, personalConfig: personalConfig)
         let auth = home == shared ? try Self.renderAuth(key: key) : nil
         return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth)
+    }
+
+    private static func openAIModelRank(_ id: String) -> Int {
+        let lower = id.lowercased()
+        if lower.contains("codex") || lower.hasPrefix("gpt-5") { return 0 }
+        if lower.hasPrefix("gpt-") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") { return 1 }
+        return 2
+    }
+
+    public static func normalizeCatalog(data: Data) throws -> (defaultModel: String, catalog: Data) {
+        guard let manifest = try JSONSerialization.jsonObject(with: data) as? Object else { throw Failure.catalog }
+        if let models = manifest["models"] as? [Object] {
+            let available = models.filter { item in
+                guard item["visibility"] == nil || item["visibility"] as? String == "list",
+                      item["supported_in_api"] as? Bool != false,
+                      let slug = item["slug"] as? String else { return false }
+                return slug.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil
+            }
+            guard let defaultModel = available.first?["slug"] as? String else { throw Failure.noUsableModels }
+            var usableManifest = manifest
+            usableManifest["models"] = available
+            let usableCatalog = try JSONSerialization.data(withJSONObject: usableManifest)
+            return (defaultModel, usableCatalog)
+        }
+        guard let list = manifest["data"] as? [Object] else { throw Failure.catalog }
+        var seen = Set<String>()
+        var ids: [String] = []
+        for item in list {
+            guard let raw = item["id"] as? String else { continue }
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard id.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil else { continue }
+            if seen.insert(id.lowercased()).inserted { ids.append(id) }
+        }
+        guard !ids.isEmpty else { throw Failure.noUsableModels }
+        let ordered = ids.enumerated().sorted { a, b in
+            let ra = openAIModelRank(a.element), rb = openAIModelRank(b.element)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+        let synthesized: [Object] = ordered.enumerated().map { idx, slug in
+            [
+                "slug": slug,
+                "display_name": slug,
+                "description": "CPA 代理模型",
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [
+                    ["effort": "low", "description": "Fast"],
+                    ["effort": "medium", "description": "Balanced"],
+                    ["effort": "high", "description": "Deep"]
+                ],
+                "shell_type": "shell_command",
+                "visibility": "list",
+                "supported_in_api": true,
+                "priority": idx + 1,
+                "base_instructions": "",
+                "model_messages": [
+                    "instructions_template": "",
+                    "instructions_variables": [String: Any]()
+                ],
+                "supports_reasoning_summaries": false,
+                "support_verbosity": false,
+                "truncation_policy": ["mode": "bytes", "limit": 10000],
+                "supports_parallel_tool_calls": true,
+                "experimental_supported_tools": [String](),
+                "context_window": 272000,
+                "effective_context_window_percent": 95,
+                "input_modalities": ["text", "image"]
+            ]
+        }
+        let usableCatalog = try JSONSerialization.data(withJSONObject: ["models": synthesized])
+        return (ordered[0], usableCatalog)
     }
 
     static func catalogClientVersion(_ output: String) -> String? {

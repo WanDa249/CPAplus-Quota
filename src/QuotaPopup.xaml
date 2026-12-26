@@ -760,9 +760,9 @@
                 <StackPanel>
                   <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                     <Path Data="M 1,1.5 L 5.2,5.2 L 1,8.9 M 6.6,9 L 11,9" Stroke="{DynamicResource MarkInk}" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="12" Height="10.5" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock Text="打开团队 Codex" FontSize="{DynamicResource FontBody}" Foreground="{DynamicResource PrimaryInk}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TeamSetupTitle" Text="打开团队 Codex" FontSize="{DynamicResource FontBody}" Foreground="{DynamicResource PrimaryInk}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                   </StackPanel>
-                  <TextBlock Text="使用团队周期额度" FontSize="{DynamicResource FontPrimarySub}" Foreground="{DynamicResource PrimarySubInk}" Margin="0,1,0,0" HorizontalAlignment="Center"/>
+                  <TextBlock x:Name="TeamSetupSub" Text="使用团队周期额度" FontSize="{DynamicResource FontPrimarySub}" Foreground="{DynamicResource PrimarySubInk}" Margin="0,1,0,0" HorizontalAlignment="Center"/>
                 </StackPanel>
               </Button>
               <Button x:Name="OfficialCodexButton" Style="{StaticResource LaunchTileButton}" AutomationProperties.Name="打开官方 Codex · ChatGPT 登录" Padding="{DynamicResource LaunchTilePadding}" HorizontalContentAlignment="Stretch" MinHeight="{DynamicResource PrimaryCtaHeight}">
@@ -867,7 +867,7 @@
               <Button x:Name="SaveDefaultCodex" Style="{StaticResource TonalButton}" DockPanel.Dock="Right" Content="保存" MinWidth="60" MinHeight="{DynamicResource ControlMinHeight}" Margin="6,0,0,0"/>
               <ComboBox x:Name="DefaultCodex" SelectedIndex="0" AutomationProperties.Name="助手默认启动配置">
                 <ComboBoxItem Content="官方 Codex"/>
-                <ComboBoxItem Content="团队 Switchbox"/>
+                <ComboBoxItem x:Name="DefaultCodexProxyItem" Content="团队 Switchbox"/>
               </ComboBox>
             </DockPanel>
             <Button x:Name="OpenDefaultCodex" Style="{StaticResource ActionButton}" Content="按默认打开 · 官方 Codex" Margin="0,6,0,0"/>

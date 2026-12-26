@@ -25,7 +25,7 @@ internal static class CodexDefaultProfile
         var json=new JavaScriptSerializer();
         var top=new List<string>{"model_provider = \"sub2-team\"","model = "+json.Serialize(model)};
         if(!remoteCatalog)top.Add("model_catalog_json = "+json.Serialize(catalog));
-        var provider=new List<string>{"[model_providers.sub2-team]","name = \"Switchbox Team\"",
+        var provider=new List<string>{"[model_providers.sub2-team]","name = "+(Brand.CpaOnly?"\"CPAplus\"":"\"Switchbox Team\""),
             "base_url = "+json.Serialize(baseUrl),"wire_api = \"responses\"","supports_websockets = false",
             "requires_openai_auth = false"};
         if(remoteCatalog)provider.Add("model_catalog_url = "+json.Serialize(baseUrl+"/models"));
@@ -85,7 +85,8 @@ internal static class CodexDefaultProfile
     internal static string CredentialHelperPath()
     {
         string directory=Path.Combine(Brand.LocalData,"Codex");
-        return Path.Combine(directory,"SwitchboxCredential-"+typeof(Program).Assembly.GetName().Version+".exe");
+        string prefix=Brand.CpaOnly?"CPAplusCredential-":"SwitchboxCredential-";
+        return Path.Combine(directory,prefix+typeof(Program).Assembly.GetName().Version+".exe");
     }
     internal static string InstallCredentialHelper()
     {
@@ -98,7 +99,8 @@ internal static class CodexDefaultProfile
             finally {if(File.Exists(temporary))File.Delete(temporary);}
         }
         try {
-            foreach(string stale in Directory.GetFiles(directory,"SwitchboxCredential-*.exe")) {
+            string pattern=Brand.CpaOnly?"CPAplusCredential-*.exe":"SwitchboxCredential-*.exe";
+            foreach(string stale in Directory.GetFiles(directory,pattern)) {
                 if(String.Equals(stale,target,StringComparison.OrdinalIgnoreCase))continue;
                 try {File.Delete(stale);} catch(IOException){} catch(UnauthorizedAccessException){}
             }

@@ -769,6 +769,57 @@ final class CodexHistoryTests: XCTestCase {
         XCTAssertTrue(models.contains("gpt-5.4"), "Expected gpt-5.4 in merged config model/list, got: \(modelsReply)")
     }
 
+    func testNormalizeCatalogSynthesizesOpenAIModelList() throws {
+        let openAI = Data(#"{"object":"list","data":[{"id":"claude-sonnet-4"},{"id":"gpt-5.4"},{"id":"gpt-5.3-codex"},{"id":"gpt-5.4"},{"id":"bad id"}]}"#.utf8)
+        let (defaultModel, catalog) = try CodexHistory.normalizeCatalog(data: openAI)
+        XCTAssertEqual(defaultModel, "gpt-5.4")
+        let doc = try XCTUnwrap(try JSONSerialization.jsonObject(with: catalog) as? [String: Any])
+        let models = try XCTUnwrap(doc["models"] as? [[String: Any]])
+        XCTAssertEqual(models.compactMap { $0["slug"] as? String }, ["gpt-5.4", "gpt-5.3-codex", "claude-sonnet-4"])
+        XCTAssertEqual(models.first?["shell_type"] as? String, "shell_command")
+        XCTAssertEqual(models.first?["supported_in_api"] as? Bool, true)
+        XCTAssertThrowsError(try CodexHistory.normalizeCatalog(data: Data(#"{"object":"list","data":[]}"#.utf8))) { error in
+            XCTAssertEqual(error as? CodexHistory.Failure, .noUsableModels)
+        }
+    }
+
+    func testCpaScopePreparesSharedHistoryWithoutTouchingPersonalAuthOrConfig() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root.appendingPathComponent("skills/demo"), withIntermediateDirectories: true)
+        let personalConfigURL = root.appendingPathComponent("config.toml")
+        let personalAuthURL = root.appendingPathComponent("auth.json")
+        let personalConfig = Data("model_provider = \"openai\"\nmodel = \"gpt-personal\"\n".utf8)
+        let personalAuth = Data("{\"auth_mode\":\"chatgpt\"}\n".utf8)
+        try personalConfig.write(to: personalConfigURL)
+        try personalAuth.write(to: personalAuthURL)
+
+        let cliPath = ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] ?? "/usr/bin/true"
+        let history = CodexHistory(personal: root, cli: URL(fileURLWithPath: cliPath),
+                                   origin: "https://cpa.fixture.invalid", cpaScope: true)
+        XCTAssertTrue(history.shared.path.contains("/cpa/"))
+        try history.prepareSharedHistory()
+        let (_, catalog) = try CodexHistory.normalizeCatalog(data: Data(#"{"object":"list","data":[{"id":"gpt-5.4"}]}"#.utf8))
+        let rendered = try CodexHistory.renderConfig(
+            home: history.shared, origin: "https://cpa.fixture.invalid", defaultModel: "gpt-5.4", sharedHistory: true
+        )
+        let auth = try CodexHistory.renderAuth(key: "sk-cpa-synthetic-0001")
+        _ = try CodexHistory.PreparedConfiguration(home: history.shared, catalog: catalog, config: rendered, auth: auth).install()
+
+        XCTAssertEqual(try Data(contentsOf: personalConfigURL), personalConfig)
+        XCTAssertEqual(try Data(contentsOf: personalAuthURL), personalAuth)
+        XCTAssertTrue(files.fileExists(atPath: history.shared.appendingPathComponent("skills/demo").path))
+        if ProcessInfo.processInfo.environment["SWITCHBOX_TEST_CODEX"] != nil {
+            let accountReply = try history.request(history.shared, "account/read", ["refreshToken": false])
+            let account = try XCTUnwrap(accountReply["account"] as? [String: Any])
+            XCTAssertEqual(account["type"] as? String, "apiKey")
+            let modelsReply = try history.request(history.shared, "model/list", [:])
+            let models = (modelsReply["data"] as? [[String: Any]] ?? []).compactMap { $0["model"] as? String ?? $0["id"] as? String }
+            XCTAssertTrue(models.contains("gpt-5.4"))
+        }
+    }
+
     private func writeChat(_ id: String, title: String, root: URL, provider: String = "openai") throws -> URL {
         let timestamp = "2024-09-13T09:00:00.000Z"
         let folder = root.appendingPathComponent("sessions/2024/09/13")

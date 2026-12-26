@@ -218,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let brand = store.memberMode ? "Switchbox" : "CPAplus"
         let modeSuffix: String
         switch store.codexRunMode {
-        case .team: modeSuffix = " · 团队 Codex 运行中"
+        case .team: modeSuffix = store.memberMode ? " · 团队 Codex 运行中" : " · CPA Codex 运行中"
         case .official: modeSuffix = " · 个人 Codex 运行中"
         case .stopped: modeSuffix = ""
         }
@@ -290,10 +290,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private func openOfficialCodex() {
         popover.performClose(nil)
-        guard confirmLaunch(title: "打开官方 Codex？", detail: "聊天记录共用，将使用官方 Codex 的登录与连接。") else { return }
+        let runningProxy = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated && isRecordedTeamCodex($0)
+        }
+        let detail = runningProxy
+            ? "将先退出当前运行的 \(store.memberMode ? "团队" : "CPA") Codex 窗口，再以官方个人配置启动（聊天记录共用）。"
+            : "聊天记录共用，将使用官方 Codex 的登录与连接。"
+        guard confirmLaunch(title: "打开官方 Codex？", detail: detail) else { return }
         Task {
             do {
                 let app = try await CodexIdentity.verifiedDesktop()
+                if runningProxy {
+                    try await CodexIdentity.requestGracefulQuitOfRunningCodex(ownsWindow: { [weak self] app in
+                        self?.isRecordedTeamCodex(app) ?? false
+                    }, confirm: { true })
+                }
                 try await launchOfficialCodex(app)
             } catch {
                 let alert = NSAlert()
@@ -307,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launchOfficialCodex(_ app: URL, thread: UUID? = nil) async throws {
         let runningOfficial = NSWorkspace.shared.runningApplications.contains {
-            $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated
+            $0.bundleIdentifier == CodexIdentity.bundleID && !$0.isTerminated && !isRecordedTeamCodex($0)
         }
         if runningOfficial {
             if let thread, let deepLink = URL(string: "codex://threads/" + thread.uuidString.lowercased()) {
@@ -337,7 +348,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showCodex(preselectedDeviceID: Int? = nil) {
-        guard !Brand.cpaOnly else { return }
         popover.performClose(nil)
         if let codex, codex.isVisible, codexWindowSession == store.codexSessionID,
            preselectedDeviceID == nil || codexWindowDevice == preselectedDeviceID || store.codexSwitchInProgress {
@@ -349,11 +359,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.minSize = NSSize(width: 492, height: 360)
-        window.title = "Switchbox"
+        window.title = store.memberMode ? "Switchbox" : "CPAplus"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
+        let proxyLabel = store.memberMode ? "团队 Codex" : "CPA Codex"
         window.contentViewController = NSHostingController(rootView: CodexView(
             origin: store.origin,
             store: store,
@@ -369,13 +380,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let detail: String
                 switch self.store.codexRunMode {
                 case .team:
-                    detail = "将重启当前团队 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
+                    detail = "将重启当前\(proxyLabel)窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
                 case .official:
                     detail = "将关闭正在运行的个人 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
                 case .stopped:
                     detail = "将关闭当前 Codex 窗口。若仍有回答正在生成，请等待完成后再切换并保存工作。"
                 }
-                return self.confirmLaunch(title: "切换到团队 Codex？", detail: detail)
+                return self.confirmLaunch(title: "切换到\(proxyLabel)？", detail: detail)
             },
             close: { [weak window] in window?.performClose(nil) }
         ))

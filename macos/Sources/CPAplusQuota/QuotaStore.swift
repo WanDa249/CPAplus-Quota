@@ -291,6 +291,17 @@ final class QuotaStore: ObservableObject {
         defaults.set(id, forKey: "codexDevice:" + expectedOrigin)
     }
 
+    func readCpaKey(session: UUID, origin expectedOrigin: String) throws -> String {
+        try checkCodexSession(session, origin: expectedOrigin)
+        guard !memberMode else { throw APIError.unauthorized }
+        if let key, Endpoint.validKey(key) { return key }
+        if let saved = try keychain.read(origin: expectedOrigin), Endpoint.validKey(saved) {
+            self.key = saved
+            return saved
+        }
+        throw APIError.invalidKey
+    }
+
     private func withCodexMember<T>(
         session: UUID, origin expectedOrigin: String,
         _ work: (MemberAPI, () throws -> String?, (String) throws -> Void) async throws -> T

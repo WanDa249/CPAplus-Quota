@@ -31,11 +31,12 @@ struct QuotaDetail: View {
                 Spacer()
                 if store.codexRunMode != .stopped {
                     let isTeam = store.codexRunMode == .team
+                    let proxyLabel = store.memberMode ? "团队 Codex" : "CPA Codex"
                     HStack(spacing: 4) {
                         Circle()
                             .fill(isTeam ? AtelierTheme.accent : Color(nsColor: .systemOrange))
                             .frame(width: 5.5, height: 5.5)
-                        Text(isTeam ? "团队 Codex" : "个人 Codex")
+                        Text(isTeam ? proxyLabel : "个人 Codex")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(isTeam ? AtelierTheme.accent : .secondary)
                     }
@@ -43,7 +44,7 @@ struct QuotaDetail: View {
                     .padding(.vertical, 2.5)
                     .background(isTeam ? AtelierTheme.BannerTone.info.fill : Color.primary.opacity(0.06))
                     .clipShape(Capsule())
-                    .help(isTeam ? "当前运行的 Codex 桌面应用正在使用团队连接" : "当前运行的 Codex 桌面应用正在使用个人官方连接")
+                    .help(isTeam ? "当前运行的 Codex 桌面应用正在使用\(store.memberMode ? "团队" : "CPA 代理")连接" : "当前运行的 Codex 桌面应用正在使用个人官方连接")
                 }
                 let loading = store.memberMode ? store.busy : store.acting
                 if loading {
@@ -316,6 +317,13 @@ struct QuotaDetail: View {
                 .controlSize(.large)
                 .buttonStyle(AtelierPrimaryButton())
                 .disabled(store.memberSigningIn)
+            } else if store.configured {
+                Button(action: openCodex) {
+                    Label("打开 CPA Codex", systemImage: "arrow.up.right.square")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .buttonStyle(AtelierPrimaryButton())
             }
             MacHairlineDivider()
             HStack(spacing: 8) {

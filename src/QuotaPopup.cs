@@ -97,8 +97,6 @@ internal sealed class QuotaPopup : Window
         B<CheckBox>("UseSystemProxySetting").IsChecked=ServiceEndpoint.UseSystemProxy;
         if(Brand.MemberOnly) B<CheckBox>("UseSystemProxySetting").Visibility=Visibility.Collapsed;
         if(Brand.CpaOnly) {
-            B<ComboBox>("DefaultCodex").Visibility=Visibility.Collapsed;
-            B<Button>("SaveDefaultCodex").Visibility=Visibility.Collapsed;
             B<Border>("SwitchboxMark").Visibility=Visibility.Collapsed;
             B<Button>("EnableBrowserConnection").Visibility=Visibility.Collapsed;
         }
@@ -143,8 +141,12 @@ internal sealed class QuotaPopup : Window
             if (ConfigureRequested!=null) ConfigureRequested(this,EventArgs.Empty);
         };
         B<Button>("TeamSetupButton").Click+=delegate {
-            RequestConfirmedSwitch("确认切换到团队 Codex","使用团队周期额度运行 Codex 桌面应用",
-                new[]{SwitchQuitBullet(true),"自动备份当前聊天目录并写入团队网关配置","继续本机聊天时，对话上下文将发往团队网关"},
+            bool team=sub2Mode;
+            RequestConfirmedSwitch(team?"确认切换到团队 Codex":"确认切换到 CPA Codex",
+                team?"使用团队周期额度运行 Codex 桌面应用":"使用 CPA 密钥与代理配置运行 Codex",
+                new[]{SwitchQuitBullet(true),
+                    team?"自动备份当前聊天目录并写入团队网关配置":"自动备份当前聊天目录并写入 CPA 代理配置",
+                    team?"继续本机聊天时，对话上下文将发往团队网关":"继续本机聊天时，对话上下文将发往 CPA 服务"},
                 delegate {if(Sub2CodexRequested!=null)Sub2CodexRequested();});
         };
         B<Button>("CodexHistoryButton").Click+=delegate {ShowHistory();};
@@ -196,7 +198,8 @@ internal sealed class QuotaPopup : Window
         B<CheckBox>("StartupSetting").Click+=delegate {if(StartupRequested!=null)StartupRequested(B<CheckBox>("StartupSetting").IsChecked==true);};
         B<Button>("OpenDefaultCodex").Click+=delegate {
             bool isTeam=B<ComboBox>("DefaultCodex").SelectedIndex==1;
-            RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以团队 Switchbox 模式启动":"将以官方 ChatGPT 模式启动",
+            string proxyLabel=sub2Mode?"团队 Switchbox":"CPA 代理";
+            RequestConfirmedSwitch("确认按默认配置打开 Codex",isTeam?"将以"+proxyLabel+"模式启动":"将以官方 ChatGPT 模式启动",
                 new[]{SwitchQuitBullet(isTeam),"自动切换至已设定的默认模式并启动窗口","可在进程面板实时查看步骤与排查信息"},
                 delegate {if(OpenDefaultCodexRequested!=null)OpenDefaultCodexRequested();});
         };
@@ -1087,7 +1090,14 @@ internal sealed class QuotaPopup : Window
         } else SetKeyLabel(key);
         B<CheckBox>("UseSystemProxySetting").IsChecked=ServiceEndpoint.UseSystemProxy;
         B<StackPanel>("AccountNoteSettings").Visibility = sub2Mode?Visibility.Collapsed:Visibility.Visible;
-        B<Button>("TeamSetupButton").Visibility = sub2Mode&&signedIn?Visibility.Visible:Visibility.Collapsed;
+        B<Button>("TeamSetupButton").Visibility = sourceConnected?Visibility.Visible:Visibility.Collapsed;
+        B<TextBlock>("TeamSetupTitle").Text = sub2Mode?"打开团队 Codex":"打开 CPA Codex";
+        B<TextBlock>("TeamSetupSub").Text = sub2Mode?"使用团队周期额度":"使用 CPA 密钥一键配置";
+        AutomationProperties.SetName(B<Button>("TeamSetupButton"), sub2Mode?"打开团队 Codex":"打开 CPA Codex");
+        B<Button>("TeamSetupButton").ToolTip = sub2Mode?"继续本机聊天时，上下文会发给团队网关。":"动态拉取模型并写入 CPA 配置，随时可切回官方 Codex。";
+        B<ComboBoxItem>("DefaultCodexProxyItem").Content = sub2Mode?"团队 Switchbox":"CPA 代理";
+        SetDefaultCodex(B<ComboBox>("DefaultCodex").SelectedIndex==1);
+        SetCodexRunMode(codexRunMode);
         UpdateOfficialButtonProminence();
         B<Button>("CodexHistoryButton").Visibility = Visibility.Visible;
         B<Button>("OpenTeamCli").Visibility=B<Button>("TeamSetupButton").Visibility;
@@ -1326,7 +1336,7 @@ internal sealed class QuotaPopup : Window
         suppressingComboSync=true;
         try {B<ComboBox>("DefaultCodex").SelectedIndex=team?1:0;}
         finally {suppressingComboSync=false;}
-        B<Button>("OpenDefaultCodex").Content=team?"按默认打开 · 团队 Switchbox":"按默认打开 · 官方 Codex";
+        B<Button>("OpenDefaultCodex").Content=team?(sub2Mode?"按默认打开 · 团队 Switchbox":"按默认打开 · CPA 代理"):"按默认打开 · 官方 Codex";
     }
 
     internal void SetReadFeedback(string text)
@@ -1384,8 +1394,9 @@ internal sealed class QuotaPopup : Window
     internal void SetTeamWelcome(bool value){B<Button>("TeamWelcome").Visibility=value?Visibility.Visible:Visibility.Collapsed;}
     private string SwitchQuitBullet(bool targetTeam)
     {
+        string proxyName=sub2Mode?"团队 Codex":"CPA Codex";
         if(codexRunMode==CodexRunMode.Team)
-            return targetTeam?"当前正在运行团队 Codex，将先重启窗口；如有回复正在生成请先等待完成":"当前正在运行团队 Codex，切换前将请求其正常退出；如有回复正在生成请先等待完成";
+            return targetTeam?"当前正在运行"+proxyName+"，将先重启窗口；如有回复正在生成请先等待完成":"当前正在运行"+proxyName+"，切换前将请求其正常退出；如有回复正在生成请先等待完成";
         if(codexRunMode==CodexRunMode.Official)
             return targetTeam?"当前正在运行个人 Codex，切换前将请求其正常退出；如有回复正在生成请先等待完成":"当前正在运行个人 Codex，将先重启窗口；如有回复正在生成请先等待完成";
         return "如 Codex 正在运行，将先请求其正常退出；如有回复正在生成请先等待完成";
@@ -1396,13 +1407,14 @@ internal sealed class QuotaPopup : Window
         var badge=B<Border>("CodexRunModeBadge");
         if(mode==CodexRunMode.Stopped){badge.Visibility=Visibility.Collapsed;return;}
         bool isTeam=mode==CodexRunMode.Team;
+        string proxyName=sub2Mode?"团队 Codex":"CPA Codex";
         B<System.Windows.Shapes.Ellipse>("CodexRunModeDot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty,isTeam?"Accent":"Warning");
         var label=B<TextBlock>("CodexRunModeText");
-        label.Text=isTeam?"团队 Codex":"个人 Codex";
+        label.Text=isTeam?proxyName:"个人 Codex";
         label.SetResourceReference(TextBlock.ForegroundProperty,isTeam?"Accent":"Muted");
         badge.SetResourceReference(Border.BackgroundProperty,isTeam?"StatusSurface":"Card");
         badge.SetResourceReference(Border.BorderBrushProperty,isTeam?"StatusBorder":"Stroke");
-        badge.ToolTip=isTeam?"当前运行的 Codex 桌面应用正在使用团队连接":"当前运行的 Codex 桌面应用正在使用个人官方连接";
+        badge.ToolTip=isTeam?(sub2Mode?"当前运行的 Codex 桌面应用正在使用团队连接":"当前运行的 Codex 桌面应用正在使用 CPA 代理连接"):"当前运行的 Codex 桌面应用正在使用个人官方连接";
         badge.Visibility=Visibility.Visible;
     }
     internal void SetUpdateState(string availableVersion,bool checking,string statusMessage,bool updating=false,int? progressPercent=null)
@@ -1719,13 +1731,13 @@ internal sealed class QuotaPopup : Window
             B<Button>("RecoverHistory").Visibility=B<Button>("OpenLegacyHistory").Visibility=Visibility.Collapsed;
             return;
         }
-        bool pending=!Brand.CpaOnly&&CodexConnection.HasPendingHistory(home);
+        bool pending=CodexConnection.HasPendingHistory(home);
         bool legacyPending=false;
         if(Brand.MemberOnly){
             try {legacyPending=CodexConnection.HasPendingHistory(CodexConnection.PersonalHome());}
             catch(InvalidOperationException) { }
         }
-        bool legacy=!Brand.CpaOnly&&(Directory.Exists(Path.Combine(home,"sub2-team.v2"))||Directory.Exists(Path.Combine(home,"sub2-team.clean")));
+        bool legacy=(Directory.Exists(Path.Combine(home,"sub2-team.v2"))||Directory.Exists(Path.Combine(home,"sub2-team.clean")));
         string sqliteHome=Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME");
         B<TextBlock>("HistoryStatus").Text=!String.IsNullOrEmpty(sqliteHome)&&!String.Equals(sqliteHome,home,StringComparison.OrdinalIgnoreCase)
             ?"当前设有独立历史数据库路径。可使用旧版独立聊天入口。"

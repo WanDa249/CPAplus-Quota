@@ -47,6 +47,38 @@ try {
         $switchVault.GetMethod('Save', $flags).Invoke($null, @($name, 'fixture-member', 'Fixture only'))
         Assert ($cpaVault.GetMethod('Load', $flags).Invoke($null, @($name)) -eq 'fixture-cpa') 'CPA credential survives same synthetic account name'
         Assert ($switchVault.GetMethod('Load', $flags).Invoke($null, @($name)) -eq 'fixture-member') 'Switchbox has independent Credential Manager record'
+
+        $cpaOrigin = 'https://shared.example.invalid'
+        $cpaProfile = $cpaVault.Assembly.GetType('CodexDefaultProfile')
+        $switchProfile = $switchVault.Assembly.GetType('CodexDefaultProfile')
+        $cpaTarget = $cpaProfile.GetMethod('CredentialTarget', $flags).Invoke($null, @($cpaOrigin))
+        $switchTarget = $switchProfile.GetMethod('CredentialTarget', $flags).Invoke($null, @($cpaOrigin))
+        Assert ($cpaTarget -ne $switchTarget -and $cpaTarget.StartsWith('CPAplus/Codex/')) 'CPA and Switchbox Codex provider credentials are isolated'
+        $cpaVault.GetMethod('Save', $flags).Invoke($null, @($cpaTarget, 'sk-cpa-synthetic-0001', 'Fixture CPA provider'))
+        $switchVault.GetMethod('Save', $flags).Invoke($null, @($switchTarget, 'sk-sub2-synthetic-0002', 'Fixture Switchbox provider'))
+        function Invoke-Capture($exe, $arg1, $arg2) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo($exe, "$arg1 `"$arg2`"")
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $text = $p.StandardOutput.ReadToEnd()
+            $p.WaitForExit(10000) | Out-Null
+            return @{ Code = $p.ExitCode; Output = $text }
+        }
+        try {
+            $cpaRes = Invoke-Capture $cpa '--codex-provider-credential' $cpaOrigin
+            Assert ($cpaRes.Code -eq 0 -and $cpaRes.Output -eq 'sk-cpa-synthetic-0001') 'CPA --codex-provider-credential returns isolated CPA key'
+            $switchRes = Invoke-Capture $switch '--codex-provider-credential' $cpaOrigin
+            Assert ($switchRes.Code -eq 0 -and $switchRes.Output -eq 'sk-sub2-synthetic-0002') 'Switchbox --codex-provider-credential returns isolated Switchbox key'
+        } finally {
+            $cpaVault.GetMethod('Remove', $flags).Invoke($null, @($cpaTarget))
+            $switchVault.GetMethod('Remove', $flags).Invoke($null, @($switchTarget))
+        }
+        $cpaToml = $cpaProfile.GetMethod('Team', $flags).Invoke($null, @("model = `"old`"`n", 'gpt-5.4', "$cpaOrigin/v1", $false, 'C:\test\sub2-team.models.json', 'C:\test\CPAplusCredential.exe'))
+        Assert ($cpaToml.Contains('name = "CPAplus"') -and $cpaToml.Contains('requires_openai_auth = false')) 'CPA CodexDefaultProfile.Team writes CPAplus provider'
+        $officialToml = $cpaProfile.GetMethod('Official', $flags).Invoke($null, @($cpaToml))
+        Assert ($officialToml.Contains('model_provider = "openai"') -and !$officialToml.Contains('CPAplus') -and !$officialToml.Contains('model_catalog_json')) 'CPA CodexDefaultProfile.Official cleanly restores official config'
     } finally {
         $cpaVault.GetMethod('Remove', $flags).Invoke($null, @($name))
         $switchVault.GetMethod('Remove', $flags).Invoke($null, @($name))

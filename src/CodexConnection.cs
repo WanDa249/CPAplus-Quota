@@ -22,7 +22,7 @@ internal sealed class CodexConnection
 {
     private const string Profile = "sub2-team";
     private const string Owner = "# Managed by Sub2 Windows assistant";
-    internal static string Credential(string origin) { return "Sub2/Codex/" + ServiceEndpoint.Normalize(origin); }
+    internal static string Credential(string origin) { return (Brand.CpaOnly ? "CPAplus/Codex/" : "Sub2/Codex/") + ServiceEndpoint.Normalize(origin); }
     private readonly string config;
     private readonly string catalog;
     private readonly string home;
@@ -167,6 +167,8 @@ internal sealed class CodexConnection
 
     public sealed class Manifest { public Model[] models {get;set;} }
     public sealed class Model { public string slug {get;set;} public string visibility {get;set;} public bool? supported_in_api {get;set;} }
+    public sealed class OpenAIModelList { public OpenAIModel[] data {get;set;} }
+    public sealed class OpenAIModel { public string id {get;set;} }
     public sealed class CatalogError { public string code {get;set;} }
 
     internal static bool SupportsRemoteCatalog(string version)
@@ -208,37 +210,111 @@ internal sealed class CodexConnection
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        var serializer=new JavaScriptSerializer {MaxJsonLength=8*1024*1024};
-        var manifest=serializer.Deserialize<Manifest>(json);
-        var models=manifest==null?null:manifest.models;
-        var valid=models==null?new Model[0]:models.Where(m=>m!=null&&m.slug!=null&&
-            Regex.IsMatch(m.slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&
-            (m.visibility==null||m.visibility=="list")&&
-            m.supported_in_api!=false).ToArray();
-        var model=valid.FirstOrDefault();
-        if(model==null)throw new CodexSetupException("团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
-        string catalogJson=json;
-        if(models!=null&&valid.Length!=models.Length) {
-            var rawDoc=serializer.Deserialize<Dictionary<string,object>>(json);
-            var rawList=rawDoc!=null&&rawDoc.ContainsKey("models")?rawDoc["models"] as System.Collections.ArrayList:null;
-            if(rawList!=null) {
-                var filtered=new System.Collections.ArrayList();
-                foreach(object entry in rawList) {
-                    var dict=entry as Dictionary<string,object>;
-                    if(dict==null)continue;
-                    string slug=dict.ContainsKey("slug")?Convert.ToString(dict["slug"]):null;
-                    string vis=dict.ContainsKey("visibility")&&dict["visibility"]!=null?Convert.ToString(dict["visibility"]):null;
-                    bool apiOk=!dict.ContainsKey("supported_in_api")||dict["supported_in_api"]==null||!Equals(dict["supported_in_api"],false);
-                    if(slug!=null&&Regex.IsMatch(slug,@"\A[A-Za-z0-9._:/-]{1,128}\z")&&(vis==null||vis=="list")&&apiOk)
-                        filtered.Add(dict);
+        string defaultModel, catalogJson;
+        NormalizeCatalog(json, out defaultModel, out catalogJson);
+        if(deferWrite==null) SaveCatalog(catalogJson,defaultModel,version);
+        else deferWrite(()=>SaveCatalog(catalogJson,defaultModel,version));
+        return defaultModel;
+    }
+
+    private static int OpenAIModelRank(string id)
+    {
+        if (id.IndexOf("codex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            id.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (id.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("o1", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("o3", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("o4", StringComparison.OrdinalIgnoreCase)) return 1;
+        return 2;
+    }
+
+    internal static void NormalizeCatalog(string json, out string defaultModel, out string catalogJson)
+    {
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        var manifest = serializer.Deserialize<Manifest>(json);
+        var models = manifest == null ? null : manifest.models;
+        if (models != null) {
+            var valid = models.Where(m => m != null && m.slug != null &&
+                Regex.IsMatch(m.slug, @"\A[A-Za-z0-9._:/-]{1,128}\z") &&
+                (m.visibility == null || m.visibility == "list") &&
+                m.supported_in_api != false).ToArray();
+            var model = valid.FirstOrDefault();
+            if (model == null)
+                throw new CodexSetupException(Brand.CpaOnly
+                    ? "CPA 服务当前没有可用模型。请检查服务端模型配置或 API Key 权限。"
+                    : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+            catalogJson = json;
+            if (valid.Length != models.Length) {
+                var rawDoc = serializer.Deserialize<Dictionary<string, object>>(json);
+                var rawList = rawDoc != null && rawDoc.ContainsKey("models") ? rawDoc["models"] as System.Collections.ArrayList : null;
+                if (rawList != null) {
+                    var filtered = new System.Collections.ArrayList();
+                    foreach (object entry in rawList) {
+                        var dict = entry as Dictionary<string, object>;
+                        if (dict == null) continue;
+                        string slug = dict.ContainsKey("slug") ? Convert.ToString(dict["slug"]) : null;
+                        string vis = dict.ContainsKey("visibility") && dict["visibility"] != null ? Convert.ToString(dict["visibility"]) : null;
+                        bool apiOk = !dict.ContainsKey("supported_in_api") || dict["supported_in_api"] == null || !Equals(dict["supported_in_api"], false);
+                        if (slug != null && Regex.IsMatch(slug, @"\A[A-Za-z0-9._:/-]{1,128}\z") && (vis == null || vis == "list") && apiOk)
+                            filtered.Add(dict);
+                    }
+                    rawDoc["models"] = filtered;
+                    catalogJson = serializer.Serialize(rawDoc);
                 }
-                rawDoc["models"]=filtered;
-                catalogJson=serializer.Serialize(rawDoc);
+            }
+            defaultModel = model.slug;
+            return;
+        }
+        var openAi = serializer.Deserialize<OpenAIModelList>(json);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new List<string>();
+        if (openAi != null && openAi.data != null) {
+            foreach (var item in openAi.data) {
+                string id = item == null || item.id == null ? null : item.id.Trim();
+                if (id != null && Regex.IsMatch(id, @"\A[A-Za-z0-9._:/-]{1,128}\z") && seen.Add(id))
+                    ids.Add(id);
             }
         }
-        if(deferWrite==null) SaveCatalog(catalogJson,model.slug,version);
-        else deferWrite(()=>SaveCatalog(catalogJson,model.slug,version));
-        return model.slug;
+        if (ids.Count == 0)
+            throw new CodexSetupException(Brand.CpaOnly
+                ? "CPA 服务当前没有可用模型。请检查服务端模型配置或 API Key 权限。"
+                : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+        var ordered = ids.Select((id, idx) => new { id, idx, rank = OpenAIModelRank(id) })
+            .OrderBy(x => x.rank).ThenBy(x => x.idx).Select(x => x.id).ToArray();
+        var synthesized = new List<Dictionary<string, object>>(ordered.Length);
+        for (int i = 0; i < ordered.Length; i++) {
+            string slug = ordered[i];
+            synthesized.Add(new Dictionary<string, object> {
+                { "slug", slug },
+                { "display_name", slug },
+                { "description", Brand.CpaOnly ? "CPA 代理模型" : "可用模型" },
+                { "default_reasoning_level", "medium" },
+                { "supported_reasoning_levels", new object[] {
+                    new Dictionary<string, object> { { "effort", "low" }, { "description", "Fast" } },
+                    new Dictionary<string, object> { { "effort", "medium" }, { "description", "Balanced" } },
+                    new Dictionary<string, object> { { "effort", "high" }, { "description", "Deep" } }
+                } },
+                { "shell_type", "shell_command" },
+                { "visibility", "list" },
+                { "supported_in_api", true },
+                { "priority", i + 1 },
+                { "base_instructions", "" },
+                { "model_messages", new Dictionary<string, object> {
+                    { "instructions_template", "" },
+                    { "instructions_variables", new Dictionary<string, object>() }
+                } },
+                { "supports_reasoning_summaries", false },
+                { "support_verbosity", false },
+                { "truncation_policy", new Dictionary<string, object> { { "mode", "bytes" }, { "limit", 10000 } } },
+                { "supports_parallel_tool_calls", true },
+                { "experimental_supported_tools", new object[0] },
+                { "context_window", 272000 },
+                { "effective_context_window_percent", 95 },
+                { "input_modalities", new object[] { "text", "image" } }
+            });
+        }
+        defaultModel = ordered[0];
+        catalogJson = serializer.Serialize(new Dictionary<string, object> { { "models", synthesized } });
     }
 
     private void SaveCatalog(string json,string model,string version)
@@ -249,7 +325,7 @@ internal sealed class CodexConnection
         bool remoteCatalog=SupportsRemoteCatalog(version);
         string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model)+
             (remoteCatalog?"":"\nmodel_catalog_json = "+serializer.Serialize(catalog))+
-            "\n\n[model_providers.sub2-team]\nname = \"Switchbox Team\"\nbase_url = "+serializer.Serialize(origin+"/v1")+
+            "\n\n[model_providers.sub2-team]\nname = "+(Brand.CpaOnly?"\"CPAplus\"":"\"Switchbox Team\"")+"\nbase_url = "+serializer.Serialize(origin+"/v1")+
             (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
             "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\nrequires_openai_auth = false"+
             "\n\n[shell_environment_policy]\nexclude = [\"SUB2_CODEX_API_KEY\", \"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]\n";
@@ -298,8 +374,10 @@ internal sealed class CodexConnection
             return new CodexSetupException("当前账号没有可用的 GPT 分组权限或订阅。请联系管理员核对。");
         }
         if(status==HttpStatusCode.Unauthorized||status==HttpStatusCode.Forbidden)
-            return new CodexSetupException("团队服务拒绝了模型访问。请联系管理员核对设备密钥及 GPT 分组。");
-        return new CodexSetupException("暂时无法读取团队模型列表。请稍后在当前页面重试（HTTP "+(int)status+"）。");
+            return new CodexSetupException(Brand.CpaOnly
+                ?"CPA 服务拒绝了模型访问。请核对 API Key 是否有效。"
+                :"团队服务拒绝了模型访问。请联系管理员核对设备密钥及 GPT 分组。");
+        return new CodexSetupException((Brand.CpaOnly?"暂时无法读取 CPA 模型列表。请稍后重试（HTTP ":"暂时无法读取团队模型列表。请稍后在当前页面重试（HTTP ")+(int)status+"）。");
     }
 
     private void CheckOwnership()

@@ -40,7 +40,7 @@ internal sealed class CodexDesktop
             remoteCatalog
                 ? "model_providers.sub2-team.model_catalog_url=" + json.Serialize(baseUrl+"/models")
                 : "model_catalog_json=" + json.Serialize(Path.Combine(this.home, Provider + ".models.json")),
-            "model_providers.sub2-team.name=\"Switchbox Team\"",
+            "model_providers.sub2-team.name=" + (Brand.CpaOnly ? "\"CPAplus\"" : "\"Switchbox Team\""),
             "model_providers.sub2-team.base_url=" + json.Serialize(baseUrl),
             "model_providers.sub2-team.env_key=\"SUB2_CODEX_API_KEY\"",
             "model_providers.sub2-team.wire_api=\"responses\"", "model_providers.sub2-team.supports_websockets=false",
@@ -456,10 +456,10 @@ internal sealed class CodexDesktop
                 remoteCatalog,Path.Combine(home,Provider+".models.json"),helper),cancellation,()=>{
                     if(beginCommit!=null)beginCommit();
                     CodexDefaultProfile.InstallCredentialHelper();
-                    CredentialStore.Save(CodexDefaultProfile.CredentialTarget(origin),key,"Switchbox Codex provider");
+                    CredentialStore.Save(CodexDefaultProfile.CredentialTarget(origin),key,Brand.CpaOnly?"CPAplus Codex provider":"Switchbox Codex provider");
                 });
         });
-        progress("正在启动团队 Codex 桌面窗口…");
+        progress(Brand.CpaOnly?"正在启动 CPA Codex 桌面窗口…":"正在启动团队 Codex 桌面窗口…");
         var start=ProfileDesktopLaunch(app,home);
         StartHistoryDesktop(start,home,app);
         LastOpenedIsolated=false;
