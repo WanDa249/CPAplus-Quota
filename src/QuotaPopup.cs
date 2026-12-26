@@ -1717,6 +1717,13 @@ internal sealed class QuotaPopup : Window
             return targetTeam?"当前正在运行个人 Codex，切换前将请求其正常退出；如有回复正在生成请先等待完成":"当前正在运行个人 Codex，将先重启窗口；如有回复正在生成请先等待完成";
         return "如 Codex 正在运行，将先请求其正常退出；如有回复正在生成请先等待完成";
     }
+    internal void SetCatalogStatus(string text)
+    {
+        if(!Brand.CpaOnly)return;
+        var label=B<TextBlock>("CpaSetupSub");
+        label.Text=text==null?"使用 CPA 密钥一键配置":text.Split('\n')[0];
+        label.ToolTip=text;
+    }
     internal void SetCodexRunMode(CodexRunMode mode)
     {
         codexRunMode=mode;

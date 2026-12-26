@@ -19,6 +19,14 @@ internal static class StartupRegistration
         get {using(var key=Registry.CurrentUser.OpenSubKey(RunPath))return key!=null&&SameCommand(key.GetValue(ValueName),Command);}
     }
 
+    internal static void Redirect(string previous,string next)
+    {
+        using(var key=Registry.CurrentUser.OpenSubKey(RunPath,true)) {
+            if(key!=null && SameCommand(key.GetValue(ValueName),"\""+previous+"\" --background"))
+                key.SetValue(ValueName,"\""+next+"\" --background",RegistryValueKind.String);
+        }
+    }
+
     internal static void SetEnabled(bool value)
     {
         using(var key=Registry.CurrentUser.CreateSubKey(RunPath)){

@@ -131,6 +131,7 @@ internal static class Program
                 else if(!args.Contains("--background"))TellInstance(ShowMessage,IntPtr.Zero);
                 return;
             }
+            if(afterUpdate && AppSelfUpdater.NormalizeUpdatedName(Application.ExecutablePath))return;
             LegacySettings.Import();
             if(!args.Contains("--background"))WarnIfLegacyMemberRunning();
             bool showInitial=afterUpdate||args.Contains("--preview")||(!args.Contains("--background")&&!startTeamSetup&&!openCodex&&codexKeyId<=0&&!configureCodexAddress&&String.IsNullOrEmpty(ServiceEndpoint.Current)&&ServiceEndpoint.Sub2Server==null);
@@ -531,6 +532,7 @@ internal sealed class TrayContext : ApplicationContext
         };
         desktop.CodexRunningChanged+=delegate {SyncCodexRunMode();RefreshOfficialAccounts();UpdateActivity();};
         if(!useSub2){var _=CheckForUpdatesAsync(false);}
+        if(Brand.CpaOnly)form.BeginInvoke(new Action(()=>SyncCpaCatalog(true)));
         SyncCodexRunMode();
         UpdateActivity();
         if(sub2Connected) RegisterBrowserConnection(false);
@@ -1032,8 +1034,45 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    private bool syncingCatalog;
+    private DateTime lastCacheWrite,nextCatalogCheck;
+    private int catalogGeneration;
+    private async void SyncCpaCatalog(bool force)
+    {
+        if(exiting || useSub2 || codexBusy || syncingCatalog || String.IsNullOrEmpty(QuotaApi.BaseUrl))return;
+        syncingCatalog=true;
+        int stamp=catalogGeneration;
+        string status=null;
+        try {
+            string home=CodexConnection.Home();
+            DateTime modified=File.GetLastWriteTimeUtc(Path.Combine(home,"models_cache.json"));
+            if(!force && modified==lastCacheWrite && DateTime.UtcNow<nextCatalogCheck)return;
+            nextCatalogCheck=DateTime.UtcNow.AddHours(6);
+            lastCacheWrite=modified;
+            var connection=new CodexConnection(home,QuotaApi.BaseUrl);
+            if(!connection.IsActiveCatalog())return;
+            bool migrated=connection.MigrateLegacyCatalog();
+            if(migrated) {
+                status=(desktop.CodexRunning?"重启生效 · ":"")+connection.Summary;
+                form.SetCatalogStatus(status);
+            }
+            string currentKey=key, endpoint=QuotaApi.BaseUrl;
+            if(!QuotaApi.IsValidKey(currentKey))return;
+            Action save=null;
+            await connection.PrepareCatalogAsync(currentKey,CodexConnection.FallbackClientVersion,CancellationToken.None,write=>save=write);
+            if(exiting || codexBusy || stamp!=catalogGeneration || key!=currentKey || endpoint!=QuotaApi.BaseUrl || !connection.IsActiveCatalog())return;
+            connection.CommitActive(save);
+            form.SetCatalogStatus((desktop.CodexRunning && (migrated || connection.Changed)?"重启生效 · ":"")+connection.Summary);
+        } catch(Exception error) {
+            if(!(error is SystemException || error is CodexSetupException || error is System.Net.Http.HttpRequestException))throw;
+            nextCatalogCheck=DateTime.UtcNow.AddMinutes(10);
+            if(!exiting && stamp==catalogGeneration)form.SetCatalogStatus(status ?? "同步失败 · 未切换模型");
+        } finally {syncingCatalog=false;}
+    }
+
     private async Task ConnectCpaCodex(CodexAction action)
     {
+        catalogGeneration++;
         string rawOrigin=QuotaApi.BaseUrl;
         string cpaKey=key;
         if(String.IsNullOrEmpty(rawOrigin)||!QuotaApi.IsValidKey(cpaKey)) {
@@ -1086,7 +1125,7 @@ internal sealed class TrayContext : ApplicationContext
             form.SetCodexStatus("正在从 CPA 服务拉取可用模型…");
             if(cockpit!=null)cockpit.UpdateActiveDetail("catalog","正在从 "+origin+"/v1/models 同步可用模型（Codex "+(versionFallback?"兼容模式 "+version:(string.IsNullOrEmpty(version)?"已检测":version))+"）…");
             Action saveCatalog=null;
-            string model=useCockpit?await connection.PrepareCatalogAsync(cpaKey,version,cancellation,write=>saveCatalog=write):
+            string model=(useCockpit||action==CodexAction.Cli)?await connection.PrepareCatalogAsync(cpaKey,version,cancellation,write=>saveCatalog=write):
                 await connection.RefreshAsync(cpaKey,version,cancellation);
             cancellation.ThrowIfCancellationRequested();
             if(useSub2||key!=cpaKey) {
@@ -1095,8 +1134,9 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
             if(action==CodexAction.Cli) {
-                CodexDefaultProfile.ApplyProxyConfigAndAuth(home,cpaKey,config=>CodexDefaultProfile.Team(config,model,origin+"/v1",
-                    CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json")));
+                CodexDefaultProfile.ApplyProxyConfigAndAuth(home,cpaKey,config=>CodexDefaultProfile.WithSelection(CodexDefaultProfile.Team(config,model,origin+"/v1",
+                    CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json")),model,connection.Effort),null,saveCatalog);
+                form.SetCatalogStatus(connection.Summary);
                 connection.Launch(exe,cpaKey);
                 form.SetCodexStatus("已启动 CPA Codex CLI（默认模型："+model+"）。");
                 return;
@@ -1119,7 +1159,8 @@ internal sealed class TrayContext : ApplicationContext
                             cockpit.UpdateActiveDetail("quit",text);
                         }
                     }
-                },cancellation,()=>{BeginCodexCommit();if(saveCatalog!=null)saveCatalog();});
+                },cancellation,BeginCodexCommit,saveCatalog,connection.Effort);
+                form.SetCatalogStatus(connection.Summary);
                 SyncCodexRunMode();
                 form.SetCodexStatus("已打开 CPA Codex。");
                 if(cockpit!=null)cockpit.CompleteSuccess("已切换到 CPA Codex，桌面窗口正在启动。");
@@ -1203,6 +1244,11 @@ internal sealed class TrayContext : ApplicationContext
                     cockpit.StartStep("switch",switchMsg);
                 }
                 form.SetCodexStatus(switchMsg);
+                if(Brand.CpaOnly && !String.IsNullOrEmpty(QuotaApi.BaseUrl)) {
+                    catalogGeneration++;
+                    try { new CodexConnection(nativeHome,QuotaApi.BaseUrl).RememberSelection(); }
+                    catch(SystemException) { form.SetCatalogStatus("未能保存上次模型选择"); }
+                }
                 await Task.Run(()=>CodexDefaultProfile.ApplyOfficialConfigAndAuth(nativeHome,BeginCodexCommit,officialSlotId,prepareNewLogin));
                 if(exiting)return;
                 RefreshOfficialAccounts();
@@ -1390,6 +1436,7 @@ internal sealed class TrayContext : ApplicationContext
             }
             form.ShowAccounts(data,strip.SelectedAlias);
             SyncCodexRunMode();
+            if(Brand.CpaOnly)SyncCpaCatalog(manual);
             if(manual)form.SetReadFeedback(useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data));
             tray.Text = TruncateTray((useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号")+ModeTraySuffix());
             if((DateTimeOffset.UtcNow-lastUpdateCheckAt)>=TimeSpan.FromHours(6)){var _=CheckForUpdatesAsync(false);}

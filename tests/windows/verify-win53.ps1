@@ -11,10 +11,11 @@ $references = @('System','System.Core','System.Drawing','System.Windows.Forms','
 $references += "/reference:$framework/System.Net.Http.dll"
 $references += @('UIAutomationClient','UIAutomationTypes','WindowsBase','PresentationFramework',
     'PresentationCore','WindowsFormsIntegration') | ForEach-Object { "/reference:$framework/WPF/$_.dll" }
-foreach ($test in 'ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
+foreach ($test in 'CpaCatalogTest','ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
     $output = Join-Path $out "$test.exe"
     $testSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "$test.cs")).FullName
-    & "$framework/csc.exe" /nologo /target:exe /platform:x64 /codepage:65001 "/main:$test" "/out:$output" $references $sources $testSource
+    $defines = if ($test -eq 'CpaCatalogTest') {'/define:CPA_BRAND'} else { @() }
+    & "$framework/csc.exe" $defines /nologo /target:exe /platform:x64 /codepage:65001 "/main:$test" "/out:$output" $references $sources $testSource
     if ($LASTEXITCODE -ne 0) { throw "$test compilation failed ($LASTEXITCODE)" }
     if ($test -eq 'CodexLegacyRegressionTest') {
         $fixture = Join-Path $out ('legacy-' + [guid]::NewGuid().ToString('N'))

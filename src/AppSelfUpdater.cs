@@ -385,6 +385,39 @@ internal static class AppSelfUpdater
         return backup;
     }
 
+    // Older updaters replace the versioned download in place. Normalize only their own
+    // post-update launch, never arbitrary portable copies or an existing sibling.
+    internal static string StableName(string current)
+    {
+        if(!Brand.CpaOnly || !Regex.IsMatch(Path.GetFileName(current),@"\ACPAplusQuota-\d+\.\d+\.\d+(?:-beta)?\.exe\z",RegexOptions.IgnoreCase))return null;
+        string stable=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(current)),"CPAplusQuota.exe");
+        return File.Exists(stable)?null:stable;
+    }
+
+    internal static bool NormalizeUpdatedName(string current)
+    {
+        string target=StableName(current);
+        if(target==null)return false;
+        try {
+            bool startup=StartupRegistration.Enabled;
+            File.Move(current,target);
+            try {
+                if(startup)StartupRegistration.Redirect(current,target);
+                Process.Start(new ProcessStartInfo(target,"--wait-pid "+Process.GetCurrentProcess().Id+" --after-update") {
+                    UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(target)
+                });
+                return true;
+            } catch {
+                File.Move(target,current);
+                if(startup)StartupRegistration.Redirect(target,current);
+                throw;
+            }
+        } catch(IOException) {return false;}
+        catch(UnauthorizedAccessException) {return false;}
+        catch(System.ComponentModel.Win32Exception) {return false;}
+        catch(System.Security.SecurityException) {return false;}
+    }
+
     internal static void HandleStartupArgs(string[] args, string currentExePath)
     {
         if (String.IsNullOrWhiteSpace(currentExePath)) return;

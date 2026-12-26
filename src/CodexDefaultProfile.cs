@@ -59,7 +59,30 @@ internal static class CodexDefaultProfile
         return Edit(config, top, footer);
     }
 
-    private static string Edit(string config, IEnumerable<string> top, IEnumerable<string> footer)
+    internal static string RootSetting(string config, string key)
+    {
+        foreach (string line in Regex.Split(config,"\r\n|\n")) {
+            string text=line.TrimStart();
+            if(text.StartsWith("["))break;
+            if(text.StartsWith("#"))continue;
+            if(text.Contains("\"\"\"") || text.Contains("\x27\x27\x27"))break;
+            int equals=text.IndexOf('=');
+            if(equals<0 || text.Substring(0,equals).Trim().Trim('"','\'')!=key)continue;
+            string value=text.Substring(equals+1).Trim();
+            string raw=UnquoteTomlValue(value);
+            return value.StartsWith("\"")?raw.Replace("\\\\","\\"):raw;
+        }
+        return null;
+    }
+
+    internal static string WithSelection(string config,string model,string effort)
+    {
+        if (!Brand.CpaOnly || effort==null) return config;
+        var json=new JavaScriptSerializer();
+        return Edit(config,new[]{"model = "+json.Serialize(model),"model_reasoning_effort = "+json.Serialize(effort)},null,true);
+    }
+
+    private static string Edit(string config, IEnumerable<string> top, IEnumerable<string> footer,bool selectionOnly=false)
     {
         string nl = config.Contains("\r\n") ? "\r\n" : "\n";
         var result = new List<string>(top);
@@ -74,9 +97,9 @@ internal static class CodexDefaultProfile
             }
             if (text.StartsWith("[")) {
                 root = false;
-                replaceSection =
+                replaceSection = !selectionOnly && (
                     Regex.IsMatch(text, @"^\[\s*(?:model_providers|""model_providers""|'model_providers')\s*\.\s*(?:sub2-team|""sub2-team""|'sub2-team'|openai|""openai""|'openai')(?:\s*\]|\s*\.)") ||
-                    Regex.IsMatch(text, @"^\[\s*(?:shell_environment_policy|""shell_environment_policy""|'shell_environment_policy')(?:\s*\]|\s*\.)");
+                    Regex.IsMatch(text, @"^\[\s*(?:shell_environment_policy|""shell_environment_policy""|'shell_environment_policy')(?:\s*\]|\s*\.)"));
             }
             if (!text.StartsWith("#")) {
                 foreach (string delimiter in new[] { "\"\"\"", "'''" })
@@ -85,7 +108,8 @@ internal static class CodexDefaultProfile
             if (replaceSection) continue;
             if ((root || !text.StartsWith("[")) && !text.StartsWith("#")) {
                 var assignment = Regex.Match(text, @"^(?<key>[\w-]+|""[\w-]+""|'[\w-]+')\s*=");
-                if (root && assignment.Success && Settings.Contains(assignment.Groups["key"].Value.Trim('"', '\''))) {
+                string key=assignment.Groups["key"].Value.Trim('"', '\'');
+                if (root && assignment.Success && (selectionOnly ? key=="model" || key=="model_reasoning_effort" : Settings.Contains(key))) {
                     if (multiline != null) throw new CodexSetupException("当前 Codex 路由使用多行配置，无法安全自动切换。");
                     continue;
                 }
@@ -379,7 +403,7 @@ internal static class CodexDefaultProfile
         return true;
     }
 
-    internal static void ApplyProxyConfigAndAuth(string home, string apiKey, Func<string, string> configure, Action beforeCommit = null)
+    internal static void ApplyProxyConfigAndAuth(string home, string apiKey, Func<string, string> configure, Action beforeCommit = null, Action saveCatalog = null)
     {
         home = Path.GetFullPath(home);
         Directory.CreateDirectory(home);
@@ -392,6 +416,7 @@ internal static class CodexDefaultProfile
         foreach (string p in new[] { configPath, authPath, backupPath, markerPath }) RequireLocalPath(p);
 
         string previousConfig = File.Exists(configPath) ? File.ReadAllText(configPath, Utf8) : "";
+        bool hadConfig=File.Exists(configPath);
         string nextConfig = configure(previousConfig);
         byte[] newAuthBytes = Utf8.GetBytes(RenderAuthJson(apiKey));
         string newAuthHash = Sha256Hex(newAuthBytes);
@@ -415,6 +440,7 @@ internal static class CodexDefaultProfile
             WriteBytesAtomically(authPath, newAuthBytes);
             WriteBytesAtomically(markerPath, Utf8.GetBytes(newAuthHash + "\n"));
             WriteBytesAtomically(configPath, Utf8.GetBytes(nextConfig));
+            if(saveCatalog!=null)saveCatalog();
         } catch {
             try {
                 if (previousAuthBytes != null) WriteBytesAtomically(authPath, previousAuthBytes);
@@ -422,6 +448,10 @@ internal static class CodexDefaultProfile
                 if (previousMarker != null) WriteBytesAtomically(markerPath, Utf8.GetBytes(previousMarker + "\n"));
                 else if (File.Exists(markerPath)) File.Delete(markerPath);
                 if (backedUpOfficial && File.Exists(backupPath)) File.Delete(backupPath);
+                if (saveCatalog!=null && File.Exists(configPath) && File.ReadAllText(configPath,Utf8)==nextConfig) {
+                    if (hadConfig) WriteBytesAtomically(configPath,Utf8.GetBytes(previousConfig));
+                    else File.Delete(configPath);
+                }
             } catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             throw;

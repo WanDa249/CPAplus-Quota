@@ -494,14 +494,14 @@ internal sealed class CodexDesktop
         catch(InvalidOperationException) {return false;}
     }
 
-    internal async Task OpenWithLocalHistory(Action<string> progress,CancellationToken cancellation=default(CancellationToken),Action beginCommit=null)
+    internal async Task OpenWithLocalHistory(Action<string> progress,CancellationToken cancellation=default(CancellationToken),Action beginCommit=null,Action saveCatalog=null,string effort=null)
     {
         await PrepareHistorySwitch(app,home,progress,cancellation);
         cancellation.ThrowIfCancellationRequested();
         progress("正在写入官方格式配置与凭据…");
         await Task.Run(()=> {
-            CodexDefaultProfile.ApplyProxyConfigAndAuth(home,key,config=>CodexDefaultProfile.Team(config,model,baseUrl,
-                remoteCatalog,Path.Combine(home,Provider+".models.json")),beginCommit);
+            CodexDefaultProfile.ApplyProxyConfigAndAuth(home,key,config=>CodexDefaultProfile.WithSelection(CodexDefaultProfile.Team(config,model,baseUrl,
+                remoteCatalog,Path.Combine(home,Provider+".models.json")),model,effort),beginCommit,saveCatalog);
         });
         progress(Brand.CpaOnly?"正在启动 CPA Codex 桌面窗口…":"正在启动团队 Codex 桌面窗口…");
         var start=ProfileDesktopLaunch(app,home);

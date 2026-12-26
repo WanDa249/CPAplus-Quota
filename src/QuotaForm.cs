@@ -97,6 +97,7 @@ internal sealed class QuotaForm : Form
         popup.SetDeviceRecovery(deviceRecovery);
         popup.SetTeamWelcome(teamWelcome);
         popup.SetCodexRunMode(codexRunMode);
+        popup.SetCatalogStatus(catalogStatus);
         popup.SetOfficialAccounts(officialAccounts);
         popup.SetUpdateState(availableUpdateVersion,checkingUpdate,updateStatusMessage,updatingApp,updateProgressPercent);
     }
@@ -124,6 +125,8 @@ internal sealed class QuotaForm : Form
     internal void SetDeviceRecovery(bool value){deviceRecovery=value;if(popup!=null)popup.SetDeviceRecovery(value);}
     internal void SetCodexCancelable(bool value){codexCancelable=value;if(popup!=null)popup.SetCodexCancelable(value);}
     internal void SetTeamWelcome(bool value){teamWelcome=value;if(popup!=null)popup.SetTeamWelcome(value);}
+    private string catalogStatus;
+    internal void SetCatalogStatus(string text){catalogStatus=text;if(popup!=null)popup.SetCatalogStatus(text);}
     internal void SetCodexRunMode(CodexRunMode mode){codexRunMode=mode;if(popup!=null)popup.SetCodexRunMode(mode);}
     internal void SetOfficialAccounts(System.Collections.Generic.List<OfficialAccountSlot> slots){
         officialAccounts=slots??new System.Collections.Generic.List<OfficialAccountSlot>();

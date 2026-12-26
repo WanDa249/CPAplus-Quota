@@ -18,7 +18,7 @@ internal sealed class CodexSetupException : Exception
     internal CodexSetupException(string message) : base(message) {}
 }
 
-internal sealed class CodexConnection
+internal sealed partial class CodexConnection
 {
     private const string Profile = "sub2-team";
     private const string Owner = "# Managed by Sub2 Windows assistant";
@@ -173,10 +173,22 @@ internal sealed class CodexConnection
     }
 
     public sealed class Manifest { public Model[] models {get;set;} }
-    public sealed class Model { public string slug {get;set;} public string visibility {get;set;} public bool? supported_in_api {get;set;} }
+    public sealed class Model : OpenAIModel { public string slug {get;set;} }
     public sealed class OpenAIModelList { public OpenAIModel[] data {get;set;} }
-    public sealed class OpenAIModel
+    public class OpenAIModel
     {
+        public string visibility {get;set;}
+        public bool? supported_in_api {get;set;}
+        public int? context_window {get;set;}
+        public int? max_context_window {get;set;}
+        public bool? use_responses_lite {get;set;}
+        public bool? supports_reasoning_effort_updates {get;set;}
+        public bool? supports_parallel_tool_calls {get;set;}
+        public bool? supports_reasoning_summaries {get;set;}
+        public bool? support_verbosity {get;set;}
+        public string[] experimental_supported_tools {get;set;}
+        public string default_reasoning_level {get;set;}
+        public Level[] supported_reasoning_levels {get;set;}
         public string id {get;set;}
         public string owned_by {get;set;}
         public string type {get;set;}
@@ -218,6 +230,7 @@ internal sealed class CodexConnection
         using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024})
         using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))){
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            if(Brand.CpaOnly) request.Headers.Add("X-CPA-Model-Capabilities","1");
             request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
             using(var reply=await client.SendAsync(request,cancellation)){
                 json=await reply.Content.ReadAsStringAsync();
@@ -225,8 +238,11 @@ internal sealed class CodexConnection
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        string defaultModel, catalogJson;
-        NormalizeCatalog(json, Path.Combine(home, "models_cache.json"), out defaultModel, out catalogJson);
+        string defaultModel=null, catalogJson=null;
+        if(Brand.CpaOnly) {
+            await Task.Run(()=>BuildCatalog(json,out defaultModel,out catalogJson),cancellation);
+            cancellation.ThrowIfCancellationRequested();
+        } else NormalizeCatalog(json,Path.Combine(home,"models_cache.json"),out defaultModel,out catalogJson);
         if(deferWrite==null) SaveCatalog(catalogJson,defaultModel,version);
         else deferWrite(()=>SaveCatalog(catalogJson,defaultModel,version));
         return defaultModel;
@@ -332,21 +348,19 @@ internal sealed class CodexConnection
         NormalizeCatalog(json, null, out defaultModel, out catalogJson);
     }
 
-    internal static void NormalizeCatalog(string json, string officialCachePath, out string defaultModel, out string catalogJson)
+    internal static void NormalizeCatalog(string json, string officialCachePath, out string defaultModel, out string catalogJson, Selection selection = null)
     {
         var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         var manifest = serializer.Deserialize<Manifest>(json);
         var models = manifest == null ? null : manifest.models;
-        if (models != null) {
+        if (models != null && !Brand.CpaOnly) {
             var valid = models.Where(m => m != null && m.slug != null &&
                 Regex.IsMatch(m.slug, @"\A[A-Za-z0-9._:/-]{1,128}\z") &&
                 (m.visibility == null || m.visibility == "list") &&
                 m.supported_in_api != false).ToArray();
             var model = valid.FirstOrDefault();
             if (model == null)
-                throw new CodexSetupException(Brand.CpaOnly
-                    ? "CPA 服务当前没有可用模型。请检查服务端模型配置或 API Key 权限。"
-                    : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+                throw new CodexSetupException("团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
             catalogJson = json;
             if (valid.Length != models.Length) {
                 var rawDoc = serializer.Deserialize<Dictionary<string, object>>(json);
@@ -379,14 +393,18 @@ internal sealed class CodexConnection
                 maxOfficialMinor = omin;
             }
         }
-        var openAi = serializer.Deserialize<OpenAIModelList>(json);
+
+        var openAi = models == null ? serializer.Deserialize<OpenAIModelList>(json) : new OpenAIModelList { data = models };
+        if (models != null) foreach (var m in models) if (m != null) m.id = m.slug;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var items = new List<OpenAIModel>();
         if (openAi != null && openAi.data != null) {
             foreach (var item in openAi.data) {
                 string id = item == null || item.id == null ? null : item.id.Trim();
                 if (id != null && Regex.IsMatch(id, @"\A[A-Za-z0-9._:/-]{1,128}\z") &&
-                    seen.Add(id) && IsCodexOpenAIModel(item, officialIndex))
+                    (!Brand.CpaOnly || (item.supported_in_api != false && (item.visibility == null || item.visibility == "list") &&
+                        !id.StartsWith("codex-auto-", StringComparison.OrdinalIgnoreCase))) &&
+                    IsCodexOpenAIModel(item, officialIndex) && seen.Add(id))
                     items.Add(item);
             }
         }
@@ -405,7 +423,10 @@ internal sealed class CodexConnection
             int groupRank;
             int officialPriority = 10000;
             bool isListed;
-            if (officialIndex.TryGetValue(slug, out officialEntry)) {
+            bool cached = officialIndex.TryGetValue(slug, out officialEntry);
+            if (Brand.CpaOnly && cached && ((officialEntry.ContainsKey("visibility") && !Equals(officialEntry["visibility"],"list")) ||
+                (officialEntry.ContainsKey("supported_in_api") && Equals(officialEntry["supported_in_api"],false)))) continue;
+            if (cached && !Brand.CpaOnly) {
                 descriptor = new Dictionary<string, object>(officialEntry);
                 descriptor["slug"] = slug;
                 descriptor["supported_in_api"] = true;
@@ -453,6 +474,16 @@ internal sealed class CodexConnection
                 bool newerThanOfficial = officialIndex.Count > 0 && (maj > maxOfficialMajor || (maj == maxOfficialMajor && min > maxOfficialMinor));
                 groupRank = newerThanOfficial ? 0 : 2;
             }
+            if (Brand.CpaOnly) {
+                if (cached) {
+                    foreach (var pair in officialEntry) if (pair.Value != null) descriptor[pair.Key] = pair.Value;
+                    descriptor["slug"] = slug;
+                    groupRank = 1;
+                    if (officialEntry.ContainsKey("priority") && officialEntry["priority"] is int) officialPriority = (int)officialEntry["priority"];
+                }
+                string source = MergeCapabilities(item, descriptor, officialEntry, serializer);
+                if (selection != null) selection.Sources[slug] = source;
+            }
             built.Add(Tuple.Create(descriptor, slug, isListed, groupRank, officialPriority, -maj, -min, (tier << 16) + i));
         }
         var sorted = built
@@ -483,6 +514,7 @@ internal sealed class CodexConnection
             throw new CodexSetupException(Brand.CpaOnly
                 ? "CPA 服务当前没有可用的 OpenAI / Codex 模型。请检查绑定账号或服务端模型配置。"
                 : "团队 GPT 分组当前没有可用模型。请联系管理员检查上游是否可用。");
+        if (Brand.CpaOnly && selection != null) chosen = selection.Choose(synthesized, chosen);
         defaultModel = chosen;
         catalogJson = serializer.Serialize(new Dictionary<string, object> { { "models", synthesized } });
     }
@@ -493,22 +525,25 @@ internal sealed class CodexConnection
         Directory.CreateDirectory(home);
         var serializer=new JavaScriptSerializer();
         bool remoteCatalog=SupportsRemoteCatalog(version);
-        string toml=Owner+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model)+
+        string metadata=Brand.CpaOnly?"\n"+CatalogMarker+CatalogSource+"\nmodel_reasoning_effort = "+serializer.Serialize(Effort):"";
+        string toml=Owner+metadata+"\nmodel_provider = \"sub2-team\"\nmodel = "+serializer.Serialize(model)+
             (remoteCatalog?"":"\nmodel_catalog_json = "+serializer.Serialize(catalog))+
             "\n\n[model_providers.sub2-team]\nname = "+(Brand.CpaOnly?"\"CPAplus\"":"\"Switchbox Team\"")+"\nbase_url = "+serializer.Serialize(origin+"/v1")+
             (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
             "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\nrequires_openai_auth = false"+
             "\n\n[shell_environment_policy]\nexclude = [\"SUB2_CODEX_API_KEY\", \"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]\n";
         bool newProfile=!File.Exists(config);
+        bool wroteCatalog=false;
         string previousCatalog=File.Exists(catalog)?File.ReadAllText(catalog):null;
+        Changed=previousCatalog!=json;
         if(newProfile)WriteAtomically(config,toml);
         try {
-            WriteAtomically(catalog,json);
-            if(!newProfile)WriteAtomically(config,toml);
+            if(Changed){WriteAtomically(catalog,json);wroteCatalog=true;}
+            if(!newProfile && File.ReadAllText(config)!=toml)WriteAtomically(config,toml);
         } catch {
             if(newProfile)File.Delete(config);
-            else if(previousCatalog!=null)WriteAtomically(catalog,previousCatalog);
-            else if(File.Exists(catalog))File.Delete(catalog);
+            else if(wroteCatalog && previousCatalog!=null)WriteAtomically(catalog,previousCatalog);
+            else if(wroteCatalog && File.Exists(catalog))File.Delete(catalog);
             throw;
         }
     }
