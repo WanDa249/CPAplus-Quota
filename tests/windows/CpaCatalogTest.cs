@@ -14,15 +14,25 @@ internal static class CpaCatalogTest
     private sealed class Reply : HttpMessageHandler
     {
         internal string Body;
+        internal int Attempts;
+        internal Action<int> OnSend;
+        internal System.Net.HttpStatusCode Status=System.Net.HttpStatusCode.OK;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             Check(request.Headers.Contains("X-CPA-Model-Capabilities"),"Request explicit server limits");
-            return Task.FromResult(new HttpResponseMessage {Content=new StringContent(Body)});
+            Check(request.Headers.Authorization!=null && request.Headers.Authorization.Scheme=="Bearer", "Catalog request is authenticated");
+            Attempts++;
+            if(OnSend!=null)OnSend(Attempts);
+            return Task.FromResult(new HttpResponseMessage(Status) {Content=new StringContent(Body)});
         }
     }
     private static string Sync(CodexConnection conn,string body)
     {
-        return conn.RefreshAsync("sk-test-synthetic-0000000000000000","0.180.0",new Reply {Body=body},CancellationToken.None).GetAwaiter().GetResult();
+        return Fetch(conn,new Reply {Body=body},CancellationToken.None);
+    }
+    private static string Fetch(CodexConnection conn,Reply reply,CancellationToken cancellation)
+    {
+        return conn.RefreshAsync("sk-test-synthetic-0000000000000000","0.180.0",reply,cancellation).GetAwaiter().GetResult();
     }
     public static void Main()
     {
@@ -45,6 +55,25 @@ internal static class CpaCatalogTest
             string toml=CodexDefaultProfile.Team("model_reasoning_effort = 'ultra'\n[mcp_servers.demo]\ncommand='echo'\n","gpt-6.2-sol",origin+"/v1",false,catalog);
             File.WriteAllText(main,toml);
             Check(Sync(conn,Data)=="gpt-6.2-sol" && conn.Effort=="ultra" && conn.Summary.Contains("内置能力表"),"Retain valid preference");
+            var timeout=new Reply {Body=Data,OnSend=n=>{if(n==1)throw new TaskCanceledException();}};
+            Check(Fetch(conn,timeout,CancellationToken.None)=="gpt-6.2-sol" && timeout.Attempts==2,"Retry one timed out catalog request");
+            var broken=new Reply {Body=Data,OnSend=n=>{if(n==1)throw new HttpRequestException();}};
+            Check(Fetch(conn,broken,CancellationToken.None)=="gpt-6.2-sol" && broken.Attempts==2,"Retry connection failure");
+            string previousCatalog=File.ReadAllText(catalog);
+            var stalled=new Reply {OnSend=n=>{throw new TaskCanceledException();}};
+            try { Fetch(conn,stalled,CancellationToken.None); throw new Exception("Timeout expected"); } catch(OperationCanceledException) {}
+            Check(stalled.Attempts==2 && File.ReadAllText(catalog)==previousCatalog,"Bound retries and preserve last catalog");
+            using(var cancel=new CancellationTokenSource()) {
+                var stop=new Reply {OnSend=n=>{cancel.Cancel();throw new TaskCanceledException();}};
+                try { Fetch(conn,stop,cancel.Token); throw new Exception("Cancellation expected"); } catch(OperationCanceledException) {}
+                Check(stop.Attempts==1,"Never retry user cancellation");
+            }
+            var denied=new Reply {Body="{}",Status=System.Net.HttpStatusCode.Unauthorized};
+            try { Fetch(conn,denied,CancellationToken.None); throw new Exception("401 expected"); } catch(CodexSetupException) {}
+            Check(denied.Attempts==1 && File.ReadAllText(catalog)==previousCatalog,"Never retry or bypass a rejected key");
+            var cockpit=SwitchSession.CreateTeam(origin,delegate {},true);
+            cockpit.StartStep("catalog"); cockpit.CompleteFailed(new TaskCanceledException(),"连接 CPA 服务超时");
+            Check(!cockpit.TroubleshootHints.Any(x=>x.Contains("Switchbox")) && cockpit.TroubleshootHints.Any(x=>x.Contains("CPA")),"CPA troubleshooting must not mention Switchbox");
             string old=serializer.Serialize(new {models=new[]{new {slug=Astra,display_name=Astra,description="CPA 代理模型",visibility="list",supported_in_api=true,
                 supported_reasoning_levels=new[]{"low","medium","high"}.Select(x=>new {effort=x}).ToArray()}}});
             File.WriteAllText(saved,File.ReadAllText(saved).Replace("# CPA catalog v2","# legacy"));

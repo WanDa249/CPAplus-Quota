@@ -27,6 +27,7 @@ internal sealed partial class CodexConnection
     private readonly string catalog;
     private readonly string home;
     private readonly string origin;
+    internal Action<string> CatalogRetry {get;set;}
 
     internal CodexConnection(string directory, string origin)
     {
@@ -227,14 +228,26 @@ internal sealed partial class CodexConnection
             throw new ArgumentException("Invalid Codex connection values.");
         CheckOwnership();
         string json;
-        using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024})
-        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))){
-            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
-            if(Brand.CpaOnly) request.Headers.Add("X-CPA-Model-Capabilities","1");
-            request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
-            using(var reply=await client.SendAsync(request,cancellation)){
-                json=await reply.Content.ReadAsStringAsync();
-                if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
+        using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024}) {
+            for(int attempt=1;;attempt++) {
+                try {
+                    using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))){
+                        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+                        if(Brand.CpaOnly) request.Headers.Add("X-CPA-Model-Capabilities","1");
+                        request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
+                        using(var reply=await client.SendAsync(request,cancellation)){
+                            json=await reply.Content.ReadAsStringAsync();
+                            if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
+                        }
+                    }
+                    break;
+                } catch(Exception error) {
+                    if(!Brand.CpaOnly || attempt!=1 || cancellation.IsCancellationRequested ||
+                       !(error is OperationCanceledException || error is HttpRequestException))throw;
+                    string reason=error is OperationCanceledException?"请求超时（15 秒）":"网络连接失败";
+                    if(CatalogRetry!=null)CatalogRetry("CPA 模型列表"+reason+"，正在自动重试（第 2/2 次）…");
+                }
+                await Task.Delay(500,cancellation);
             }
         }
         cancellation.ThrowIfCancellationRequested();

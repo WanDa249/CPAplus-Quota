@@ -1103,6 +1103,7 @@ internal sealed class TrayContext : ApplicationContext
             string home=CodexConnection.Home();
             var connection=new CodexConnection(home,origin);
             if(cockpit!=null) {
+                connection.CatalogRetry=detail=>cockpit.UpdateActiveDetail("catalog",detail);
                 cockpit.CompleteStep("auth","已识别 CPA 服务与 API Key");
                 cockpit.StartStep("catalog","正在扫描本机 Codex 应用与 CLI…");
             }

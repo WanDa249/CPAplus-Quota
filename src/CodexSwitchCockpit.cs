@@ -354,7 +354,7 @@ internal sealed class SwitchSession
         sb.AppendLine("系统版本: " + Environment.OSVersion.VersionString);
         sb.AppendLine("目标操作: " + Title + " (" + TargetSummary + ")");
         sb.AppendLine("配置目录: " + ConfigPathHint);
-        sb.AppendLine("系统代理: " + (ServiceEndpoint.UseSystemProxy ? "已启用" : "已关闭（直连）"));
+        sb.AppendLine("助手网络设置: " + (ServiceEndpoint.UseSystemProxy ? "跟随系统代理设置" : "不使用系统代理"));
         sb.AppendLine("运行状态: " + State + " · 耗时 " + FormatElapsed(Elapsed));
         if (!string.IsNullOrEmpty(FailedStepLabel)) sb.AppendLine("失败阶段: " + FailedStepLabel);
         if (!string.IsNullOrEmpty(ErrorSummary)) sb.AppendLine("错误摘要: " + ErrorSummary);
@@ -405,7 +405,7 @@ internal sealed class SwitchSession
         catch (SystemException) { return false; }
     }
 
-    private static string[] BuildTroubleshootHints(Exception error, string stepKey, string msg, out bool offerRebind, out bool offerRecover, out bool offerDownloadMirror)
+    private string[] BuildTroubleshootHints(Exception error, string stepKey, string msg, out bool offerRebind, out bool offerRecover, out bool offerDownloadMirror)
     {
         offerRebind = false;
         offerRecover = false;
@@ -461,6 +461,12 @@ internal sealed class SwitchSession
         }
         if (error is HttpRequestException || text.IndexOf("网络", StringComparison.Ordinal) >= 0 || text.IndexOf("超时", StringComparison.Ordinal) >= 0)
         {
+            if (ModeKey == "cpa") return new[]
+            {
+                "1. 用浏览器打开 CPA 服务地址下的 /healthz，检查是否能及时响应，无需输入密钥。",
+                "2. 如果也超时，请检查网络或 VPN；如果能打开，请核对助手设置中的「使用系统网络代理」。",
+                "3. 网络恢复后点击「重试切换」。仍失败时请复制诊断报告。"
+            };
             return new[]
             {
                 "1. 检查当前网络连接与系统代理/VPN 配置是否畅通。",
