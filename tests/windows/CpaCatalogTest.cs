@@ -98,13 +98,89 @@ internal static class CpaCatalogTest
             Check(unused.Calls==0,"Never switch on failed certificate validation");
         }
     }
-    public static void Main()
+    private sealed class UpdateReply : HttpMessageHandler
     {
+        internal int Calls;
+        internal Exception Error;
+        internal int Code=200;
+        internal string Checksum;
+        internal bool Truncate;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken token)
+        {
+            Calls++;
+            if(Calls==1 && Error!=null)throw Error;
+            string body=req.RequestUri.AbsolutePath.EndsWith(".txt")?Checksum:"abc";
+            var content=new StringContent(body);
+            if(Truncate && body=="abc") {content.Headers.ContentLength=100;Truncate=false;}
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)Code){Content=content});
+        }
+    }
+    private static void TestUpdate(string home)
+    {
+        var release=new CpaPublicRelease {AssetName="app.exe",DownloadUrl="https://github.com/example/app.exe"};
+        var staged=Path.Combine(home,"update.tmp");
+        foreach(Exception error in new Exception[]{new HttpRequestException("TLS write",new System.Net.WebException("reset")),new TaskCanceledException()}) {
+            var handler=new UpdateReply {Error=error};
+            CpaPublicUpdater.DownloadReleaseAsync(release,staged,null,CancellationToken.None,handler).GetAwaiter().GetResult();
+            Check(handler.Calls==2 && File.ReadAllText(staged)=="abc","Retry interrupted public download once");
+            File.Delete(staged);
+        }
+        foreach(var handler in new[]{new UpdateReply{Code=403},new UpdateReply{Error=new HttpRequestException("TLS",new System.Security.Authentication.AuthenticationException())}}) {
+            try {CpaPublicUpdater.DownloadReleaseAsync(release,staged,null,CancellationToken.None,handler).GetAwaiter().GetResult();throw new Exception("Expected download rejection");}
+            catch(HttpRequestException) {}
+            Check(handler.Calls==1 && !File.Exists(staged),"Do not retry certificate or HTTP rejection");
+        }
+        release.ChecksumsUrl="https://github.com/example/SHA256SUMS.txt";
+        foreach(string sums in new[]{"missing",new string('0',64)+"  app.exe"}) {
+            var handler=new UpdateReply {Checksum=sums};
+            try {CpaPublicUpdater.DownloadReleaseAsync(release,staged,null,CancellationToken.None,handler).GetAwaiter().GetResult();throw new Exception("Accepted invalid hash");}
+            catch(InvalidDataException) {}
+            Check(handler.Calls==(sums=="missing"?1:2),"Never retry integrity errors");
+            File.Delete(staged);
+        }
+        var truncated=new UpdateReply {Truncate=true,Checksum="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  app.exe"};
+        int retries=0;
+        CpaPublicUpdater.DownloadReleaseAsync(release,staged,null,CancellationToken.None,truncated,()=>retries++).GetAwaiter().GetResult();
+        Check(truncated.Calls==4 && retries==1 && File.ReadAllText(staged)=="abc","Re-download truncated file and validate checksum");
+        File.Delete(staged);
+        var cancelled=new UpdateReply();
+        try {CpaPublicUpdater.DownloadReleaseAsync(release,staged,null,new CancellationToken(true),cancelled).GetAwaiter().GetResult();throw new Exception("Cancelled request started");}
+        catch(OperationCanceledException) {}
+        Check(cancelled.Calls==0,"Never retry cancellation");
+        var old=Path.Combine(home,"app.exe");
+        File.WriteAllText(old,"installed");
+        foreach(string mode in new[]{"invalid","early-exit","hung","crash-after-signal","ready"}) {
+            if(mode=="invalid")File.WriteAllText(staged,"not executable");
+            else File.Copy(typeof(CpaCatalogTest).Assembly.Location,staged);
+            Environment.SetEnvironmentVariable("QUOTA_TEST_HANDOFF",mode);
+            bool failed=false;
+            try {AppSelfUpdater.InstallAndConfirm(old,staged,mode=="hung"?800:10000);}
+            catch(IOException) {failed=true;}
+            if(mode!="ready") {
+                Check(failed && File.ReadAllText(old)=="installed" && Directory.GetFiles(home,"app.exe.old*").Length==0,"Restore after "+mode);
+                File.Delete(staged);
+            } else Check(!failed && new FileInfo(old).Length>1000,"Confirmed new child");
+        }
+        Check(SpinWait.SpinUntil(delegate {
+            try {File.Delete(old);return true;} catch(UnauthorizedAccessException){return false;} catch(IOException){return false;}
+        },5000),"Ready child did not finish");
+        Environment.SetEnvironmentVariable("QUOTA_TEST_HANDOFF",null);
+        Console.WriteLine("PASS updater retries, rejections, failed launch, early exit, timeout rollback and ready signal");
+    }
+    public static void Main(string[] args)
+    {
+        if(args.Length>0 && args[0]=="--after-update") {
+            string mode=Environment.GetEnvironmentVariable("QUOTA_TEST_HANDOFF");
+            if(mode=="hung")Thread.Sleep(30000);
+            if(mode=="ready" || mode=="crash-after-signal")using(var ready=AppSelfUpdater.OpenReadyEvent(args)){ready.Set();if(mode=="ready")Thread.Sleep(900);}
+            return;
+        }
         string home = Path.Combine(Path.GetTempPath(), "cpa-catalog-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(home);
         try {
             string networkHome=Directory.CreateDirectory(Path.Combine(home,"transport")).FullName;
             TestChannels(networkHome);
+            TestUpdate(Directory.CreateDirectory(Path.Combine(home,"updates")).FullName);
             string model, json, cache=Path.Combine(home,"models_cache.json");
             CodexConnection.NormalizeCatalog(Data, cache, out model, out json);
             var serializer=new JavaScriptSerializer();

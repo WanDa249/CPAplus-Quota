@@ -214,56 +214,102 @@ internal static class CpaPublicUpdater
         }
     }
 
-    internal static async Task DownloadReleaseAsync(CpaPublicRelease release, string destinationPath, Action<int> onProgress, CancellationToken cancellation)
+    internal static async Task DownloadReleaseAsync(CpaPublicRelease release, string destinationPath, Action<int> onProgress,
+        CancellationToken cancellation, HttpMessageHandler handler=null, Action retrying=null)
     {
         if (release == null || String.IsNullOrWhiteSpace(release.DownloadUrl))
             throw new InvalidOperationException("未找到可用的公开更新包。");
+        using (var client = new HttpClient(handler ?? ServiceEndpoint.CreateHttpHandler()) { Timeout = TimeSpan.FromMinutes(5) }) {
+            for (int attempt=0;;attempt++) {
+                cancellation.ThrowIfCancellationRequested();
+                try {
+                    await DownloadOnceAsync(client,release,destinationPath,onProgress,cancellation);
+                    return;
+                } catch (Exception error) {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (attempt!=0 || !TransientDownloadError(error)) throw;
+                }
+                if (retrying!=null) retrying();
+                await Task.Delay(1000,cancellation);
+            }
+        }
+    }
+
+    private static bool TransientDownloadError(Exception error)
+    {
+        if (error is OperationCanceledException) return true;
+        // EnsureSuccessStatusCode and rejected redirects have no underlying network exception.
+        if (!(error is HttpRequestException) || error.InnerException==null) return false;
+        for (Exception cause=error.InnerException;cause!=null;cause=cause.InnerException) {
+            var web=cause as System.Net.WebException;
+            if (cause is System.Security.Authentication.AuthenticationException ||
+                (web!=null && web.Status==System.Net.WebExceptionStatus.TrustFailure)) return false;
+        }
+        return true;
+    }
+
+    private static async Task DownloadOnceAsync(HttpClient client,CpaPublicRelease release,string destinationPath,
+        Action<int> onProgress,CancellationToken cancellation)
+    {
         string expectedSha256 = null;
         if (!String.IsNullOrWhiteSpace(release.ChecksumsUrl)) {
-            using (var handler = ServiceEndpoint.CreateHttpHandler())
-            using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) })
-            using (var resp = await SendWithAllowedRedirectsAsync(client, new Uri(release.ChecksumsUrl), false, cancellation)) {
-                if (resp.IsSuccessStatusCode) {
-                    string sums = await resp.Content.ReadAsStringAsync();
-                    expectedSha256 = ParseSha256ForFile(sums, release.AssetName);
+            using (var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+                deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                using (var resp = await SendWithAllowedRedirectsAsync(client, new Uri(release.ChecksumsUrl), false, deadline.Token))
+                using (deadline.Token.Register(resp.Dispose)) {
+                    resp.EnsureSuccessStatusCode();
+                    expectedSha256 = ParseSha256ForFile(await resp.Content.ReadAsStringAsync(), release.AssetName);
+                    if (expectedSha256==null) throw new InvalidDataException("未找到对应的更新包校验值，已取消安装。");
                 }
             }
         }
 
-        using (var handler = ServiceEndpoint.CreateHttpHandler())
-        using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) })
-        using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(release.DownloadUrl), false, cancellation)) {
-            response.EnsureSuccessStatusCode();
-            long? totalBytes = response.Content.Headers.ContentLength;
-            long copied = 0;
-            int lastPercent = -1;
-            using (var sha = SHA256.Create())
-            using (var source = await response.Content.ReadAsStreamAsync())
-            using (var target = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
-                byte[] buffer = new byte[65536];
-                int read;
-                while ((read = await source.ReadAsync(buffer, 0, buffer.Length, cancellation)) > 0) {
-                    sha.TransformBlock(buffer, 0, read, null, 0);
-                    await target.WriteAsync(buffer, 0, read, cancellation);
-                    copied += read;
-                    if (onProgress != null && totalBytes.HasValue && totalBytes.Value > 0) {
-                        int pct = (int)Math.Min(100, (copied * 100L) / totalBytes.Value);
-                        if (pct != lastPercent) {
-                            lastPercent = pct;
-                            onProgress(pct);
-                        }
+        using (var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+            deadline.CancelAfter(TimeSpan.FromMinutes(5));
+            using (var response = await SendWithAllowedRedirectsAsync(client, new Uri(release.DownloadUrl), false, deadline.Token))
+            using (deadline.Token.Register(response.Dispose)) {
+                response.EnsureSuccessStatusCode();
+                await SavePackageAsync(response,destinationPath,onProgress,expectedSha256,deadline.Token);
+            }
+        }
+    }
+
+    private static async Task SavePackageAsync(HttpResponseMessage response,string destinationPath,Action<int> onProgress,
+        string expectedSha256,CancellationToken cancellation)
+    {
+        long? totalBytes = response.Content.Headers.ContentLength;
+        long copied = 0;
+        int lastPercent = -1;
+        using (var sha = SHA256.Create())
+        using (var source = await response.Content.ReadAsStreamAsync())
+        using (var target = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while (true) {
+                try { read = await source.ReadAsync(buffer, 0, buffer.Length, cancellation); }
+                catch (IOException error) { throw new HttpRequestException("下载中断。",error); }
+                cancellation.ThrowIfCancellationRequested();
+                if (read==0) break;
+                sha.TransformBlock(buffer, 0, read, null, 0);
+                await target.WriteAsync(buffer, 0, read, cancellation);
+                copied += read;
+                if (onProgress != null && totalBytes.HasValue && totalBytes.Value > 0) {
+                    int pct = (int)Math.Min(100, (copied * 100L) / totalBytes.Value);
+                    if (pct != lastPercent) {
+                        lastPercent = pct;
+                        onProgress(pct);
                     }
                 }
-                sha.TransformFinalBlock(new byte[0], 0, 0);
-                await target.FlushAsync(cancellation);
-                if (totalBytes.HasValue && totalBytes.Value > 0 && copied != totalBytes.Value)
-                    throw new InvalidDataException("更新文件下载不完整，请重试。");
-                if (!String.IsNullOrEmpty(expectedSha256)) {
-                    var sb = new StringBuilder(64);
-                    foreach (byte b in sha.Hash) sb.Append(b.ToString("x2"));
-                    if (!String.Equals(sb.ToString(), expectedSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("更新文件 SHA-256 校验失败，已取消安装。");
-                }
+            }
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            await target.FlushAsync(cancellation);
+            if (totalBytes.HasValue && totalBytes.Value > 0 && copied != totalBytes.Value)
+                throw new HttpRequestException("更新文件下载不完整，请重试。",new EndOfStreamException());
+            if (!String.IsNullOrEmpty(expectedSha256)) {
+                var sb = new StringBuilder(64);
+                foreach (byte b in sha.Hash) sb.Append(b.ToString("x2"));
+                if (!String.Equals(sb.ToString(), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("更新文件 SHA-256 校验失败，已取消安装。");
             }
         }
     }
@@ -383,6 +429,60 @@ internal static class AppSelfUpdater
             Process.Start(start);
         }
         return backup;
+    }
+
+    // A random, short-lived event permits only the replacement to start alongside the tray.
+    internal static EventWaitHandle OpenReadyEvent(string[] args)
+    {
+        Guid nonce;
+        if (!Brand.CpaOnly || args.Length!=7 || args[0]!="--after-update" || args[1]!="--update-ready" ||
+            !Guid.TryParseExact(args[2],"N",out nonce) || args[3]!="--wait-pid" || args[5]!="--cleanup-old") return null;
+        EventWaitHandle ready;
+        return EventWaitHandle.TryOpenExisting(Brand.MutexName+".Ready."+args[2],out ready) ? ready : null;
+    }
+
+    internal static void InstallAndConfirm(string current,string staged,int timeoutMs=20000)
+    {
+        string nonce=Guid.NewGuid().ToString("N");
+        string target=StableName(current) ?? current;
+        string backup=target+".old."+nonce;
+        bool moveStartup=target!=current && StartupRegistration.Enabled;
+        using (var ready=new EventWaitHandle(false,EventResetMode.ManualReset,Brand.MutexName+".Ready."+nonce)) {
+            File.Move(current,backup);
+            bool placed=false,redirected=false;
+            try {
+                File.Move(staged,target);
+                placed=true;
+                if (moveStartup) { StartupRegistration.Redirect(current,target); redirected=true; }
+                string args="--after-update --update-ready "+nonce+" --wait-pid "+Process.GetCurrentProcess().Id+" --cleanup-old \""+backup+"\"";
+                using (var child=Process.Start(new ProcessStartInfo(target,args) {
+                    UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(target)
+                })) {
+                    if (child==null) throw new IOException("未能启动新版助手。");
+                    var clock=Stopwatch.StartNew();
+                    while (!child.HasExited && clock.ElapsedMilliseconds<timeoutMs) {
+                        if (ready.WaitOne(100)) {
+                            if (!child.WaitForExit(350)) return;
+                            break;
+                        }
+                    }
+                    if (!child.HasExited) {
+                        try { child.Kill(); } catch (InvalidOperationException) { }
+                        child.WaitForExit(3000);
+                    }
+                    throw new IOException("新版助手未能正常显示。");
+                }
+            } catch (SystemException error) {
+                try {
+                    if (placed) File.Move(target,staged);
+                    File.Move(backup,current);
+                    if (redirected) StartupRegistration.Redirect(target,current);
+                } catch (SystemException rollback) {
+                    throw new IOException("自动还原未完成，旧版仍在运行。请检查目录："+Path.GetDirectoryName(current),rollback);
+                }
+                throw new IOException("新版启动失败，已恢复旧版，请重试。",error);
+            }
+        }
     }
 
     // Older updaters replace the versioned download in place. Normalize only their own

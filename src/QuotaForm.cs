@@ -107,7 +107,15 @@ internal sealed class QuotaForm : Form
     internal void RequestConfirmedSwitch(string title,string subtitle,string[] bullets,Action onConfirm){EnsurePopup();popup.ShowPopup();popup.RequestConfirmedSwitch(title,subtitle,bullets,onConfirm);}
     internal void ShowSwitchConfirm(string title,string subtitle,string[] bullets,Action onConfirm){EnsurePopup();popup.ShowSwitchConfirm(title,subtitle,bullets,onConfirm);}
     internal void RefreshVisibleHistory(){if(popup!=null&&popup.IsVisible)popup.RefreshVisibleHistory();}
-    internal void ShowPopup(){EnsurePopup();popup.ShowPopup();}
+    internal void ShowPopup(Action rendered=null){
+        EnsurePopup();
+        if(rendered!=null){
+            EventHandler onRendered=null;
+            onRendered=delegate {popup.ContentRendered-=onRendered;rendered();};
+            popup.ContentRendered+=onRendered;
+        }
+        popup.ShowPopup();
+    }
     internal void TogglePopup(){EnsurePopup();popup.TogglePopup();}
     internal void SetPinned(bool value){if(popup!=null)popup.SetPinned(value);}
     internal void SetStatus(string text,bool error){status=text;statusError=error;if(popup!=null)popup.SetStatus(text,error);}

@@ -1751,7 +1751,7 @@ internal sealed class QuotaPopup : Window
         var tonalStyle=root.TryFindResource("TonalButton") as Style;
         if(updating){
             if(primaryStyle!=null)btn.Style=primaryStyle;
-            btn.Content=progressPercent.HasValue?("更新中 "+progressPercent.Value+"%"):"安装中…";
+            btn.Content=progressPercent.HasValue?("更新中 "+progressPercent.Value+"%"):"请稍候…";
             btn.IsEnabled=false;
             banner.Content=progressPercent.HasValue?("正在下载更新 "+progressPercent.Value+"%…"):(string.IsNullOrEmpty(statusMessage)?"正在安装更新并重启…":statusMessage);
             banner.IsEnabled=false;
@@ -1764,7 +1764,7 @@ internal sealed class QuotaPopup : Window
             if(primaryStyle!=null)btn.Style=primaryStyle;
             btn.Content="立即更新";
             btn.IsEnabled=true;
-            banner.Content="发现新版本 v"+availableVersion+" · 点击立即更新";
+            banner.Content=string.IsNullOrEmpty(statusMessage)?("发现新版本 v"+availableVersion+" · 点击立即更新"):statusMessage;
             banner.IsEnabled=true;
             banner.Visibility=Visibility.Visible;
             statusText.Text=string.IsNullOrEmpty(statusMessage)?("发现新版本 v"+availableVersion+"，点击立即更新并重启"):statusMessage;
