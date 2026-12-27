@@ -1165,7 +1165,7 @@ internal sealed class TrayContext : ApplicationContext
             }
             if(action==CodexAction.Cli) {
                 CodexDefaultProfile.ApplyProxyConfigAndAuth(home,cpaKey,config=>CodexDefaultProfile.WithSelection(CodexDefaultProfile.Team(config,model,origin+"/v1",
-                    CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json")),model,connection.Effort),null,saveCatalog);
+                    CodexConnection.SupportsRemoteCatalog(version),Path.Combine(home,"sub2-team.models.json"),fast:connection.Fast),model,connection.Effort),null,saveCatalog);
                 form.SetCatalogStatus(connection.Summary);
                 connection.Launch(exe,cpaKey);
                 form.SetCodexStatus("已启动 CPA Codex CLI（默认模型："+model+"）。");
@@ -1189,7 +1189,7 @@ internal sealed class TrayContext : ApplicationContext
                             cockpit.UpdateActiveDetail("quit",text);
                         }
                     }
-                },cancellation,BeginCodexCommit,saveCatalog,connection.Effort);
+                },cancellation,BeginCodexCommit,saveCatalog,connection.Effort,connection.Fast);
                 form.SetCatalogStatus(connection.Summary);
                 SyncCodexRunMode();
                 form.SetCodexStatus("已打开 CPA Codex。");

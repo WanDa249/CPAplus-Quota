@@ -922,7 +922,20 @@
             <Border Height="1" Background="{DynamicResource Divider}" Margin="0,8,0,6"/>
             <CheckBox x:Name="ConfirmSwitchSetting" Style="{StaticResource ToggleSwitch}" Content="切换 Codex 前先弹出确认"/>
             <Border Height="1" Background="{DynamicResource Divider}" Margin="0,7,0,6"/>
-            <CheckBox x:Name="UseSystemProxySetting" Style="{StaticResource ToggleSwitch}" Content="使用系统网络代理" ToolTip="公司内网或系统代理环境下保持开启；直连出现代理报错时可关闭。"/>
+            <CheckBox x:Name="UseSystemProxySetting" Style="{StaticResource ToggleSwitch}" Content="使用系统网络代理" ToolTip="仅控制助手是否使用系统代理，不改变 TUN 或 VPN 路由。"/>
+            <StackPanel x:Name="CpaNetworkPanel" Visibility="Collapsed" Margin="0,6,0,0">
+              <Border Height="1" Background="{DynamicResource Divider}" Margin="0,2,0,7"/>
+              <StackPanel x:Name="CpaSpeedPanel">
+                <CheckBox x:Name="CpaFastSetting" Style="{StaticResource ToggleSwitch}" Content="CPA 快速模式 · 1.5×" IsEnabled="False"/>
+                <TextBlock x:Name="CpaSpeedStatus" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}"/>
+                <TextBlock Text="对支持的模型请求优先处理，可能增加用量。实际速度取决于上游。更改后请重启 Codex。" TextWrapping="Wrap" Margin="0,3,0,0" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}"/>
+                <Button x:Name="CpaMotionCheck" Style="{StaticResource ActionButton}" Content="检查动效与速度设置" Margin="0,7,0,0"/>
+                <TextBlock x:Name="CpaMotionResult" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}"/>
+              </StackPanel>
+              <Border Height="1" Background="{DynamicResource Divider}" Margin="0,7,0,7"/>
+              <Button x:Name="CpaNetworkCheck" Style="{StaticResource ActionButton}" Content="网络自检" ToolTip="按助手当前网络设置访问服务健康接口三次，不发送密钥，不调用模型。"/>
+              <TextBlock x:Name="CpaNetworkResult" TextWrapping="Wrap" Margin="0,5,0,0" FontSize="{DynamicResource FontCaption}" Foreground="{DynamicResource Muted}"/>
+            </StackPanel>
           </StackPanel>
         </Expander>
       </Border>

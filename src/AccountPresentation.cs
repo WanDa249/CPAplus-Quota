@@ -74,6 +74,24 @@ internal static class AccountPresentation
         if(!a.availabilityKnown)return "状态未知";
         return a.available?"可用":"不可用";
     }
+    internal static string TrialNote(QuotaAccount a)
+    {
+        if(string.IsNullOrEmpty(a.trialGuard))return "";
+        return "个人已用 "+a.trialUsedPercent.ToString("0.##")+"% / 上限 "+a.trialLimitPercent+"%";
+    }
+    internal static string UnavailableHint(QuotaAccount a)
+    {
+        if(!a.supported)return "此账号暂不支持额度查询";
+        switch(a.trialGuard){
+        case "paused":return "个人周额度已暂停。";
+        case "pending":return "请求结算中或待核账，暂不可用。";
+        case "protected":return "个人余量不足以安全完成下一次请求。";
+        case "reached":case "settlement":return "已达个人周上限，停止新请求。";
+        case "critical":case "excess":return "已超出个人周上限，请联系管理员核账。";
+        case "unverified":return "个人计量暂未确认。";
+        default:return "上方为最近记录，账号当前不参与调用。";
+        }
+    }
     internal static string CacheState(QuotaAccount a)
     {
         if(!a.supported)return "不支持额度查询";
@@ -89,7 +107,7 @@ internal static class AccountPresentation
             return new[]{a.weekly==null?"未分配":(a.quotaPeriod=="个人周额度"?"周":"周期")+" "+Percent(a.weekly)};
         var parts=new List<string>();string gap=compact?"":" ";
         if(a.fiveHour!=null)parts.Add("5h"+gap+Percent(a.fiveHour));
-        if(a.weekly!=null)parts.Add("周"+gap+Percent(a.weekly));
+        if(a.weekly!=null)parts.Add((string.IsNullOrEmpty(a.trialGuard)?"周":"共享周")+gap+Percent(a.weekly));
         return parts.Count==0?new[]{"额度待更新"}:parts.ToArray();
     }
     internal static string Reset(string value, bool teamQuota=false)

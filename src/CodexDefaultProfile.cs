@@ -31,6 +31,8 @@ internal static class CodexDefaultProfile
 
     internal static string Official(string config)
     {
+        if(Brand.CpaOnly && config.Contains(SpeedBackup))
+            config=Edit(config,new string[0],null,speed:"restore");
         return Edit(config, new[] {
             "model_provider = \"openai\"",
             "forced_login_method = \"chatgpt\"",
@@ -41,7 +43,7 @@ internal static class CodexDefaultProfile
     // Match Cockpit Tools / macOS official shared-history format:
     // keep model_provider = "openai" + openai_base_url + cli_auth_credentials_store = "file" + auth.json
     // so Official Codex, CPA Codex, and Switchbox Codex share ONE canonical history without rewriting rollouts or SQLite.
-    internal static string Team(string config, string model, string baseUrl, bool remoteCatalog, string catalog, string helper = null)
+    internal static string Team(string config, string model, string baseUrl, bool remoteCatalog, string catalog, string helper = null, bool fast = false)
     {
         var json = new JavaScriptSerializer();
         var top = new List<string> {
@@ -56,7 +58,7 @@ internal static class CodexDefaultProfile
             "[shell_environment_policy]",
             "exclude = [\"SUB2_CODEX_API_KEY\", \"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]"
         };
-        return Edit(config, top, footer);
+        return Edit(Brand.CpaOnly ? WithSpeed(config,fast) : config, top, footer);
     }
 
     internal static string RootSetting(string config, string key)
@@ -82,10 +84,19 @@ internal static class CodexDefaultProfile
         return Edit(config,new[]{"model = "+json.Serialize(model),"model_reasoning_effort = "+json.Serialize(effort)},null,true);
     }
 
-    private static string Edit(string config, IEnumerable<string> top, IEnumerable<string> footer,bool selectionOnly=false)
+    // Store only the original root assignment alongside the managed override.
+    // Keeping both in one file makes the existing atomic switch/rollback cover both.
+    private const string SpeedBackup="# CPA original service_tier: ";
+    internal static string WithSpeed(string config,bool fast)
+    {
+        return Edit(config,new string[0],null,speed:fast?"priority":"default");
+    }
+
+    private static string Edit(string config, IEnumerable<string> top, IEnumerable<string> footer,bool selectionOnly=false,string speed=null)
     {
         string nl = config.Contains("\r\n") ? "\r\n" : "\n";
         var result = new List<string>(top);
+        string original=null,currentTier=null;
         bool root = true, replaceSection = false;
         string multiline = null;
         foreach (string line in Regex.Split(config, "\r\n|\n")) {
@@ -97,7 +108,7 @@ internal static class CodexDefaultProfile
             }
             if (text.StartsWith("[")) {
                 root = false;
-                replaceSection = !selectionOnly && (
+                replaceSection = speed==null && !selectionOnly && (
                     Regex.IsMatch(text, @"^\[\s*(?:model_providers|""model_providers""|'model_providers')\s*\.\s*(?:sub2-team|""sub2-team""|'sub2-team'|openai|""openai""|'openai')(?:\s*\]|\s*\.)") ||
                     Regex.IsMatch(text, @"^\[\s*(?:shell_environment_policy|""shell_environment_policy""|'shell_environment_policy')(?:\s*\]|\s*\.)"));
             }
@@ -106,6 +117,16 @@ internal static class CodexDefaultProfile
                     if (DelimiterCount(line, delimiter) % 2 != 0) { multiline = delimiter; break; }
             }
             if (replaceSection) continue;
+            if(speed!=null) {
+                if(root && line.StartsWith(SpeedBackup,StringComparison.Ordinal)) {
+                    if(original!=null)throw new CodexSetupException("存在重复的速度备份，请检查配置。");
+                    original=line.Substring(SpeedBackup.Length);
+                } else if(root && Regex.IsMatch(text,@"^(?:service_tier|""service_tier""|'service_tier')\s*=")) {
+                    if(currentTier!=null || multiline!=null)throw new CodexSetupException("无法安全修改速度配置。");
+                    currentTier=line;
+                } else result.Add(line);
+                continue;
+            }
             if ((root || !text.StartsWith("[")) && !text.StartsWith("#")) {
                 var assignment = Regex.Match(text, @"^(?<key>[\w-]+|""[\w-]+""|'[\w-]+')\s*=");
                 string key=assignment.Groups["key"].Value.Trim('"', '\'');
@@ -121,6 +142,18 @@ internal static class CodexDefaultProfile
             result.Add(line);
         }
         if (multiline != null) throw new CodexSetupException("Codex 配置存在未闭合的多行字符串。");
+        if(speed!=null) {
+            if(speed=="restore" && original==null)return config;
+            string saved=original??currentTier??"-";
+            if(saved!="-" && !Regex.IsMatch(saved,@"^\s*(?:service_tier|""service_tier""|'service_tier')\s*=\s*(?:""[\w.-]+""|'[\w.-]+')\s*(?:#.*)?$"))
+                throw new CodexSetupException("速度配置格式异常，未修改。");
+            if(speed=="restore") {
+                if(saved!="-")result.Insert(0,saved);
+            } else {
+                result.Insert(0,SpeedBackup+saved);
+                result.Insert(0,"service_tier = \""+speed+"\"");
+            }
+        }
         if (footer != null) {
             if (result.Count > 0 && !String.IsNullOrWhiteSpace(result[result.Count - 1])) result.Add("");
             result.AddRange(footer);

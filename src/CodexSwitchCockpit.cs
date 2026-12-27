@@ -355,6 +355,7 @@ internal sealed class SwitchSession
         sb.AppendLine("目标操作: " + Title + " (" + TargetSummary + ")");
         sb.AppendLine("配置目录: " + ConfigPathHint);
         sb.AppendLine("助手网络设置: " + (ServiceEndpoint.UseSystemProxy ? "跟随系统代理设置" : "不使用系统代理"));
+        if (Brand.CpaOnly) sb.AppendLine("网卡提示: " + CpaNetwork.TunnelHint());
         sb.AppendLine("运行状态: " + State + " · 耗时 " + FormatElapsed(Elapsed));
         if (!string.IsNullOrEmpty(FailedStepLabel)) sb.AppendLine("失败阶段: " + FailedStepLabel);
         if (!string.IsNullOrEmpty(ErrorSummary)) sb.AppendLine("错误摘要: " + ErrorSummary);

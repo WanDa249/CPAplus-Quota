@@ -118,8 +118,38 @@ internal sealed class QuotaPopup : Window
             bool enabled=B<CheckBox>("UseSystemProxySetting").IsChecked==true;
             try{ServiceEndpoint.UseSystemProxy=enabled;}catch(SystemException){}
             if(ProxySettingChanged!=null)ProxySettingChanged(enabled);
-            SetSettingsNotice(enabled?"已开启系统网络代理。":"已关闭系统网络代理（直连）。");
+            SetSettingsNotice(enabled?"已开启系统网络代理。":"已关闭助手的系统代理。TUN 或 VPN 仍可能生效。");
         };
+        if(Brand.CpaOnly) {
+            B<StackPanel>("CpaNetworkPanel").Visibility=Visibility.Visible;
+            B<StackPanel>("CpaSpeedPanel").IsVisibleChanged+=delegate { RefreshCpaSpeed(); };
+            B<CheckBox>("CpaFastSetting").Click+=delegate { RefreshCpaSpeed(true); };
+            B<Button>("CpaMotionCheck").Click+=delegate {
+                RefreshCpaSpeed();
+                var resultLabel=B<TextBlock>("CpaMotionResult");
+                try {
+                    string path=Path.Combine(CodexConnection.Home(),"config.toml");
+                    string config=File.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0 ? File.ReadAllText(path) : "";
+                    resultLabel.Text=CodexConnection.MotionHint(config,SystemParameters.ClientAreaAnimation);
+                } catch(SystemException) {resultLabel.Text="无法读取动效设置，请在 Codex 外观设置中检查。";}
+            };
+            var check=B<Button>("CpaNetworkCheck");
+            var result=B<TextBlock>("CpaNetworkResult");
+            result.Text="仅检测服务入口，不发送密钥或聊天内容。";
+            check.Click+=async delegate {
+                check.IsEnabled=false;
+                try {
+                    string origin=ServiceEndpoint.Current;
+                    if(String.IsNullOrEmpty(origin)){result.Text="请先设置 CPA 服务地址。";return;}
+                    result.Text="正在进行三次健康检查…";
+                    var handler=ServiceEndpoint.CreateHttpHandler();
+                    string route=handler.UseProxy?"跟随系统代理":"不使用系统代理";
+                    string summary=await Task.Run(async delegate {return CpaNetwork.TunnelHint()+"\n"+await CpaNetwork.CheckAsync(origin,handler);});
+                    result.Text=route+" · "+summary;
+                } catch(SystemException) { result.Text="检测未完成，请核对服务地址和网络设置。"; }
+                finally {check.IsEnabled=true;}
+            };
+        }
         B<TextBlock>("SettingsVersionText").Text="当前版本 v"+UiFonts.AppVersion;
         B<TextBlock>("UpdateStatusText").Text="点击右侧检查最新版本";
         B<TextBlock>("CockpitPathHint").MouseLeftButtonUp+=delegate {OpenCodexHomeFolder();};
@@ -1659,8 +1689,36 @@ internal sealed class QuotaPopup : Window
         historyStatus.SetResourceReference(TextBlock.ForegroundProperty,fgKey);
         historyStatus.Visibility=visibility;
     }
+    private CodexConnection.SpeedView speedView;
+    private void RefreshCpaSpeed(bool apply=false)
+    {
+        if(!Brand.CpaOnly)return;
+        var panel=B<StackPanel>("CpaSpeedPanel");
+        if(!panel.IsVisible || !panel.IsEnabled){speedView=null;return;}
+        var toggle=B<CheckBox>("CpaFastSetting");
+        var status=B<TextBlock>("CpaSpeedStatus");
+        bool enable=toggle.IsChecked==true;
+        toggle.IsEnabled=false;
+        toggle.IsChecked=false;
+        try {
+            string endpoint=QuotaApi.BaseUrl;
+            if(String.IsNullOrEmpty(endpoint)){status.Text="请先连接 CPA。";return;}
+            var connection=new CodexConnection(CodexConnection.Home(),endpoint);
+            if(apply)connection.SetSpeed(speedView,enable);
+            speedView=connection.ReadSpeed();
+            toggle.IsChecked=speedView.Enabled;
+            toggle.IsEnabled=speedView.Supported || speedView.Enabled;
+            status.Text=(apply?"已保存 · 重启 Codex 生效\n":"")+speedView.Message;
+        } catch(CodexSetupException ex) {status.Text=ex.Message;}
+        catch(SystemException) {status.Text="无法确认速度设置，请检查模型目录后重试。";}
+    }
+
     internal void SetCodexBusy(bool value)
     {
+        if(Brand.CpaOnly) {
+            B<StackPanel>("CpaSpeedPanel").IsEnabled=!value;
+            RefreshCpaSpeed();
+        }
         foreach(string name in new[]{"TeamSetupButton","OfficialCodexButton","OfficialDeviceLoginButton","AddOfficialAccountButton","RemoveOfficialAccountButton","CodexHistoryButton",
             "OpenLegacyHistory","OpenIndependentChat","CopyLegacyHistory","RecoverHistory","RebindDevice","OpenTeamCli","OpenDefaultCodex",
             "CockpitRetryButton","CockpitRebindButton","CockpitRecoverButton"})
@@ -1720,6 +1778,7 @@ internal sealed class QuotaPopup : Window
     internal void SetCatalogStatus(string text)
     {
         if(!Brand.CpaOnly)return;
+        RefreshCpaSpeed();
         var label=B<TextBlock>("CpaSetupSub");
         label.Text=text==null?"使用 CPA 密钥一键配置":text.Split('\n')[0];
         label.ToolTip=text;
@@ -1916,7 +1975,7 @@ internal sealed class QuotaPopup : Window
         if(ledger==null)B<Border>("HeroAmbientGlow").SetResourceReference(Border.BackgroundProperty,"HeroGlowAccent");
         B<Grid>("Metrics").Visibility=empty||!a.supported||personal?Visibility.Collapsed:Visibility.Visible;
         B<TextBlock>("UnavailableHint").Visibility=!empty&&(!a.supported||!AccountPresentation.Usable(a))?Visibility.Visible:Visibility.Collapsed;
-        B<TextBlock>("UnavailableHint").Text=!empty&&!a.supported?"此账号暂不支持额度查询":"上方为最近记录，账号当前不参与调用。";
+        B<TextBlock>("UnavailableHint").Text=empty?"":AccountPresentation.UnavailableHint(a);
         string updated=empty?(paused?"Codex 启动后自动更新":sourceConnected?"正在同步额度":"尚未连接"):AccountPresentation.Updated(a.lastSuccessAt);
         var updatedText=B<TextBlock>("UpdatedText");
         updatedText.Text=compact?updated.Replace("额度更新于 ","更新于 "):updated;
@@ -1924,6 +1983,7 @@ internal sealed class QuotaPopup : Window
         string cache=empty?"":AccountPresentation.CacheState(a);
         if(!empty&&a.personalQuota&&cache.Length==0&&ledger==null)cache=a.quotaNote??"";
         bool warning=cache.Length>0;
+        if(!empty&&!warning&&ledger==null)cache=AccountPresentation.TrialNote(a);
         var cacheNote=B<TextBlock>("CacheNote");
         Grid.SetColumnSpan(cacheNote,compact?2:1);
         cacheNote.Text=cache;
@@ -1936,7 +1996,7 @@ internal sealed class QuotaPopup : Window
         if(!empty){
             B<StackPanel>("FiveMetric").Visibility=a.fiveHour==null?Visibility.Collapsed:Visibility.Visible;
             B<Grid>("Metrics").RowDefinitions[1].Height=new GridLength(a.fiveHour==null?0:metricsGap);
-            B<TextBlock>("WeekTitle").Text=personal?"本周期剩余":"周额度";
+            B<TextBlock>("WeekTitle").Text=personal?"本周期剩余":string.IsNullOrEmpty(a.trialGuard)?"周额度":"共享周剩余";
             Metric("Five",a,a.fiveHour);Metric("Week",a,a.weekly);
         }
         RenderOthers();

@@ -77,6 +77,8 @@ internal sealed partial class CodexConnection
         if(item.supports_parallel_tool_calls.HasValue)entry["supports_parallel_tool_calls"]=item.supports_parallel_tool_calls.Value;
         if(item.supports_reasoning_summaries.HasValue)entry["supports_reasoning_summaries"]=item.supports_reasoning_summaries.Value;
         if(item.support_verbosity.HasValue)entry["support_verbosity"]=item.support_verbosity.Value;
+        if(item.service_tiers!=null)entry["service_tiers"]=item.service_tiers;
+        if(item.additional_speed_tiers!=null)entry["additional_speed_tiers"]=item.additional_speed_tiers;
         if(item.experimental_supported_tools!=null)entry["experimental_supported_tools"]=item.experimental_supported_tools;
         return source;
     }
@@ -84,11 +86,13 @@ internal sealed partial class CodexConnection
     internal sealed class Selection
     {
         internal string Model, Effort, Maximum;
+        internal bool SupportsFast;
         internal readonly Dictionary<string,string> Sources=new Dictionary<string,string>();
         internal string Choose(List<Dictionary<string,object>> items,string first)
         {
             var entry=items.FirstOrDefault(x=>Equals(x["slug"],Model)) ?? items.First(x=>Equals(x["slug"],first));
             Model=(string)entry["slug"];
+            SupportsFast=HasPriority(entry);
             var levels=(Level[])entry["supported_reasoning_levels"];
             if(!levels.Any(l=>l.effort==Effort))Effort=(string)entry["default_reasoning_level"];
             Maximum=levels.OrderByDescending(l=>Array.IndexOf(Efforts,l.effort)).First().effort;
@@ -121,6 +125,8 @@ internal sealed partial class CodexConnection
         NormalizeCatalog(json,cache,out model,out result,selection);
         selectedModel=model;
         originalProfile=current;
+        Fast=selection.SupportsFast && saved.EndsWith(FastMarker+model+"\n",StringComparison.Ordinal)
+            && !FastDisabled(current) && (!OwnProfile(current) || CodexDefaultProfile.RootSetting(current,"service_tier")=="priority");
         Effort=selection.Effort;
         CatalogSource=selection.Sources[model];
         if(CatalogSource!="官方缓存" && saved.Contains(CatalogMarker+"官方缓存") &&
@@ -145,7 +151,11 @@ internal sealed partial class CodexConnection
             throw new CodexSetupException("配置已变更，已停止同步。");
         bool update=CodexDefaultProfile.RootSetting(originalProfile,"model")!=selectedModel ||
             CodexDefaultProfile.RootSetting(originalProfile,"model_reasoning_effort")!=Effort;
-        if(update)WriteAtomically(path,CodexDefaultProfile.WithSelection(originalProfile,selectedModel,Effort));
+        string next=update?CodexDefaultProfile.WithSelection(originalProfile,selectedModel,Effort):originalProfile;
+        if(CodexDefaultProfile.RootSetting(next,"service_tier")!=(Fast?"priority":"default"))
+            next=CodexDefaultProfile.WithSpeed(next,Fast);
+        update=next!=originalProfile;
+        if(update)WriteAtomically(path,next);
         try { save(); Changed|=update; }
         catch { if(update)WriteAtomically(path,originalProfile); throw; }
     }

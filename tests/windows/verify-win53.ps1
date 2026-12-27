@@ -11,7 +11,7 @@ $references = @('System','System.Core','System.Drawing','System.Windows.Forms','
 $references += "/reference:$framework/System.Net.Http.dll"
 $references += @('UIAutomationClient','UIAutomationTypes','WindowsBase','PresentationFramework',
     'PresentationCore','WindowsFormsIntegration') | ForEach-Object { "/reference:$framework/WPF/$_.dll" }
-foreach ($test in 'CpaCatalogTest','ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
+foreach ($test in 'CpaNetworkTest','CpaCatalogTest','ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
     $output = Join-Path $out "$test.exe"
     $testSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "$test.cs")).FullName
     $defines = @()

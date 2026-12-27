@@ -77,7 +77,7 @@ internal sealed class CpaTransport : IDisposable
         }
     }
 
-    private static string Failure(Exception error,out bool blocked)
+    internal static string Failure(Exception error,out bool blocked)
     {
         blocked=false;
         if(error is OperationCanceledException)return "请求超时";

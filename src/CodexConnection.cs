@@ -187,6 +187,8 @@ internal sealed partial class CodexConnection
         public bool? supports_parallel_tool_calls {get;set;}
         public bool? supports_reasoning_summaries {get;set;}
         public bool? support_verbosity {get;set;}
+        public SpeedTier[] service_tiers {get;set;}
+        public string[] additional_speed_tiers {get;set;}
         public string[] experimental_supported_tools {get;set;}
         public string default_reasoning_level {get;set;}
         public Level[] supported_reasoning_levels {get;set;}
@@ -533,6 +535,7 @@ internal sealed partial class CodexConnection
             (remoteCatalog?"\nmodel_catalog_url = "+serializer.Serialize(origin+"/v1/models"):"")+
             "\nenv_key = \"SUB2_CODEX_API_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\nrequires_openai_auth = false"+
             "\n\n[shell_environment_policy]\nexclude = [\"SUB2_CODEX_API_KEY\", \"CODEX_API_KEY\", \"OPENAI_API_KEY\", \"SWITCHBOX_MODEL_KEY\"]\n";
+        if(Brand.CpaOnly && Fast)toml+=FastMarker+model+"\n";
         bool newProfile=!File.Exists(config);
         bool wroteCatalog=false;
         string previousCatalog=File.Exists(catalog)?File.ReadAllText(catalog):null;

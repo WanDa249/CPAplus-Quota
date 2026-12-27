@@ -115,6 +115,12 @@ internal static class CpaCatalogTest
             return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)Code){Content=content});
         }
     }
+    private static void DeleteTestChild(string path)
+    {
+        Check(SpinWait.SpinUntil(delegate {
+            try {File.Delete(path);return true;} catch(UnauthorizedAccessException){return false;} catch(IOException){return false;}
+        },5000),"Test child file still locked: "+Path.GetFileName(path));
+    }
     private static void TestUpdate(string home)
     {
         var release=new CpaPublicRelease {AssetName="app.exe",DownloadUrl="https://github.com/example/app.exe"};
@@ -158,14 +164,73 @@ internal static class CpaCatalogTest
             catch(IOException) {failed=true;}
             if(mode!="ready") {
                 Check(failed && File.ReadAllText(old)=="installed" && Directory.GetFiles(home,"app.exe.old*").Length==0,"Restore after "+mode);
-                File.Delete(staged);
+                DeleteTestChild(staged);
             } else Check(!failed && new FileInfo(old).Length>1000,"Confirmed new child");
         }
-        Check(SpinWait.SpinUntil(delegate {
-            try {File.Delete(old);return true;} catch(UnauthorizedAccessException){return false;} catch(IOException){return false;}
-        },5000),"Ready child did not finish");
+        DeleteTestChild(old);
         Environment.SetEnvironmentVariable("QUOTA_TEST_HANDOFF",null);
         Console.WriteLine("PASS updater retries, rejections, failed launch, early exit, timeout rollback and ready signal");
+    }
+    private static void TestSpeed(string dir)
+    {
+        const string origin="https://speed.example.invalid";
+        var conn=new CodexConnection(dir,origin);
+        string path=Path.Combine(dir,"config.toml"),catalog=Path.Combine(dir,"sub2-team.models.json");
+        string official="service_tier = 'priority' # keep\n[features]\nfast_mode = true\n[desktop]\nreduced-motion-preference = 'on'\n[profiles.other]\nservice_tier = 'flex'\n";
+        string standard=CodexDefaultProfile.Team(official,Astra,origin+"/v1",false,catalog);
+        Check(CodexDefaultProfile.RootSetting(standard,"service_tier")=="default","never inherit official priority");
+        File.WriteAllText(path,standard);
+        string fast="{\"data\":[{\"id\":\"gpt-6.3-astra\",\"service_tiers\":[{\"id\":\"priority\",\"name\":\"Fast\",\"description\":\"higher usage\"}]}]}";
+        Sync(conn,fast);
+        Check(!conn.Fast && conn.ReadSpeed().Supported,"default off, explicit priority supported");
+        var view=conn.ReadSpeed();
+        File.AppendAllText(path,"# external edit\n");
+        bool rejected=false;
+        try {conn.SetSpeed(view,true);} catch(CodexSetupException){rejected=true;}
+        Check(rejected && File.ReadAllText(path).EndsWith("# external edit\n"),"stale view must not overwrite config");
+        conn.SetSpeed(conn.ReadSpeed(),true);
+        string active=File.ReadAllText(path);
+        Check(CodexDefaultProfile.RootSetting(active,"service_tier")=="priority" && active.Contains("service_tier = 'flex'"),"only change root speed");
+        Check(new CodexConnection(dir,origin).ReadSpeed().Enabled,"remember after restart");
+        conn.RememberSelection();
+        string restored=CodexDefaultProfile.Official(active);
+        Check(restored.Contains("service_tier = 'priority' # keep") && !restored.Contains("# CPA original") && restored.Contains("service_tier = 'flex'"),"restore official and preserve nested profile");
+        File.WriteAllText(path,restored);
+        Check(!conn.ReadSpeed().Supported && !new CodexConnection(dir,"https://else.example.invalid").ReadSpeed().Supported,"no edits outside managed CPA");
+        Sync(conn,fast);
+        Check(conn.Fast,"restore managed preference after official");
+        File.WriteAllText(path,CodexDefaultProfile.Team(restored,Astra,origin+"/v1",false,catalog,fast:conn.Fast));
+        conn.SetSpeed(conn.ReadSpeed(),false);
+        Check(!conn.ReadSpeed().Enabled && CodexDefaultProfile.RootSetting(File.ReadAllText(path),"service_tier")=="default","disable speed");
+        conn.SetSpeed(conn.ReadSpeed(),true);
+        Sync(conn,Data);
+        conn.CommitActive(delegate {});
+        Check(!conn.Fast && !conn.ReadSpeed().Supported && !conn.ReadSpeed().Enabled,"remove unsupported tier");
+        rejected=false;
+        try {conn.SetSpeed(conn.ReadSpeed(),true);} catch(CodexSetupException){rejected=true;}
+        Check(rejected && !conn.ReadSpeed().Enabled,"unknown capability denied");
+        Check(CodexDefaultProfile.RootSetting(CodexDefaultProfile.Official(CodexDefaultProfile.Team("",Astra,origin+"/v1",false,catalog,fast:true)),"service_tier")==null,"restore absent tier");
+        string cache=Path.Combine(dir,"models_cache.json");
+        File.WriteAllText(cache,"{\"models\":[{\"slug\":\"gpt-6.3-astra\",\"service_tiers\":[{\"id\":\"priority\",\"name\":\"Fast\",\"description\":\"higher usage\"}]}]}");
+        Sync(conn,Data);
+        Check(conn.ReadSpeed().Supported && !conn.Fast,"official tier without server override, not automatically re-enabled");
+        File.WriteAllText(path,standard.Replace("fast_mode = true","fast_mode = false"));
+        Check(!conn.ReadSpeed().Supported,"respect explicit feature opt-out");
+        File.WriteAllText(path,standard);
+        Sync(conn,"{\"models\":[{\"slug\":\"gpt-6.3-astra\",\"service_tiers\":[]}]}");
+        Check(!conn.ReadSpeed().Supported,"explicit empty tier list beats cache");
+        File.WriteAllText(path,standard);
+        Sync(conn,fast);
+        string profilePath=Path.Combine(dir,"sub2-team.config.toml");
+        File.SetAttributes(profilePath,FileAttributes.ReadOnly);
+        bool failed=false;
+        try {conn.SetSpeed(conn.ReadSpeed(),true);}
+        catch(IOException){failed=true;}
+        catch(UnauthorizedAccessException){failed=true;}
+        finally {File.SetAttributes(profilePath,FileAttributes.Normal);}
+        Check(failed && File.ReadAllText(path)==standard && !conn.ReadSpeed().Enabled,"roll back when managed profile write fails");
+        Check(CodexConnection.MotionHint(standard,true).Contains("已开启") && CodexConnection.MotionHint("",false).Contains("Windows 动画已关闭"),"motion settings");
+        Console.WriteLine("PASS speed: opt-in, stale writes, restart, fallback, isolation, motion");
     }
     public static void Main(string[] args)
     {
@@ -179,7 +244,15 @@ internal static class CpaCatalogTest
         Directory.CreateDirectory(home);
         try {
             string networkHome=Directory.CreateDirectory(Path.Combine(home,"transport")).FullName;
+            TestSpeed(Directory.CreateDirectory(Path.Combine(home,"speed")).FullName);
             TestChannels(networkHome);
+            var weeklyTrial=new QuotaAccount{supported=true,weekly=new QuotaWindow{remainingPercent=35}};
+            Check(AccountPresentation.TrialNote(weeklyTrial)=="" && AccountPresentation.QuotaParts(weeklyTrial,true)[0]=="周35%","legacy quota");
+            weeklyTrial.trialGuard="critical";weeklyTrial.trialUsedPercent=24;weeklyTrial.trialLimitPercent=20;
+            Check(AccountPresentation.TrialNote(weeklyTrial)=="个人已用 24% / 上限 20%" && AccountPresentation.QuotaParts(weeklyTrial,true)[0]=="共享周35%" && AccountPresentation.UnavailableHint(weeklyTrial).Contains("核账"),"weekly trial cap");
+            weeklyTrial.trialGuard="protected";
+            Check(AccountPresentation.UnavailableHint(weeklyTrial).Contains("余量不足"),"preventive guard");
+            Console.WriteLine("PASS weekly guard, personal usage and shared remaining quota");
             TestUpdate(Directory.CreateDirectory(Path.Combine(home,"updates")).FullName);
             string model, json, cache=Path.Combine(home,"models_cache.json");
             CodexConnection.NormalizeCatalog(Data, cache, out model, out json);

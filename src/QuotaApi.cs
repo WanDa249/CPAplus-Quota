@@ -30,6 +30,9 @@ internal sealed class QuotaAccount
     public string lastAttemptAt { get; set; }
     public QuotaWindow fiveHour { get; set; }
     public QuotaWindow weekly { get; set; }
+    public string trialGuard { get; set; }
+    public double trialUsedPercent { get; set; }
+    public int trialLimitPercent { get; set; }
     internal bool personalQuota;
     internal string quotaPeriod;
     internal string quotaNote;
