@@ -14,7 +14,16 @@ $references += @('UIAutomationClient','UIAutomationTypes','WindowsBase','Present
 foreach ($test in 'CpaCatalogTest','ModelCatalogRegressionTest','WindowsAppsAccessRegressionTest','TaskbarSpaceRegressionTest','MemberSessionRegressionTest','CodexLegacyRegressionTest') {
     $output = Join-Path $out "$test.exe"
     $testSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "$test.cs")).FullName
-    $defines = if ($test -eq 'CpaCatalogTest') {'/define:CPA_BRAND'} else { @() }
+    $defines = @()
+    if ($test -eq 'CpaCatalogTest') {
+        # The updater's User-Agent reads UiFonts.AppVersion. Use a fresh font cache, never the installed app's.
+        $env:QUOTA_FIXTURE_ID = [guid]::NewGuid().ToString('N')
+        $defines = @('/define:CPA_BRAND','/define:QUOTA_FIXTURE')
+        foreach ($font in 'SourceHanSansCN-Regular.otf','SourceHanSansCN-Medium.otf','LICENSE.txt') {
+            $defines += "/resource:$root\assets\fonts\$font,BundledFonts.$font"
+        }
+        $defines += "/resource:$root\THIRD_PARTY_NOTICES.md,BundledFonts.THIRD_PARTY_NOTICES-v0.1.3-beta.txt"
+    }
     & "$framework/csc.exe" $defines /nologo /target:exe /platform:x64 /codepage:65001 "/main:$test" "/out:$output" $references $sources $testSource
     if ($LASTEXITCODE -ne 0) { throw "$test compilation failed ($LASTEXITCODE)" }
     if ($test -eq 'CodexLegacyRegressionTest') {
