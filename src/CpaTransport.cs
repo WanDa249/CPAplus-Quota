@@ -1,0 +1,156 @@
+using System;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Only the two idempotent CPA reads may change channels. Never replay writes.
+internal sealed class CpaTransport : IDisposable
+{
+    private readonly HttpClient primary, native;
+    private readonly bool systemProxy;
+    private static readonly object gate=new object();
+    private static string preferredOrigin;
+    private static DateTime preferNativeUntil;
+    internal string LastRead {get;private set;}
+
+    internal CpaTransport(HttpMessageHandler handler=null,HttpMessageHandler alternate=null)
+    {
+        if(handler==null) {
+            var standard=ServiceEndpoint.CreateHttpHandler();
+            systemProxy=standard.UseProxy;
+            handler=standard;
+            if(Brand.CpaOnly)alternate=new WinHttpReadHandler(systemProxy);
+        }
+        primary=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(125),MaxResponseContentBufferSize=8*1024*1024};
+        if(Brand.CpaOnly && alternate!=null)
+            native=new HttpClient(alternate,alternate!=handler){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024};
+    }
+
+    internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel,Action<string> progress=null)
+    {
+        LastRead=null;
+        var uri=request.RequestUri;
+        bool models=uri.AbsolutePath=="/v1/models";
+        if(request.Method!=HttpMethod.Get || (!models && uri.AbsolutePath!="/v1/me/quotas"))
+            return await primary.SendAsync(request,cancel);
+        string scope=uri.GetLeftPart(UriPartial.Authority)+(systemProxy?"/system":"/direct");
+        bool useNative;
+        lock(gate)useNative=native!=null && preferredOrigin==scope && DateTime.UtcNow<preferNativeUntil;
+        string history="";
+        for(int attempt=0;;attempt++) {
+            cancel.ThrowIfCancellationRequested();
+            string name=useNative?"WinHTTP":".NET";
+            var clock=Stopwatch.StartNew();
+            using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            using(var get=new HttpRequestMessage(HttpMethod.Get,uri)) {
+                foreach(var header in request.Headers)get.Headers.Add(header.Key,header.Value);
+                deadline.CancelAfter(TimeSpan.FromSeconds(models?15:8));
+                HttpResponseMessage response;
+                try {
+                    response=await (useNative?native:primary).SendAsync(get,deadline.Token);
+                } catch(Exception error) {
+                    cancel.ThrowIfCancellationRequested();
+                    if(!(error is OperationCanceledException || error is HttpRequestException))throw;
+                    bool blocked;
+                    string reason=Failure(error,out blocked);
+                    LastRead=history+name+" "+clock.ElapsedMilliseconds+" ms · "+reason;
+                    bool retry=!blocked && attempt==0 && native!=null;
+                    if(progress!=null)progress(LastRead+(retry?"，改用 "+(useNative?".NET":"WinHTTP")+"（2/2）":""));
+                    if(!retry)throw;
+                    history=LastRead+" → ";
+                    useNative=!useNative;
+                    continue;
+                }
+                if(cancel.IsCancellationRequested) { response.Dispose(); cancel.ThrowIfCancellationRequested(); }
+                LastRead=history+name+" "+clock.ElapsedMilliseconds+" ms · HTTP "+(int)response.StatusCode;
+                if(progress!=null)progress(LastRead);
+                if(native!=null && response.IsSuccessStatusCode)lock(gate) {
+                    if(useNative) {preferredOrigin=scope;preferNativeUntil=DateTime.UtcNow.AddMinutes(10);}
+                    else if(preferredOrigin==scope)preferredOrigin=null;
+                }
+                return response;
+            }
+        }
+    }
+
+    private static string Failure(Exception error,out bool blocked)
+    {
+        blocked=false;
+        if(error is OperationCanceledException)return "请求超时";
+        string reason="网络连接失败";
+        for(Exception e=error;e!=null;e=e.InnerException) {
+            var web=e as WebException;
+            if(e is AuthenticationException || (web!=null && web.Status==WebExceptionStatus.TrustFailure)) {
+                blocked=true;return "TLS 证书校验失败";
+            }
+            if(e is COMException) {
+                int code=e.HResult & 65535;
+                blocked=code==12175 || code==12037 || code==12038 || code==12045 || code==12057 || code==12170 || code==12179;
+                return (blocked?"证书校验失败 ":"WinHTTP 错误 ")+code;
+            }
+            if(web!=null)reason=web.Status.ToString();
+        }
+        return reason;
+    }
+
+    public void Dispose() { primary.Dispose(); if(native!=null)native.Dispose(); }
+}
+
+// Keep Bearer headers inside the process. WinHTTP uses a fresh request, not a child process.
+internal sealed class WinHttpReadHandler : HttpMessageHandler
+{
+    private readonly bool systemProxy;
+    internal WinHttpReadHandler(bool systemProxy) { this.systemProxy=systemProxy; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken token)
+    {
+        var uri=message.RequestUri;
+        if(message.Method!=HttpMethod.Get || uri.Scheme!=Uri.UriSchemeHttps || uri.UserInfo.Length!=0 ||
+           (uri.AbsolutePath!="/v1/models" && uri.AbsolutePath!="/v1/me/quotas"))
+            throw new InvalidOperationException("Expected a CPA HTTPS read.");
+        return Task.Run(()=>Read(message,token),token);
+    }
+
+    private HttpResponseMessage Read(HttpRequestMessage message,CancellationToken token)
+    {
+        dynamic http=null;
+        try {
+            var uri=message.RequestUri;
+            var proxy=systemProxy?WebRequest.DefaultWebProxy:null;
+            var route=proxy==null?null:proxy.GetProxy(uri);
+            token.ThrowIfCancellationRequested();
+            http=Activator.CreateInstance(Type.GetTypeFromProgID("WinHttp.WinHttpRequest.5.1",true));
+            http.Open("GET",uri.AbsoluteUri,true);
+            http.Option[6]=false; // EnableRedirects
+            http.Option[4]=0;     // SslErrorIgnoreFlags
+            http.Option[18]=true; // EnableCertificateRevocationCheck
+            http.SetAutoLogonPolicy(2); // Never send Windows logon credentials.
+            if(route==null || route==uri)http.SetProxy(1);
+            else if(route.Scheme==Uri.UriSchemeHttp && route.UserInfo.Length==0)http.SetProxy(2,route.Authority);
+            else throw new HttpRequestException("Unsupported proxy configuration.");
+            http.SetTimeouts(5000,5000,5000,15000);
+            foreach(var header in message.Headers)http.SetRequestHeader(header.Key,String.Join(", ",header.Value));
+            token.ThrowIfCancellationRequested();
+            http.Send();
+            while(!http.WaitForResponse(1)) {
+                if(token.IsCancellationRequested) {http.Abort();token.ThrowIfCancellationRequested();}
+            }
+            token.ThrowIfCancellationRequested();
+            var status=(HttpStatusCode)(int)http.Status;
+            var bytes=(byte[])http.ResponseBody;
+            return new HttpResponseMessage(status){Content=new ByteArrayContent(bytes??new byte[0])};
+        } catch(COMException error) {
+            if((error.ErrorCode & 65535)==12002)throw new TaskCanceledException("WinHTTP timeout");
+            throw new HttpRequestException("WinHTTP request failed",error);
+        } catch(Exception error) {
+            if(error is OperationCanceledException || error is HttpRequestException)throw;
+            throw new HttpRequestException("WinHTTP unavailable",error);
+        } finally {
+            if((object)http!=null)Marshal.FinalReleaseComObject((object)http);
+        }
+    }
+}

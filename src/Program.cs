@@ -1103,7 +1103,7 @@ internal sealed class TrayContext : ApplicationContext
             string home=CodexConnection.Home();
             var connection=new CodexConnection(home,origin);
             if(cockpit!=null) {
-                connection.CatalogRetry=detail=>cockpit.UpdateActiveDetail("catalog",detail);
+                connection.CatalogProgress=detail=>cockpit.UpdateActiveDetail("catalog",detail);
                 cockpit.CompleteStep("auth","已识别 CPA 服务与 API Key");
                 cockpit.StartStep("catalog","正在扫描本机 Codex 应用与 CLI…");
             }
@@ -1438,7 +1438,11 @@ internal sealed class TrayContext : ApplicationContext
             form.ShowAccounts(data,strip.SelectedAlias);
             SyncCodexRunMode();
             if(Brand.CpaOnly)SyncCpaCatalog(manual);
-            if(manual)form.SetReadFeedback(useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data));
+            if(manual) {
+                string feedback=useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data);
+                if(Brand.CpaOnly && api.LastRead!=null && api.LastRead.Contains("WinHTTP"))feedback+=" "+api.LastRead;
+                form.SetReadFeedback(feedback);
+            }
             tray.Text = TruncateTray((useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号")+ModeTraySuffix());
             if((DateTimeOffset.UtcNow-lastUpdateCheckAt)>=TimeSpan.FromHours(6)){var _=CheckForUpdatesAsync(false);}
         }
@@ -1480,8 +1484,9 @@ internal sealed class TrayContext : ApplicationContext
         if (!exiting && generation == version) {
             string message=timeout?"查询超时":"暂时无法连接";
             bool retained=strip.CurrentData!=null;strip.UpdateData(strip.CurrentData,message);
+            tray.Text=TruncateTray(SourceLabel+" · "+message);
+            if(Brand.CpaOnly && !String.IsNullOrEmpty(api.LastRead))message+="（"+api.LastRead+"）";
             form.SetStatus(message+(retained?"，显示上次结果；将自动重试。":"，将自动重试。"),true);
-            tray.Text=SourceLabel+" · "+message;
         }
     }
 

@@ -59,14 +59,14 @@ internal sealed class QuotaAuthException : Exception
 internal sealed class QuotaApi : IDisposable
 {
     internal static string BaseUrl {get{return ServiceEndpoint.Current??"";}}
-    private readonly HttpClient client;
+    private readonly CpaTransport client;
+    internal string LastRead {get{return client.LastRead;}}
     private readonly string origin = BaseUrl;
 
     internal QuotaApi()
     {
         // Keep credentials on the configured HTTPS origin; honor system proxy setting with normal TLS validation.
-        client = new HttpClient(ServiceEndpoint.CreateHttpHandler());
-        client.Timeout = TimeSpan.FromSeconds(125);
+        client = new CpaTransport();
     }
 
     internal static bool IsValidKey(string key)
@@ -76,14 +76,13 @@ internal sealed class QuotaApi : IDisposable
         return true;
     }
 
-    internal QuotaApi(HttpMessageHandler handler, string serverOrigin)
+    internal QuotaApi(HttpMessageHandler handler, string serverOrigin, HttpMessageHandler alternate=null)
     {
         var uri = new Uri(serverOrigin, UriKind.Absolute);
         if(uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
             throw new ArgumentException("HTTPS origin required.");
         origin = uri.GetLeftPart(UriPartial.Authority);
-        client = new HttpClient(handler);
-        client.Timeout = TimeSpan.FromSeconds(125);
+        client = new CpaTransport(handler,alternate);
     }
 
     internal Task<QuotaResult> ReadAsync(string key, CancellationToken cancellation)
@@ -112,7 +111,7 @@ internal sealed class QuotaApi : IDisposable
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
             using(var operation=CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
-            operation.CancelAfter(TimeSpan.FromSeconds(selection||alias==null?8:125));
+            if(selection)operation.CancelAfter(TimeSpan.FromSeconds(8));
             using (var response = await client.SendAsync(request, operation.Token))
             {
                 if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)

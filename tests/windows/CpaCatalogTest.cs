@@ -34,11 +34,77 @@ internal static class CpaCatalogTest
     {
         return conn.RefreshAsync("sk-test-synthetic-0000000000000000","0.180.0",reply,cancellation).GetAwaiter().GetResult();
     }
+    private sealed class Route : HttpMessageHandler
+    {
+        internal int Calls;
+        internal Exception Failure;
+        internal int Status=200;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken token)
+        {
+            Calls++;
+            Check(req.Headers.Authorization.Parameter=="synthetic-transport-key", "Keep request auth on the same origin");
+            if(Failure!=null)throw Failure;
+            string body="{\"accounts\":[]}";
+            if(req.RequestUri.AbsolutePath=="/v1/models") {
+                Check(req.Headers.Contains("X-CPA-Model-Capabilities") && req.RequestUri.Query.Contains("client_version="),"Keep catalog headers and query");
+                body=Data;
+            }
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)Status){Content=new StringContent(body)});
+        }
+    }
+    private static void TestChannels(string home)
+    {
+        const string key="synthetic-transport-key", origin="https://route.example.invalid";
+        var primary=new Route {Failure=new TaskCanceledException()}; var native=new Route();
+        using(var quota=new QuotaApi(primary,origin,native)) {
+            Check(quota.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult().accounts.Count==0 && primary.Calls==1 && native.Calls==1,"Read quotas over alternate channel");
+            Check(quota.LastRead.Contains("WinHTTP") && quota.LastRead.Contains("超时") && !quota.LastRead.Contains(key),"Safe route diagnostics");
+            var independent=new Route();
+            using(var other=new QuotaApi(independent,"https://elsewhere.example.invalid",new Route())) {
+                other.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult();
+                Check(independent.Calls==1,"Preference must not transfer across origins");
+            }
+            string trace="";
+            var catalog=new CodexConnection(home,origin){CatalogProgress=s=>trace+=s};
+            var model=catalog.FetchCatalogAsync(key,"0.180.0",new Route{Failure=new HttpRequestException()},CancellationToken.None,null,new Route()).GetAwaiter().GetResult();
+            Check(model==Astra && trace.Contains("WinHTTP") && !trace.Contains(".NET") && !trace.Contains(key),"Reuse quota success for model list");
+            primary.Failure=null; native.Failure=new HttpRequestException("synthetic-transport-key");
+            quota.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult();
+            Check(native.Calls==2 && primary.Calls==2 && !quota.LastRead.Contains(key),"Recover back to .NET without logging exception text");
+            primary.Failure=new HttpRequestException();
+            try {quota.RefreshAsync(key,"account",CancellationToken.None).GetAwaiter().GetResult(); throw new Exception("POST failure expected");} catch(HttpRequestException) {}
+            try {quota.SelectAccountAsync(key,null,CancellationToken.None).GetAwaiter().GetResult(); throw new Exception("PUT failure expected");} catch(HttpRequestException) {}
+            Check(primary.Calls==4 && native.Calls==2,"Never replay POST/PUT");
+        }
+        foreach(int status in new[]{302,401,403,429,503}) {
+            var denied=new Route {Status=status}; var other=new Route();
+            using(var quota=new QuotaApi(denied,origin,other)) {
+                try {quota.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult();throw new Exception("HTTP failure expected");}
+                catch(QuotaAuthException) {Check(status==401 || status==403,"Auth errors preserved");}
+                catch(HttpRequestException) {Check(status!=401 && status!=403,"Auth errors not masked");}
+                Check(denied.Calls==1 && other.Calls==0,"Never retry HTTP status "+status);
+            }
+        }
+        var failure=new Route {Failure=new HttpRequestException(key)};
+        var timeout=new Route {Failure=new TaskCanceledException()};
+        using(var quota=new QuotaApi(failure,origin,timeout)) {
+            try {quota.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult();throw new Exception("Timeout expected");} catch(OperationCanceledException) {}
+            Check(failure.Calls==1 && timeout.Calls==1 && quota.LastRead.Contains(".NET") && quota.LastRead.Contains("WinHTTP") && !quota.LastRead.Contains(key),"Both channels failed, stop safely");
+        }
+        var tls=new Route {Failure=new HttpRequestException("certificate",new System.Security.Authentication.AuthenticationException())};
+        var unused=new Route();
+        using(var quota=new QuotaApi(tls,origin,unused)) {
+            try {quota.ReadAsync(key,CancellationToken.None).GetAwaiter().GetResult();throw new Exception("TLS failure expected");} catch(HttpRequestException) {}
+            Check(unused.Calls==0,"Never switch on failed certificate validation");
+        }
+    }
     public static void Main()
     {
         string home = Path.Combine(Path.GetTempPath(), "cpa-catalog-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(home);
         try {
+            string networkHome=Directory.CreateDirectory(Path.Combine(home,"transport")).FullName;
+            TestChannels(networkHome);
             string model, json, cache=Path.Combine(home,"models_cache.json");
             CodexConnection.NormalizeCatalog(Data, cache, out model, out json);
             var serializer=new JavaScriptSerializer();

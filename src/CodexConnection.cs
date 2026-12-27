@@ -27,7 +27,7 @@ internal sealed partial class CodexConnection
     private readonly string catalog;
     private readonly string home;
     private readonly string origin;
-    internal Action<string> CatalogRetry {get;set;}
+    internal Action<string> CatalogProgress {get;set;}
 
     internal CodexConnection(string directory, string origin)
     {
@@ -209,45 +209,33 @@ internal sealed partial class CodexConnection
 
     internal Task<string> RefreshAsync(string key, string version, CancellationToken cancellation)
     {
-        return RefreshAsync(key,version,ServiceEndpoint.CreateHttpHandler(),cancellation);
+        return FetchCatalogAsync(key,version,null,cancellation,null);
     }
 
-    internal async Task<string> RefreshAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation)
+    internal Task<string> RefreshAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation)
     {
-        return await FetchCatalogAsync(key,version,handler,cancellation,null);
+        return FetchCatalogAsync(key,version,handler,cancellation,null,handler);
     }
 
     internal Task<string> PrepareCatalogAsync(string key,string version,CancellationToken cancellation,Action<Action> deferWrite)
     {
-        return FetchCatalogAsync(key,version,ServiceEndpoint.CreateHttpHandler(),cancellation,deferWrite);
+        return FetchCatalogAsync(key,version,null,cancellation,deferWrite);
     }
 
-    private async Task<string> FetchCatalogAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation,Action<Action> deferWrite)
+    internal async Task<string> FetchCatalogAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation,Action<Action> deferWrite,HttpMessageHandler alternate=null)
     {
         if(!QuotaApi.IsValidKey(key)||!Regex.IsMatch(version,@"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z"))
             throw new ArgumentException("Invalid Codex connection values.");
         CheckOwnership();
         string json;
-        using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024}) {
-            for(int attempt=1;;attempt++) {
-                try {
-                    using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))){
-                        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
-                        if(Brand.CpaOnly) request.Headers.Add("X-CPA-Model-Capabilities","1");
-                        request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
-                        using(var reply=await client.SendAsync(request,cancellation)){
-                            json=await reply.Content.ReadAsStringAsync();
-                            if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
-                        }
-                    }
-                    break;
-                } catch(Exception error) {
-                    if(!Brand.CpaOnly || attempt!=1 || cancellation.IsCancellationRequested ||
-                       !(error is OperationCanceledException || error is HttpRequestException))throw;
-                    string reason=error is OperationCanceledException?"请求超时（15 秒）":"网络连接失败";
-                    if(CatalogRetry!=null)CatalogRetry("CPA 模型列表"+reason+"，正在自动重试（第 2/2 次）…");
-                }
-                await Task.Delay(500,cancellation);
+        using(var client=new CpaTransport(handler,alternate))
+        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))) {
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            if(Brand.CpaOnly)request.Headers.Add("X-CPA-Model-Capabilities","1");
+            request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
+            using(var reply=await client.SendAsync(request,cancellation,CatalogProgress)) {
+                json=await reply.Content.ReadAsStringAsync();
+                if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
             }
         }
         cancellation.ThrowIfCancellationRequested();
