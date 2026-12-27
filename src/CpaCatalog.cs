@@ -102,7 +102,7 @@ internal sealed partial class CodexConnection
 
     private bool OwnProfile(string toml)
     {
-        return CodexDefaultProfile.RootSetting(toml,"openai_base_url")==origin+"/v1" &&
+        return CpaRoutes.Owns(origin,CodexDefaultProfile.RootSetting(toml,"openai_base_url")) &&
             String.Equals(CodexDefaultProfile.RootSetting(toml,"model_catalog_json"),catalog,StringComparison.OrdinalIgnoreCase);
     }
 

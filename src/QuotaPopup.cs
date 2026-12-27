@@ -135,16 +135,25 @@ internal sealed class QuotaPopup : Window
             };
             var check=B<Button>("CpaNetworkCheck");
             var result=B<TextBlock>("CpaNetworkResult");
-            result.Text="仅检测服务入口，不发送密钥或聊天内容。";
+            result.Text=CpaRoutes.Alternate(ServiceEndpoint.Current)==null?"仅检测服务入口，不发送密钥或聊天内容。":
+                "自动选路已启用。切换 Codex 时可使用同一服务的备用入口，线路偏好保留 15 分钟。自检不发送密钥。";
             check.Click+=async delegate {
                 check.IsEnabled=false;
                 try {
                     string origin=ServiceEndpoint.Current;
                     if(String.IsNullOrEmpty(origin)){result.Text="请先设置 CPA 服务地址。";return;}
-                    result.Text="正在进行三次健康检查…";
+                    result.Text="正在检查线路可用性…";
                     var handler=ServiceEndpoint.CreateHttpHandler();
                     string route=handler.UseProxy?"跟随系统代理":"不使用系统代理";
-                    string summary=await Task.Run(async delegate {return CpaNetwork.TunnelHint()+"\n"+await CpaNetwork.CheckAsync(origin,handler);});
+                    string summary=await Task.Run(async delegate {
+                        string alt=CpaRoutes.Alternate(origin);
+                        if(alt==null)return CpaNetwork.TunnelHint()+"\n"+await CpaNetwork.CheckAsync(origin,handler);
+                        var other=ServiceEndpoint.CreateHttpHandler();
+                        bool backup=CpaRoutes.PreferAlternate(handler.UseProxy);
+                        var checks=await Task.WhenAll(CpaNetwork.CheckAsync(origin,handler),CpaNetwork.CheckAsync(alt,other));
+                        return CpaNetwork.TunnelHint()+"\n下次优先尝试"+(backup?"备用线路":"主线路")+
+                            "\n主线路 "+checks[0]+"\n备用线路 "+checks[1];
+                    });
                     result.Text=route+" · "+summary;
                 } catch(SystemException) { result.Text="检测未完成，请核对服务地址和网络设置。"; }
                 finally {check.IsEnabled=true;}

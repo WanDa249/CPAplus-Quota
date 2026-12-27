@@ -15,6 +15,7 @@ internal sealed class CpaTransport : IDisposable
     private static readonly object gate=new object();
     private static string preferredOrigin;
     private static DateTime preferNativeUntil;
+    internal string ReadOrigin {get;private set;}
     internal string LastRead {get;private set;}
 
     internal CpaTransport(HttpMessageHandler handler=null,HttpMessageHandler alternate=null)
@@ -33,10 +34,48 @@ internal sealed class CpaTransport : IDisposable
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel,Action<string> progress=null)
     {
         LastRead=null;
+        ReadOrigin=null;
         var uri=request.RequestUri;
         bool models=uri.AbsolutePath=="/v1/models";
         if(request.Method!=HttpMethod.Get || (!models && uri.AbsolutePath!="/v1/me/quotas"))
             return await primary.SendAsync(request,cancel);
+        string origin=uri.GetLeftPart(UriPartial.Authority);
+        string alternate=CpaRoutes.Alternate(origin);
+        if(alternate==null)return await ReadAsync(request,uri,true,cancel,progress);
+        bool backup=CpaRoutes.PreferAlternate(systemProxy);
+        for(int i=0;i<2;i++,backup=!backup) {
+            string selected=backup?alternate:origin;
+            string label=backup?"备用线路":"主线路";
+            if((models || backup || i>0) && !await CpaRoutes.Probe(primary,selected,cancel,progress,label))continue;
+            cancel.ThrowIfCancellationRequested();
+            HttpResponseMessage reply;
+            try {
+                // Reuse only the read path and query. Never accept a redirect target.
+                reply=await ReadAsync(request,new Uri(selected+uri.PathAndQuery),i==1,cancel,
+                    progress==null?null:(Action<string>)(s=>progress(label+" · "+s)));
+            } catch(Exception e) {
+                cancel.ThrowIfCancellationRequested();
+                if(i!=0 || !(e is OperationCanceledException || e is HttpRequestException))throw;
+                bool blocked;
+                Failure(e,out blocked);
+                if(blocked)throw;
+                continue;
+            }
+            if(i==0 && CpaRoutes.Transient((int)reply.StatusCode)) {reply.Dispose();continue;}
+            LastRead=label+" · "+LastRead;
+            if(reply.IsSuccessStatusCode) {
+                ReadOrigin=selected;
+                CpaRoutes.Remember(systemProxy,backup);
+            }
+            return reply;
+        }
+        LastRead="主备线路均无法连接，保留当前配置";
+        throw new HttpRequestException(LastRead);
+    }
+
+    private async Task<HttpResponseMessage> ReadAsync(HttpRequestMessage request,Uri uri,bool allowRetry,CancellationToken cancel,Action<string> progress)
+    {
+        bool models=uri.AbsolutePath=="/v1/models";
         string scope=uri.GetLeftPart(UriPartial.Authority)+(systemProxy?"/system":"/direct");
         bool useNative;
         lock(gate)useNative=native!=null && preferredOrigin==scope && DateTime.UtcNow<preferNativeUntil;
@@ -58,7 +97,7 @@ internal sealed class CpaTransport : IDisposable
                     bool blocked;
                     string reason=Failure(error,out blocked);
                     LastRead=history+name+" "+clock.ElapsedMilliseconds+" ms · "+reason;
-                    bool retry=!blocked && attempt==0 && native!=null;
+                    bool retry=allowRetry && !blocked && attempt==0 && native!=null;
                     if(progress!=null)progress(LastRead+(retry?"，改用 "+(useNative?".NET":"WinHTTP")+"（2/2）":""));
                     if(!retry)throw;
                     history=LastRead+" → ";

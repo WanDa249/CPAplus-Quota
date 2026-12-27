@@ -27,12 +27,14 @@ internal sealed partial class CodexConnection
     private readonly string catalog;
     private readonly string home;
     private readonly string origin;
+    internal string LaunchOrigin {get;private set;}
     internal Action<string> CatalogProgress {get;set;}
 
     internal CodexConnection(string directory, string origin)
     {
         home = Path.GetFullPath(directory);
         this.origin = ServiceEndpoint.Normalize(origin);
+        LaunchOrigin=this.origin;
         config = Path.Combine(home, Profile + ".config.toml");
         catalog = Path.Combine(home, Profile + ".models.json");
     }
@@ -238,6 +240,7 @@ internal sealed partial class CodexConnection
             using(var reply=await client.SendAsync(request,cancellation,CatalogProgress)) {
                 json=await reply.Content.ReadAsStringAsync();
                 if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
+                LaunchOrigin=client.ReadOrigin??origin;
             }
         }
         cancellation.ThrowIfCancellationRequested();

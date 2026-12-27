@@ -1158,7 +1158,8 @@ internal sealed class TrayContext : ApplicationContext
             string model=(useCockpit||action==CodexAction.Cli)?await connection.PrepareCatalogAsync(cpaKey,version,cancellation,write=>saveCatalog=write):
                 await connection.RefreshAsync(cpaKey,version,cancellation);
             cancellation.ThrowIfCancellationRequested();
-            if(useSub2||key!=cpaKey) {
+            origin=connection.LaunchOrigin;
+            if(useSub2||key!=cpaKey||QuotaApi.BaseUrl!=rawOrigin) {
                 form.SetCodexStatus(null);
                 if(cockpit!=null&&cockpit.State==SwitchRunState.Running)cockpit.CompleteCancelled("账号环境已变更，切换已停止。");
                 return;
@@ -1172,7 +1173,7 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
             var desktop=new CodexDesktop(home,exe,app,cpaKey,model,origin+"/v1",CodexConnection.SupportsRemoteCatalog(version));
-            if(cockpit!=null)cockpit.CompleteStep("catalog","已同步 CPA 模型（默认："+model+"）");
+            if(cockpit!=null)cockpit.CompleteStep("catalog","已同步 CPA 模型（默认："+model+"）"+(origin==rawOrigin?"":" · 备用线路"));
             if(action==CodexAction.ResumeWindow) {
                 if(cockpit!=null)cockpit.StartStep("quit","检查是否有运行中的 Codex 窗口…");
                 await desktop.OpenWithLocalHistory(text=>{
@@ -1469,7 +1470,7 @@ internal sealed class TrayContext : ApplicationContext
             if(Brand.CpaOnly)SyncCpaCatalog(manual);
             if(manual) {
                 string feedback=useSub2?"团队额度已更新。":AccountPresentation.RefreshFeedback(data);
-                if(Brand.CpaOnly && api.LastRead!=null && api.LastRead.Contains("WinHTTP"))feedback+=" "+api.LastRead;
+                if(Brand.CpaOnly && api.LastRead!=null && (api.LastRead.Contains("WinHTTP") || api.LastRead.Contains("备用线路")))feedback+=" "+api.LastRead;
                 form.SetReadFeedback(feedback);
             }
             tray.Text = TruncateTray((useSub2 ? Brand.QuotaTitle+" · 个人预算" : Brand.QuotaTitle+" · " + data.accounts.Count + " 个绑定账号")+ModeTraySuffix());
