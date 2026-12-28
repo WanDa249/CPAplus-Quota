@@ -102,9 +102,38 @@ public enum CodexIdentity {
         if refused { throw QuitFailure.refused }
         let deadline = Date().addingTimeInterval(max(0.5, timeoutSeconds))
         while Date() < deadline {
-            if targets.allSatisfy(\.isTerminated) { return }
+            if targets.allSatisfy(\.isTerminated) {
+                terminateLingeringBundledCLI(for: targets)
+                return
+            }
             try await Task.sleep(nanoseconds: 150_000_000)
         }
         guard targets.allSatisfy(\.isTerminated) else { throw QuitFailure.refused }
+        terminateLingeringBundledCLI(for: targets)
+    }
+
+    /// Terminate any lingering bundled `codex` helper processes owned by the just-exited Codex.app bundle.
+    private static func terminateLingeringBundledCLI(for apps: [NSRunningApplication]) {
+        let bundlePrefixes = apps.compactMap { $0.bundleURL?.resolvingSymlinksInPath().path }.map { $0 + "/" }
+        guard !bundlePrefixes.isEmpty else { return }
+        let proc = Process()
+        let out = Pipe()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-ax", "-o", "pid=,command="]
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let spaceIdx = trimmed.firstIndex(where: { $0.isWhitespace }),
+                  let pid = Int32(trimmed[..<spaceIdx]), pid > 1 else { continue }
+            let cmd = trimmed[spaceIdx...].trimmingCharacters(in: .whitespaces)
+            if bundlePrefixes.contains(where: { cmd.hasPrefix($0) && (cmd.contains("/codex") || cmd.contains("app-server")) }) {
+                _ = kill(pid, SIGTERM)
+            }
+        }
     }
 }

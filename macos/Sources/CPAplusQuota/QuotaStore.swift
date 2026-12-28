@@ -24,6 +24,8 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var updatingApp = false
     @Published private(set) var updateFallbackToWeb = false
     @Published private(set) var updateCheckMessage = ""
+    @Published private(set) var checkingNetwork = false
+    @Published private(set) var networkDiagnosticLines: [String] = []
     @Published private(set) var officialAccounts: [OfficialAccountSlot] = []
     private var lastUpdateCheckAt = Date.distantPast
     private var memberAPI: MemberAPI?
@@ -602,6 +604,24 @@ final class QuotaStore: ObservableObject {
                 self.updateFallbackToWeb = true
                 self.updateCheckMessage = error.localizedDescription
             }
+        }
+    }
+    func runNetworkSelfCheck() {
+        guard !memberMode, !checkingNetwork else { return }
+        let targetOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetOrigin.isEmpty else {
+            networkDiagnosticLines = ["请先填写服务地址"]
+            return
+        }
+        checkingNetwork = true
+        networkDiagnosticLines = ["正在匿名检测线路…"]
+        Task { [weak self] in
+            let checks = await CpaRoutes.diagnose(origin: targetOrigin)
+            guard let self else { return }
+            self.networkDiagnosticLines = checks.map { c in
+                "\(c.label)（\(c.origin)）：\(c.succeeded)/\(c.attempts) · \(c.detail)"
+            }
+            self.checkingNetwork = false
         }
     }
     func refresh() {

@@ -909,6 +909,25 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    Section("网络自检") {
+                        HStack {
+                            Text("匿名检测主备线路（不带密钥、不改系统代理）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(store.checkingNetwork ? "检测中…" : "运行自检") {
+                                store.runNetworkSelfCheck()
+                            }
+                            .controlSize(.small)
+                            .disabled(store.checkingNetwork || store.origin.isEmpty)
+                        }
+                        ForEach(Array(store.networkDiagnosticLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)

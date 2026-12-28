@@ -869,12 +869,14 @@ public struct CodexHistory {
         let catalog: Data
         let config: Data
         let auth: Data?
+        public let effectiveOrigin: String
 
-        public init(home: URL, catalog: Data, config: Data, auth: Data? = nil) {
+        public init(home: URL, catalog: Data, config: Data, auth: Data? = nil, effectiveOrigin: String = "") {
             self.home = home
             self.catalog = catalog
             self.config = config
             self.auth = auth
+            self.effectiveOrigin = effectiveOrigin
         }
 
         public func install() throws -> ConfigurationBackup {
@@ -962,21 +964,72 @@ public struct CodexHistory {
         guard let version = Self.catalogClientVersion(versionText) else {
             throw CodexIdentity.DesktopFailure.version
         }
-        var components = URLComponents(string: origin + "/v1/models")
-        components?.queryItems = [URLQueryItem(name: "client_version", value: version)]
-        guard let url = components?.url else { throw Failure.catalog }
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var query = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        query.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
-        query.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
-        let (catalog, response) = try await session.data(for: query)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard statusCode == 200 else {
-            throw Self.classifyCatalogFailure(status: statusCode, body: catalog)
+
+        let backup = CpaRoutes.alternate(for: origin)
+        var candidates: [String]
+        if let backup {
+            let preferred = CpaRoutes.preferredOrigin(for: origin)
+            candidates = preferred == backup ? [backup, origin] : [origin, backup]
+        } else {
+            candidates = [origin, origin]
+        }
+
+        var selectedOrigin = origin
+        var catalogData = Data()
+        var statusCode = 0
+        var lastError: Error?
+        var fetched = false
+        for (idx, candidate) in candidates.enumerated() {
+            if backup != nil {
+                let probe = await CpaRoutes.probe(origin: candidate, session: session)
+                if !probe.ok {
+                    if probe.detail == "证书校验失败" {
+                        throw Failure.catalog
+                    }
+                    continue
+                }
+            }
+            var components = URLComponents(string: candidate + "/v1/models")
+            components?.queryItems = [URLQueryItem(name: "client_version", value: version)]
+            guard let url = components?.url else { continue }
+            var query = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            query.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+            query.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            do {
+                let (data, response) = try await session.data(for: query)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 {
+                    catalogData = data
+                    statusCode = code
+                    selectedOrigin = candidate
+                    fetched = true
+                    if backup != nil {
+                        CpaRoutes.remember(primary: origin, usedAlternate: candidate == backup)
+                    }
+                    break
+                }
+                statusCode = code
+                catalogData = data
+                if idx == 0 && CpaRoutes.isTransientHTTPStatus(code) { continue }
+                break
+            } catch {
+                lastError = error
+                if CpaRoutes.isCertificateOrSecurityError(error) { throw error }
+                if idx == 0 && CpaRoutes.isTransientNetworkError(error) { continue }
+                throw error
+            }
+        }
+        if !fetched {
+            if statusCode != 0 {
+                throw Self.classifyCatalogFailure(status: statusCode, body: catalogData)
+            }
+            if let lastError { throw lastError }
+            throw Failure.catalog
         }
         let (defaultModel, usableCatalog) = try Self.normalizeCatalog(
-            data: catalog,
+            data: catalogData,
             officialCacheURLs: [
                 home.appendingPathComponent("models_cache.json"),
                 personal.appendingPathComponent("models_cache.json")
@@ -997,10 +1050,45 @@ public struct CodexHistory {
         } else {
             personalConfig = nil
         }
-        let config = try Self.renderConfig(home: home, origin: origin, defaultModel: defaultModel,
+        let chosenModel = Self.resolveActiveModel(defaultModel: defaultModel, catalogData: usableCatalog, personalConfig: personalConfig)
+        let config = try Self.renderConfig(home: home, origin: selectedOrigin, defaultModel: chosenModel,
                                            sharedHistory: home == shared, personalConfig: personalConfig)
         let auth = home == shared ? try Self.renderAuth(key: key) : nil
-        return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth)
+        return PreparedConfiguration(home: home, catalog: usableCatalog, config: config, auth: auth, effectiveOrigin: selectedOrigin)
+    }
+
+    static func resolveActiveModel(defaultModel: String, catalogData: Data, personalConfig: String?) -> String {
+        guard let personalConfig,
+              let active = extractActiveRootModel(from: personalConfig),
+              let obj = try? JSONSerialization.jsonObject(with: catalogData) as? Object,
+              let models = obj["models"] as? [Object] else {
+            return defaultModel
+        }
+        let slugs = Set(models.compactMap { $0["slug"] as? String })
+        return slugs.contains(active) ? active : defaultModel
+    }
+
+    static func extractActiveRootModel(from personalConfig: String) -> String? {
+        for rawLine in personalConfig.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") { break }
+            if trimmed.hasPrefix("#") || trimmed.isEmpty { continue }
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
+            guard key == "model" else { continue }
+            var val = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if let hash = val.firstIndex(of: "#") {
+                val = val[..<hash].trimmingCharacters(in: .whitespaces)
+            }
+            if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
+                let inner = String(val.dropFirst().dropLast())
+                if !inner.isEmpty && inner.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil {
+                    return inner
+                }
+            }
+            return nil
+        }
+        return nil
     }
 
     private static func isCodexOpenAISlug(_ id: String) -> Bool {
@@ -1164,7 +1252,15 @@ public struct CodexHistory {
                 "display_name": displayName,
                 "description": description,
                 "default_reasoning_level": "medium",
-                "supported_reasoning_levels": [
+                "supported_reasoning_levels": v.major >= 6 ? [
+                    ["effort": "low", "description": "Fast responses with lighter reasoning"],
+                    ["effort": "medium", "description": "Balances speed and reasoning depth for everyday tasks"],
+                    ["effort": "high", "description": "Greater reasoning depth for complex problems"],
+                    ["effort": "xhigh", "description": "Extra high reasoning depth for complex problems"],
+                    ["effort": "max", "description": "Maximum reasoning depth for demanding problems"],
+                    ["effort": "ultra", "description": "Ultra reasoning depth for extended analysis"],
+                    ["effort": "persistent", "description": "Persistent multi-step reasoning for long tasks"]
+                ] : [
                     ["effort": "low", "description": "Fast responses with lighter reasoning"],
                     ["effort": "medium", "description": "Balances speed and reasoning depth for everyday tasks"],
                     ["effort": "high", "description": "Greater reasoning depth for complex problems"],

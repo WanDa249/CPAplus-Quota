@@ -34,6 +34,13 @@ internal static class MemberSessionRegressionTest
         }
     }
 
+    private sealed class CallbackHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler;
+        internal CallbackHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) { this.handler = handler; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) { return handler(request, cancellation); }
+    }
+
     private static void Check(bool condition, string detail)
     {
         if (!condition) throw new InvalidOperationException(detail);
@@ -243,6 +250,95 @@ internal static class MemberSessionRegressionTest
                   !CpaPublicUpdater.IsNewerVersion("0.1.11-beta", "0.1.11") &&
                   CpaPublicUpdater.IsNewerVersion("0.1.11-beta.2", "0.1.11-beta.1"),
                 "CPA version comparator handles stable over beta and suffix ordering");
+
+            // Switchbox read-only GET fallback on transient TLS/network error, zero POST replay, cert error stop
+            Check(WinHttpReadHandler.IsAllowedReadPath("/api/v1/settings/public") &&
+                  WinHttpReadHandler.IsAllowedReadPath("/api/v1/team-budget/balance") &&
+                  WinHttpReadHandler.IsAllowedReadPath("/api/v1/keys/123") &&
+                  !WinHttpReadHandler.IsAllowedReadPath("/api/v1/auth/login") &&
+                  !WinHttpReadHandler.IsAllowedReadPath("/api/v1/keys/codex-devices/extra"),
+                "WinHttpReadHandler path allowlist permits only Switchbox/CPA idempotent GET paths");
+
+            int fbPrimaryCalls = 0, fbFallbackCalls = 0;
+            var fbPrimary = new CallbackHandler((req, ct) => {
+                fbPrimaryCalls++;
+                throw new HttpRequestException("transient eof", new System.Net.WebException("eof", System.Net.WebExceptionStatus.ConnectionClosed));
+            });
+            var fbFallback = new CallbackHandler((req, ct) => {
+                fbFallbackCalls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                    Content = new StringContent("{\"code\":0,\"data\":{\"registration_enabled\":true,\"totp_enabled\":false,\"site_name\":\"Switchbox\"}}", System.Text.Encoding.UTF8, "application/json")
+                });
+            });
+            bool detected = await Sub2QuotaApi.DetectAsync("https://team.example.invalid", fbPrimary, fbFallback, CancellationToken.None);
+            Check(detected && fbPrimaryCalls == 1 && fbFallbackCalls == 1, "Switchbox DetectAsync falls back once on transient error");
+
+            int certPrimaryCalls = 0, certFallbackCalls = 0;
+            var certPrimary = new CallbackHandler((req, ct) => {
+                certPrimaryCalls++;
+                throw new HttpRequestException("trust fail", new System.Security.Authentication.AuthenticationException("bad cert"));
+            });
+            var certFallback = new CallbackHandler((req, ct) => {
+                certFallbackCalls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            });
+            bool certThrown = false;
+            try { await Sub2QuotaApi.DetectAsync("https://team.example.invalid", certPrimary, certFallback, CancellationToken.None); }
+            catch (HttpRequestException) { certThrown = true; }
+            Check(certThrown && certPrimaryCalls == 1 && certFallbackCalls == 0, "Switchbox DetectAsync stops immediately on certificate error");
+
+            string fbRefresh = "fake-refresh-fb";
+            int getPrimary = 0, getFallback = 0, postPrimary = 0, postFallback = 0;
+            var fbApi = new Sub2QuotaApi(
+                () => new CallbackHandler((req, ct) => {
+                    if (req.Method == HttpMethod.Post) {
+                        postPrimary++;
+                        throw new HttpRequestException("transient write err", new System.Net.WebException("eof", System.Net.WebExceptionStatus.ConnectionClosed));
+                    }
+                    getPrimary++;
+                    if (req.RequestUri.AbsolutePath == "/api/v1/team-budget/balance")
+                        throw new HttpRequestException("transient read err", new System.Net.WebException("eof", System.Net.WebExceptionStatus.ConnectionClosed));
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                }),
+                () => new CallbackHandler((req, ct) => {
+                    if (req.Method == HttpMethod.Post) postFallback++;
+                    else getFallback++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                        Content = new StringContent("{\"code\":0,\"data\":{\"balance\":{\"limit\":1000,\"used\":100,\"inflight\":0,\"available\":900,\"reserved\":0,\"frozen\":0,\"starts_at\":\"2026-12-01T00:00:00Z\",\"ends_at\":\"2026-12-08T00:00:00Z\"}}}", System.Text.Encoding.UTF8, "application/json")
+                    });
+                }),
+                "https://team.example.invalid",
+                () => fbRefresh,
+                v => { fbRefresh = v; });
+            using (fbApi) {
+                bool postFailed = false;
+                try { await fbApi.SignInAsync("u@example.invalid", "pw", CancellationToken.None); }
+                catch (HttpRequestException) { postFailed = true; }
+                Check(postFailed && postPrimary == 1 && postFallback == 0, "Switchbox POST never replays to fallback handler");
+            }
+            var fbApiRead = new Sub2QuotaApi(
+                () => new CallbackHandler((req, ct) => {
+                    if (req.RequestUri.AbsolutePath == "/api/v1/auth/refresh") {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                            Content = new StringContent("{\"code\":0,\"data\":{\"access_token\":\"at\",\"refresh_token\":\"rt\",\"expires_in\":3600}}", System.Text.Encoding.UTF8, "application/json")
+                        });
+                    }
+                    getPrimary++;
+                    throw new HttpRequestException("transient read err", new System.Net.WebException("eof", System.Net.WebExceptionStatus.ConnectionClosed));
+                }),
+                () => new CallbackHandler((req, ct) => {
+                    getFallback++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                        Content = new StringContent("{\"code\":0,\"data\":{\"balance\":{\"limit\":1000,\"used\":100,\"inflight\":0,\"available\":900,\"reserved\":0,\"frozen\":0,\"starts_at\":\"2026-12-01T00:00:00Z\",\"ends_at\":\"2026-12-08T00:00:00Z\"}}}", System.Text.Encoding.UTF8, "application/json")
+                    });
+                }),
+                "https://team.example.invalid",
+                () => fbRefresh,
+                v => { fbRefresh = v; });
+            using (fbApiRead) {
+                var q = await fbApiRead.ReadAsync(CancellationToken.None);
+                Check(q != null && q.accounts.Count == 1 && getPrimary == 1 && getFallback == 1, "Switchbox GET team-budget falls back once to native handler");
+            }
         } finally {
             try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch (System.IO.IOException) { }
         }

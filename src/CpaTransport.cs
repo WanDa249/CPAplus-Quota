@@ -24,10 +24,10 @@ internal sealed class CpaTransport : IDisposable
             var standard=ServiceEndpoint.CreateHttpHandler();
             systemProxy=standard.UseProxy;
             handler=standard;
-            if(Brand.CpaOnly)alternate=new WinHttpReadHandler(systemProxy);
+            alternate=new WinHttpReadHandler(systemProxy);
         }
         primary=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(125),MaxResponseContentBufferSize=8*1024*1024};
-        if(Brand.CpaOnly && alternate!=null) {
+        if(alternate!=null) {
             distinctNative=alternate!=handler;
             native=new HttpClient(alternate,distinctNative){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024};
         }
@@ -162,12 +162,28 @@ internal sealed class WinHttpReadHandler : HttpMessageHandler
     private readonly bool systemProxy;
     internal WinHttpReadHandler(bool systemProxy) { this.systemProxy=systemProxy; }
 
+    internal static bool IsAllowedReadPath(string path)
+    {
+        if (String.IsNullOrEmpty(path)) return false;
+        if (path == "/healthz" || path == "/v1/models" || path == "/v1/me/quotas" ||
+            path == "/api/v1/settings/public" || path == "/api/v1/team-budget" ||
+            path == "/api/v1/team-budget/balance" || path == "/api/v1/keys" ||
+            path == "/api/v1/keys/codex-devices" || path == "/api/v1/groups/available")
+            return true;
+        if (path.StartsWith("/api/v1/keys/", StringComparison.Ordinal)) {
+            string rest = path.Substring("/api/v1/keys/".Length);
+            int id;
+            return rest.Length > 0 && rest.IndexOf('/') < 0 && Int32.TryParse(rest, out id) && id > 0;
+        }
+        return false;
+    }
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken token)
     {
         var uri=message.RequestUri;
         if(message.Method!=HttpMethod.Get || uri.Scheme!=Uri.UriSchemeHttps || uri.UserInfo.Length!=0 ||
-           (uri.AbsolutePath!="/healthz" && uri.AbsolutePath!="/v1/models" && uri.AbsolutePath!="/v1/me/quotas"))
-            throw new InvalidOperationException("Expected a CPA HTTPS read.");
+           !IsAllowedReadPath(uri.AbsolutePath))
+            throw new InvalidOperationException("Expected an allowed HTTPS read.");
         return Task.Run(()=>Read(message,token),token);
     }
 

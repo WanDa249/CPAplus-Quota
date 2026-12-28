@@ -319,7 +319,23 @@ public final class MemberAPI {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
         }
-        let (data, response) = try await session.data(for: request)
+        let isGet = (body == nil && jsonBody == nil)
+        let maxAttempts = isGet ? 2 : 1
+        var data = Data()
+        var response: URLResponse?
+        for attempt in 0..<maxAttempts {
+            do {
+                let res = try await session.data(for: request)
+                data = res.0
+                response = res.1
+                break
+            } catch {
+                if attempt + 1 < maxAttempts && CpaRoutes.isTransientNetworkError(error) {
+                    continue
+                }
+                throw error
+            }
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         switch http.statusCode {
         case 401: throw APIError.unauthorized

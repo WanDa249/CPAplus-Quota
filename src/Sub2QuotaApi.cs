@@ -17,6 +17,7 @@ internal sealed class Sub2QuotaApi : IDisposable
 {
     internal string Origin { get { return origin; } }
     private readonly Func<HttpMessageHandler> createHandler;
+    private readonly Func<HttpMessageHandler> createFallbackReadHandler;
     private readonly object transportLock = new object();
     private HttpClient client;
     private bool transportDirty;
@@ -35,7 +36,14 @@ internal sealed class Sub2QuotaApi : IDisposable
     }
 
     internal Sub2QuotaApi(string origin) : this(
-        ServiceEndpoint.CreateHttpHandler, origin,
+        ServiceEndpoint.CreateHttpHandler,
+        () => {
+            var std = ServiceEndpoint.CreateHttpHandler();
+            bool useProxy = std.UseProxy;
+            std.Dispose();
+            return new WinHttpReadHandler(useProxy);
+        },
+        origin,
         () => CredentialStore.Load(CredentialTarget(origin)),
         value => {
             string target = CredentialTarget(origin);
@@ -45,44 +53,68 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     internal static Task<bool> DetectAsync(string origin, CancellationToken cancellation)
     {
-        return DetectAsync(origin, ServiceEndpoint.CreateHttpHandler(), cancellation);
+        var std = ServiceEndpoint.CreateHttpHandler();
+        bool useProxy = std.UseProxy;
+        return DetectAsync(origin, std, new WinHttpReadHandler(useProxy), cancellation);
     }
 
-    internal static async Task<bool> DetectAsync(string origin, HttpMessageHandler handler, CancellationToken cancellation)
+    internal static Task<bool> DetectAsync(string origin, HttpMessageHandler handler, CancellationToken cancellation)
     {
-        using (var probe = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) })
-        using (var response = await probe.GetAsync(ServiceEndpoint.Normalize(origin) + "/api/v1/settings/public",
-                                                  HttpCompletionOption.ResponseHeadersRead, cancellation))
+        return DetectAsync(origin, handler, null, cancellation);
+    }
+
+    internal static async Task<bool> DetectAsync(string origin, HttpMessageHandler handler, HttpMessageHandler fallbackHandler, CancellationToken cancellation)
+    {
+        string url = ServiceEndpoint.Normalize(origin) + "/api/v1/settings/public";
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (response.StatusCode == HttpStatusCode.NotFound || response.StatusCode == HttpStatusCode.Unauthorized ||
-                response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.MethodNotAllowed)
-                return false;
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentType == null ||
-                !String.Equals(response.Content.Headers.ContentType.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
-                return false;
-            using (var body = await response.Content.ReadAsStreamAsync())
-            using (var buffer = new System.IO.MemoryStream()) {
-                const int limit = 128 * 1024;
-                var chunk = new byte[4096];
-                int size;
-                using (var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
-                    read.CancelAfter(TimeSpan.FromSeconds(6));
-                    while ((size = await body.ReadAsync(chunk,0,chunk.Length,read.Token)) != 0) {
-                        if (buffer.Length + size > limit) return false;
-                        buffer.Write(chunk,0,size);
+            HttpMessageHandler active = attempt == 0 ? handler : fallbackHandler;
+            if (active == null) break;
+            try
+            {
+                using (var probe = new HttpClient(active) { Timeout = TimeSpan.FromSeconds(6) })
+                using (var response = await probe.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellation))
+                {
+                    if (response.StatusCode == HttpStatusCode.NotFound || response.StatusCode == HttpStatusCode.Unauthorized ||
+                        response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.MethodNotAllowed)
+                        return false;
+                    response.EnsureSuccessStatusCode();
+                    if (response.Content.Headers.ContentType == null ||
+                        !String.Equals(response.Content.Headers.ContentType.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    using (var body = await response.Content.ReadAsStreamAsync())
+                    using (var buffer = new System.IO.MemoryStream()) {
+                        const int limit = 128 * 1024;
+                        var chunk = new byte[4096];
+                        int size;
+                        using (var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+                            read.CancelAfter(TimeSpan.FromSeconds(6));
+                            while ((size = await body.ReadAsync(chunk,0,chunk.Length,read.Token)) != 0) {
+                                if (buffer.Length + size > limit) return false;
+                                buffer.Write(chunk,0,size);
+                            }
+                        }
+                        var serializer = new JavaScriptSerializer();
+                        Envelope<PublicSettings> reply;
+                        try { reply = serializer.Deserialize<Envelope<PublicSettings>>(Encoding.UTF8.GetString(buffer.ToArray())); }
+                        catch (ArgumentException) { return false; }
+                        catch (InvalidOperationException) { return false; }
+                        return reply != null && reply.code == 0 && reply.data != null &&
+                            reply.data.registration_enabled.HasValue && reply.data.totp_enabled.HasValue &&
+                            !String.IsNullOrEmpty(reply.data.site_name);
                     }
                 }
-                var serializer = new JavaScriptSerializer();
-                Envelope<PublicSettings> reply;
-                try { reply = serializer.Deserialize<Envelope<PublicSettings>>(Encoding.UTF8.GetString(buffer.ToArray())); }
-                catch (ArgumentException) { return false; }
-                catch (InvalidOperationException) { return false; }
-                return reply != null && reply.code == 0 && reply.data != null &&
-                    reply.data.registration_enabled.HasValue && reply.data.totp_enabled.HasValue &&
-                    !String.IsNullOrEmpty(reply.data.site_name);
+            }
+            catch (Exception error)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                bool blocked;
+                CpaTransport.Failure(error, out blocked);
+                if (blocked || attempt > 0 || fallbackHandler == null || !(error is HttpRequestException || error is OperationCanceledException))
+                    throw;
             }
         }
+        return false;
     }
 
     public sealed class PublicSettings
@@ -94,15 +126,20 @@ internal sealed class Sub2QuotaApi : IDisposable
 
     internal Sub2QuotaApi(HttpMessageHandler handler, string serverOrigin,
                           Func<string> loadRefresh, Action<string> saveRefresh)
-        : this(() => handler, serverOrigin, loadRefresh, saveRefresh) {}
+        : this(() => handler, null, serverOrigin, loadRefresh, saveRefresh) {}
 
     internal Sub2QuotaApi(Func<HttpMessageHandler> createHandler, string serverOrigin,
                           Func<string> loadRefresh, Action<string> saveRefresh)
+        : this(createHandler, null, serverOrigin, loadRefresh, saveRefresh) {}
+
+    internal Sub2QuotaApi(Func<HttpMessageHandler> createHandler, Func<HttpMessageHandler> createFallbackReadHandler,
+                          string serverOrigin, Func<string> loadRefresh, Action<string> saveRefresh)
     {
         origin = ServiceEndpoint.Normalize(serverOrigin);
         this.loadRefresh = loadRefresh;
         this.saveRefresh = saveRefresh;
         this.createHandler = createHandler;
+        this.createFallbackReadHandler = createFallbackReadHandler;
         client = CreateClient();
     }
 
@@ -417,34 +454,63 @@ internal sealed class Sub2QuotaApi : IDisposable
     private async Task<T> Send<T>(HttpMethod method, string path, object body, string bearer,
                                   bool optional, CancellationToken cancellation,string operation=null) where T : class
     {
-        using (var request = new HttpRequestMessage(method, origin + "/api/v1" + path))
+        bool canFallbackRead = method == HttpMethod.Get && createFallbackReadHandler != null &&
+                               WinHttpReadHandler.IsAllowedReadPath("/api/v1" + path.Split('?')[0]);
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            var serializer = new JavaScriptSerializer();
-            if (body != null) request.Content = new StringContent(serializer.Serialize(body), Encoding.UTF8, "application/json");
-            if (bearer != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-            if (operation != null) request.Headers.Add("Idempotency-Key",operation);
-            request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
-            using (var response = await GetTransport().SendAsync(request, cancellation))
+            HttpClient activeClient = null;
+            bool disposeClient = false;
+            try
             {
-                if (optional && (path == "/team-budget" || path == "/team-budget/balance") && response.StatusCode == HttpStatusCode.NotFound) return null;
-                if (typeof(T)==typeof(CodexKey) && method==HttpMethod.Get && path.StartsWith("/keys/",StringComparison.Ordinal) &&
-                    (response.StatusCode==HttpStatusCode.NotFound||response.StatusCode==HttpStatusCode.Forbidden))
-                    throw new CodexDeviceUnavailableException();
-                if (path.StartsWith("/keys/",StringComparison.Ordinal) &&
-                    (response.StatusCode == HttpStatusCode.Forbidden ||
-                     (response.StatusCode == HttpStatusCode.NotFound && path != "/keys/codex-devices")))
-                    throw new CodexSetupException("当前成员无法使用这个设备密钥或 GPT 分组。请联系管理员核对。");
-                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
-                    throw new QuotaAuthException(response.StatusCode == HttpStatusCode.Forbidden);
-                response.EnsureSuccessStatusCode();
-                if (optional && path == "/auth/logout") return null;
-                var json = await response.Content.ReadAsStringAsync();
-                var value = serializer.Deserialize<Envelope<T>>(json);
-                if (value == null || value.code != 0 || value.data == null)
-                    throw new InvalidOperationException("Invalid Switchbox response.");
-                return value.data;
+                if (attempt == 0) {
+                    activeClient = GetTransport();
+                } else {
+                    activeClient = new HttpClient(createFallbackReadHandler()) { Timeout = TimeSpan.FromSeconds(10) };
+                    disposeClient = true;
+                }
+                using (var request = new HttpRequestMessage(method, origin + "/api/v1" + path))
+                {
+                    var serializer = new JavaScriptSerializer();
+                    if (body != null) request.Content = new StringContent(serializer.Serialize(body), Encoding.UTF8, "application/json");
+                    if (bearer != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+                    if (operation != null) request.Headers.Add("Idempotency-Key",operation);
+                    request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                    using (var response = await activeClient.SendAsync(request, cancellation))
+                    {
+                        if (optional && (path == "/team-budget" || path == "/team-budget/balance") && response.StatusCode == HttpStatusCode.NotFound) return null;
+                        if (typeof(T)==typeof(CodexKey) && method==HttpMethod.Get && path.StartsWith("/keys/",StringComparison.Ordinal) &&
+                            (response.StatusCode==HttpStatusCode.NotFound||response.StatusCode==HttpStatusCode.Forbidden))
+                            throw new CodexDeviceUnavailableException();
+                        if (path.StartsWith("/keys/",StringComparison.Ordinal) &&
+                            (response.StatusCode == HttpStatusCode.Forbidden ||
+                             (response.StatusCode == HttpStatusCode.NotFound && path != "/keys/codex-devices")))
+                            throw new CodexSetupException("当前成员无法使用这个设备密钥或 GPT 分组。请联系管理员核对。");
+                        if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                            throw new QuotaAuthException(response.StatusCode == HttpStatusCode.Forbidden);
+                        response.EnsureSuccessStatusCode();
+                        if (optional && path == "/auth/logout") return null;
+                        var json = await response.Content.ReadAsStringAsync();
+                        var value = serializer.Deserialize<Envelope<T>>(json);
+                        if (value == null || value.code != 0 || value.data == null)
+                            throw new InvalidOperationException("Invalid Switchbox response.");
+                        return value.data;
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                bool blocked;
+                CpaTransport.Failure(error, out blocked);
+                if (!canFallbackRead || attempt > 0 || blocked || !(error is HttpRequestException || error is OperationCanceledException))
+                    throw;
+            }
+            finally
+            {
+                if (disposeClient && activeClient != null) activeClient.Dispose();
             }
         }
+        throw new InvalidOperationException("Unreachable");
     }
 
     internal static QuotaResult MakeQuota(Balance balance)
