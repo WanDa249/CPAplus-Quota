@@ -63,35 +63,55 @@ internal static class CpaRoutes
     }
 
     // The caller must supply a no-redirect client with no default credentials.
-    internal static async Task<bool> Probe(HttpClient client,string origin,CancellationToken cancel,Action<string> progress,string label)
+    internal static Task<bool> Probe(HttpClient client,string origin,CancellationToken cancel,Action<string> progress,string label)
     {
-        var clock=Stopwatch.StartNew();
-        using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel))
-        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/healthz")) {
-            timeout.CancelAfter(TimeSpan.FromSeconds(6));
-            request.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue {NoCache=true,NoStore=true};
-            HttpResponseMessage reply=null;
-            try {
-                reply=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
-            } catch(OperationCanceledException) { cancel.ThrowIfCancellationRequested(); }
-            catch(HttpRequestException e) {
-                cancel.ThrowIfCancellationRequested();
-                bool blocked;
-                CpaTransport.Failure(e,out blocked);
-                if(blocked)throw;
+        return Probe(client,origin,cancel,progress,label,null,false);
+    }
+
+    internal static async Task<bool> Probe(HttpClient client,string origin,CancellationToken cancel,Action<string> progress,string label,HttpClient native,bool preferNative)
+    {
+        bool useNative=native!=null && preferNative;
+        for(int attempt=0;attempt<2;attempt++) {
+            cancel.ThrowIfCancellationRequested();
+            HttpClient channel=useNative?native:client;
+            string channelName=useNative?"WinHTTP":".NET";
+            var clock=Stopwatch.StartNew();
+            bool transientFailure=false;
+            using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/healthz")) {
+                timeout.CancelAfter(TimeSpan.FromSeconds(6));
+                request.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue {NoCache=true,NoStore=true};
+                HttpResponseMessage reply=null;
+                try {
+                    reply=await channel.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                } catch(OperationCanceledException) {
+                    cancel.ThrowIfCancellationRequested();
+                    transientFailure=true;
+                } catch(HttpRequestException e) {
+                    cancel.ThrowIfCancellationRequested();
+                    bool blocked;
+                    CpaTransport.Failure(e,out blocked);
+                    if(blocked)throw;
+                    transientFailure=true;
+                }
+                if(reply!=null)using(reply) {
+                    cancel.ThrowIfCancellationRequested();
+                    if(progress!=null)progress(label+" · "+channelName+" · HTTP "+(int)reply.StatusCode+" · "+clock.ElapsedMilliseconds+" ms");
+                    if(Transient((int)reply.StatusCode) || (int)reply.StatusCode==404)return false;
+                    System.Collections.Generic.IEnumerable<string> gate;
+                    if((int)reply.StatusCode!=200 || !reply.Headers.TryGetValues("X-CPA-Maintenance-Gate",out gate) ||
+                        !gate.SequenceEqual(new[]{"active"}))
+                        throw new HttpRequestException(label+"健康检查异常，已停止自动选路。");
+                    return true;
+                }
             }
-            if(reply!=null)using(reply) {
-                cancel.ThrowIfCancellationRequested();
-                if(progress!=null)progress(label+" · HTTP "+(int)reply.StatusCode+" · "+clock.ElapsedMilliseconds+" ms");
-                if(Transient((int)reply.StatusCode) || (int)reply.StatusCode==404)return false;
-                System.Collections.Generic.IEnumerable<string> gate;
-                if((int)reply.StatusCode!=200 || !reply.Headers.TryGetValues("X-CPA-Maintenance-Gate",out gate) ||
-                    !gate.SequenceEqual(new[]{"active"}))
-                    throw new HttpRequestException(label+"健康检查异常，已停止自动选路。");
-                return true;
+            if(progress!=null)progress(label+" · "+channelName+" 连接失败 · "+clock.ElapsedMilliseconds+" ms");
+            if(transientFailure && native!=null && attempt==0) {
+                useNative=!useNative;
+                continue;
             }
+            return false;
         }
-        if(progress!=null)progress(label+"连接失败 · "+clock.ElapsedMilliseconds+" ms");
         return false;
     }
 }

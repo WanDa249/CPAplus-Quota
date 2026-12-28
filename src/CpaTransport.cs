@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 internal sealed class CpaTransport : IDisposable
 {
     private readonly HttpClient primary, native;
-    private readonly bool systemProxy;
+    private readonly bool systemProxy, distinctNative;
     private static readonly object gate=new object();
     private static string preferredOrigin;
     private static DateTime preferNativeUntil;
@@ -27,8 +27,10 @@ internal sealed class CpaTransport : IDisposable
             if(Brand.CpaOnly)alternate=new WinHttpReadHandler(systemProxy);
         }
         primary=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(125),MaxResponseContentBufferSize=8*1024*1024};
-        if(Brand.CpaOnly && alternate!=null)
-            native=new HttpClient(alternate,alternate!=handler){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024};
+        if(Brand.CpaOnly && alternate!=null) {
+            distinctNative=alternate!=handler;
+            native=new HttpClient(alternate,distinctNative){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=8*1024*1024};
+        }
     }
 
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel,Action<string> progress=null)
@@ -37,21 +39,36 @@ internal sealed class CpaTransport : IDisposable
         ReadOrigin=null;
         var uri=request.RequestUri;
         bool models=uri.AbsolutePath=="/v1/models";
-        if(request.Method!=HttpMethod.Get || (!models && uri.AbsolutePath!="/v1/me/quotas"))
-            return await primary.SendAsync(request,cancel);
         string origin=uri.GetLeftPart(UriPartial.Authority);
         string alternate=CpaRoutes.Alternate(origin);
+        if(request.Method!=HttpMethod.Get || (!models && uri.AbsolutePath!="/v1/me/quotas")) {
+            // Route non-idempotent CPA writes to the currently remembered healthy origin once.
+            // Never replay writes on failure.
+            if(alternate!=null && CpaRoutes.PreferAlternate(systemProxy)) {
+                string selected=alternate;
+                ReadOrigin=selected;
+                using(var forwarded=new HttpRequestMessage(request.Method,new Uri(selected+uri.PathAndQuery))) {
+                    foreach(var header in request.Headers)forwarded.Headers.Add(header.Key,header.Value);
+                    if(request.Content!=null)forwarded.Content=request.Content;
+                    return await primary.SendAsync(forwarded,cancel);
+                }
+            }
+            return await primary.SendAsync(request,cancel);
+        }
         if(alternate==null)return await ReadAsync(request,uri,true,cancel,progress);
         bool backup=CpaRoutes.PreferAlternate(systemProxy);
         for(int i=0;i<2;i++,backup=!backup) {
             string selected=backup?alternate:origin;
             string label=backup?"备用线路":"主线路";
-            if((models || backup || i>0) && !await CpaRoutes.Probe(primary,selected,cancel,progress,label))continue;
+            string probeScope=selected+(systemProxy?"/system":"/direct");
+            bool preferNative;
+            lock(gate)preferNative=native!=null && preferredOrigin==probeScope && DateTime.UtcNow<preferNativeUntil;
+            if((models || backup || i>0) && !await CpaRoutes.Probe(primary,selected,cancel,progress,label,distinctNative?native:null,preferNative))continue;
             cancel.ThrowIfCancellationRequested();
             HttpResponseMessage reply;
             try {
                 // Reuse only the read path and query. Never accept a redirect target.
-                reply=await ReadAsync(request,new Uri(selected+uri.PathAndQuery),i==1,cancel,
+                reply=await ReadAsync(request,new Uri(selected+uri.PathAndQuery),true,cancel,
                     progress==null?null:(Action<string>)(s=>progress(label+" · "+s)));
             } catch(Exception e) {
                 cancel.ThrowIfCancellationRequested();
@@ -149,7 +166,7 @@ internal sealed class WinHttpReadHandler : HttpMessageHandler
     {
         var uri=message.RequestUri;
         if(message.Method!=HttpMethod.Get || uri.Scheme!=Uri.UriSchemeHttps || uri.UserInfo.Length!=0 ||
-           (uri.AbsolutePath!="/v1/models" && uri.AbsolutePath!="/v1/me/quotas"))
+           (uri.AbsolutePath!="/healthz" && uri.AbsolutePath!="/v1/models" && uri.AbsolutePath!="/v1/me/quotas"))
             throw new InvalidOperationException("Expected a CPA HTTPS read.");
         return Task.Run(()=>Read(message,token),token);
     }
@@ -181,7 +198,12 @@ internal sealed class WinHttpReadHandler : HttpMessageHandler
             token.ThrowIfCancellationRequested();
             var status=(HttpStatusCode)(int)http.Status;
             var bytes=(byte[])http.ResponseBody;
-            return new HttpResponseMessage(status){Content=new ByteArrayContent(bytes??new byte[0])};
+            var response=new HttpResponseMessage(status){Content=new ByteArrayContent(bytes??new byte[0])};
+            try {
+                string gateHeader=(string)http.GetResponseHeader("X-CPA-Maintenance-Gate");
+                if(!String.IsNullOrEmpty(gateHeader))response.Headers.TryAddWithoutValidation("X-CPA-Maintenance-Gate",gateHeader);
+            } catch(COMException) { }
+            return response;
         } catch(COMException error) {
             if((error.ErrorCode & 65535)==12002)throw new TaskCanceledException("WinHTTP timeout");
             throw new HttpRequestException("WinHTTP request failed",error);

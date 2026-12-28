@@ -119,9 +119,13 @@ internal sealed partial class CodexConnection
         string path=Path.Combine(home,"config.toml");
         string current=File.Exists(path)?File.ReadAllText(path):"";
         string saved=SavedProfile();
-        string prefs=OwnProfile(current) || saved.Length==0 ? current : saved;
-        var selection=new Selection {Model=CodexDefaultProfile.RootSetting(prefs,"model"),
-            Effort=CodexDefaultProfile.RootSetting(prefs,"model_reasoning_effort")};
+        string currentModel=CodexDefaultProfile.RootSetting(current,"model");
+        string currentEffort=CodexDefaultProfile.RootSetting(current,"model_reasoning_effort");
+        bool useCurrent=OwnProfile(current) || saved.Length==0 || !String.IsNullOrEmpty(currentModel);
+        var selection=new Selection {
+            Model=useCurrent ? (!String.IsNullOrEmpty(currentModel)?currentModel:CodexDefaultProfile.RootSetting(saved,"model")) : CodexDefaultProfile.RootSetting(saved,"model"),
+            Effort=useCurrent ? (!String.IsNullOrEmpty(currentEffort)?currentEffort:CodexDefaultProfile.RootSetting(saved,"model_reasoning_effort")) : CodexDefaultProfile.RootSetting(saved,"model_reasoning_effort")
+        };
         NormalizeCatalog(json,cache,out model,out result,selection);
         selectedModel=model;
         originalProfile=current;

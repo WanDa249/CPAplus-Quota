@@ -71,7 +71,14 @@ internal static class Program
     private static void Main(string[] args)
     {
         try {
-            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12 | (System.Net.SecurityProtocolType)12288;
+        } catch (NotSupportedException) {
+            try { System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12; }
+            catch (NotSupportedException) { }
+        }
+        try {
+            System.Net.ServicePointManager.DefaultConnectionLimit = 16;
+            System.Net.ServicePointManager.Expect100Continue = false;
         } catch (NotSupportedException) { }
         if(args.Length==2&&args[0]=="--codex-provider-credential") {
             try {
@@ -513,6 +520,7 @@ internal sealed class TrayContext : ApplicationContext
         form.InstallUpdateRequested+=async delegate {await InstallUpdateAsync();};
         form.OpenDownloadPageRequested+=delegate {OpenOriginPage("/dashboard");};
         form.ProxySettingChanged+=delegate {
+            CodexConnection.ResetSharedTransport();
             var oldApi=api;api=new QuotaApi();oldApi.Dispose();
             if(sub2!=null)sub2.InvalidateTransport();
             if(draftSub2!=null)draftSub2.InvalidateTransport();

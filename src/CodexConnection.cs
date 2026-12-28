@@ -226,23 +226,54 @@ internal sealed partial class CodexConnection
         return FetchCatalogAsync(key,version,null,cancellation,deferWrite);
     }
 
+    private static readonly object sharedTransportGate=new object();
+    private static CpaTransport sharedTransport;
+    private static bool sharedTransportProxy;
+
+    internal static void ResetSharedTransport()
+    {
+        CpaTransport old;
+        lock(sharedTransportGate) { old=sharedTransport; sharedTransport=null; }
+        if(old!=null)old.Dispose();
+    }
+
+    private static CpaTransport AcquireSharedTransport()
+    {
+        bool useProxy=ServiceEndpoint.UseSystemProxy;
+        CpaTransport old=null;
+        CpaTransport current;
+        lock(sharedTransportGate) {
+            if(sharedTransport==null || sharedTransportProxy!=useProxy) {
+                old=sharedTransport;
+                sharedTransport=new CpaTransport();
+                sharedTransportProxy=useProxy;
+            }
+            current=sharedTransport;
+        }
+        if(old!=null)old.Dispose();
+        return current;
+    }
+
     internal async Task<string> FetchCatalogAsync(string key,string version,HttpMessageHandler handler,CancellationToken cancellation,Action<Action> deferWrite,HttpMessageHandler alternate=null)
     {
         if(!QuotaApi.IsValidKey(key)||!Regex.IsMatch(version,@"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z"))
             throw new ArgumentException("Invalid Codex connection values.");
         CheckOwnership();
         string json;
-        using(var client=new CpaTransport(handler,alternate))
-        using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))) {
-            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
-            if(Brand.CpaOnly)request.Headers.Add("X-CPA-Model-Capabilities","1");
-            request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
-            using(var reply=await client.SendAsync(request,cancellation,CatalogProgress)) {
-                json=await reply.Content.ReadAsStringAsync();
-                if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
-                LaunchOrigin=client.ReadOrigin??origin;
+        bool ownsClient=handler!=null || alternate!=null;
+        CpaTransport client=ownsClient?new CpaTransport(handler,alternate):AcquireSharedTransport();
+        try {
+            using(var request=new HttpRequestMessage(HttpMethod.Get,origin+"/v1/models?client_version="+Uri.EscapeDataString(version))) {
+                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+                if(Brand.CpaOnly)request.Headers.Add("X-CPA-Model-Capabilities","1");
+                request.Headers.CacheControl=new CacheControlHeaderValue { NoCache=true, NoStore=true };
+                using(var reply=await client.SendAsync(request,cancellation,CatalogProgress)) {
+                    json=await reply.Content.ReadAsStringAsync();
+                    if(!reply.IsSuccessStatusCode)throw CatalogFailure(reply.StatusCode,json);
+                    LaunchOrigin=client.ReadOrigin??origin;
+                }
             }
-        }
+        } finally { if(ownsClient)client.Dispose(); }
         cancellation.ThrowIfCancellationRequested();
         string defaultModel=null, catalogJson=null;
         if(Brand.CpaOnly) {

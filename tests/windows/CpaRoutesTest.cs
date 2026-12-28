@@ -94,7 +94,8 @@ internal sealed class CpaRoutesTest : HttpMessageHandler
             Check(next.Last==Alt && next.Reads==1 && next.Calls==2,"sticky validated route");
             try {api.RefreshAsync(Token,"sample",CancellationToken.None).GetAwaiter().GetResult();}catch(HttpRequestException){}
             try {api.SelectAccountAsync(Token,"sample",CancellationToken.None).GetAwaiter().GetResult();}catch(HttpRequestException){}
-            Check(next.Writes==2 && next.Calls==4 && next.Last==MainUrl,"no write replay");
+            // Non-idempotent writes route once to the remembered healthy origin (Alt) without replaying.
+            Check(next.Writes==2 && next.Calls==4 && next.Last==Alt,"no write replay");
         }
         Console.WriteLine("PASS scoped memory, quota failover, no write replay");
     }

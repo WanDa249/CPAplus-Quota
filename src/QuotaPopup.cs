@@ -147,10 +147,12 @@ internal sealed class QuotaPopup : Window
                     string route=handler.UseProxy?"跟随系统代理":"不使用系统代理";
                     string summary=await Task.Run(async delegate {
                         string alt=CpaRoutes.Alternate(origin);
-                        if(alt==null)return CpaNetwork.TunnelHint()+"\n"+await CpaNetwork.CheckAsync(origin,handler);
+                        if(alt==null)return CpaNetwork.TunnelHint()+"\n"+await CpaNetwork.CheckAsync(origin,handler,new WinHttpReadHandler(handler.UseProxy));
                         var other=ServiceEndpoint.CreateHttpHandler();
                         bool backup=CpaRoutes.PreferAlternate(handler.UseProxy);
-                        var checks=await Task.WhenAll(CpaNetwork.CheckAsync(origin,handler),CpaNetwork.CheckAsync(alt,other));
+                        var checks=await Task.WhenAll(
+                            CpaNetwork.CheckAsync(origin,handler,new WinHttpReadHandler(handler.UseProxy)),
+                            CpaNetwork.CheckAsync(alt,other,new WinHttpReadHandler(other.UseProxy)));
                         return CpaNetwork.TunnelHint()+"\n下次优先尝试"+(backup?"备用线路":"主线路")+
                             "\n主线路 "+checks[0]+"\n备用线路 "+checks[1];
                     });

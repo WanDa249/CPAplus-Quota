@@ -407,7 +407,10 @@ internal sealed class CodexDesktop
             }
             var timer=Stopwatch.StartNew();
             while(timer.ElapsedMilliseconds<8000) {
-                if(allExited() && !(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation)))return;
+                if(allExited() && !(await Task.Run(()=>CodexHistorySwitch.IsHistoryBusy(home),cancellation))) {
+                    await Task.Run(()=>CleanupLingeringBundledCli(app,session),cancellation);
+                    return;
+                }
                 await Task.Delay(150,cancellation);
             }
             throw new CodexSetupException("Codex 尚未退出。请处理退出提示，或在 Codex 中按 Ctrl+Q，再点切换。");
@@ -434,9 +437,51 @@ internal sealed class CodexDesktop
                 }
             }
         }}
-        catch(System.Management.ManagementException) {return false;}
-        catch(UnauthorizedAccessException) {return false;}
-        return false;
+        catch(System.Management.ManagementException) {return FallbackDesktopMatch(process);}
+        catch(UnauthorizedAccessException) {return FallbackDesktopMatch(process);}
+        return FallbackDesktopMatch(process);
+    }
+
+    private static bool FallbackDesktopMatch(Process process)
+    {
+        try {
+            return !process.HasExited && DesktopFacts.CodexDesktopProcess((uint)process.Id) && process.MainWindowHandle!=IntPtr.Zero;
+        } catch(System.ComponentModel.Win32Exception) {return false;}
+        catch(InvalidOperationException) {return false;}
+    }
+
+    private static void CleanupLingeringBundledCli(string app,int session)
+    {
+        string cliPath=BundledCli(app);
+        if(String.IsNullOrEmpty(cliPath))return;
+        string cliFull=Path.GetFullPath(cliPath);
+        Process[] cliProcs;
+        try { cliProcs=Process.GetProcessesByName("codex"); }
+        catch(SystemException) { return; }
+        try {
+            var matched=new List<Process>();
+            foreach(var proc in cliProcs) {
+                try {
+                    if(proc.HasExited || proc.SessionId!=session)continue;
+                    string modulePath=proc.MainModule.FileName;
+                    if(!String.IsNullOrEmpty(modulePath) && String.Equals(Path.GetFullPath(modulePath),cliFull,StringComparison.OrdinalIgnoreCase))
+                        matched.Add(proc);
+                } catch(System.ComponentModel.Win32Exception) { }
+                catch(InvalidOperationException) { }
+            }
+            if(matched.Count==0)return;
+            var wait=Stopwatch.StartNew();
+            while(wait.ElapsedMilliseconds<1500) {
+                if(matched.All(p=>{try{return p.HasExited;}catch(InvalidOperationException){return true;}}))return;
+                Thread.Sleep(100);
+            }
+            foreach(var proc in matched) {
+                try { if(!proc.HasExited)TerminateDesktopProcessTree(proc); }
+                catch(InvalidOperationException) { }
+            }
+        } finally {
+            foreach(var proc in cliProcs)proc.Dispose();
+        }
     }
 
     internal static bool UsesDefaultHistory(string command,string home,string defaultHome)
