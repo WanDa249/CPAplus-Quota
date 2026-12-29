@@ -33,6 +33,7 @@ internal sealed class DesktopMonitor : IDisposable
     private Rectangle measuredBar,measuredTray;
     private bool measuring;
     private bool geometryDirty=true;
+    private bool sessionLocked;
     private volatile bool disposed;
     private double probeMs;
     private string previousState;
@@ -96,11 +97,15 @@ internal sealed class DesktopMonitor : IDisposable
         hooks.Add(DesktopFacts.SetWinEventHook(0x16,0x17,IntPtr.Zero,callback,0,0,2));
         hooks.Add(DesktopFacts.SetWinEventHook(0x8000,0x8003,IntPtr.Zero,callback,0,0,2));
         hooks.Add(DesktopFacts.SetWinEventHook(0x8017,0x8018,IntPtr.Zero,callback,0,0,2));
+        SystemEvents.DisplaySettingsChanged+=OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch+=OnSessionSwitch;
+        SystemEvents.PowerModeChanged+=OnPowerModeChanged;
         eventTimer.Tick+=delegate {
             eventTimer.Stop();Reconcile();
             if(restoreLayerPending){
                 if(strip.Visible&&taskbar!=IntPtr.Zero)strip.EnsureAboveTaskbar(taskbar);
-                layerUntil=DateTime.UtcNow.AddMilliseconds(650);
+                DateTime next=DateTime.UtcNow.AddMilliseconds(1200);
+                if(next>layerUntil)layerUntil=next;
                 if(!layerTimer.Enabled)layerTimer.Start();
             }
             restoreLayerPending=false;
@@ -140,6 +145,7 @@ internal sealed class DesktopMonitor : IDisposable
                 DesktopFacts.Rect r;
                 bool barChanged=!measuredBar.IsEmpty&&(!DesktopFacts.GetWindowRect(taskbar,out r)||r.Rectangle!=measuredBar);
                 InvalidateGeometry(barChanged);
+                restoreLayerPending=true;
             }else{
                 InvalidateGeometry(false);
             }
@@ -170,25 +176,66 @@ internal sealed class DesktopMonitor : IDisposable
         // Out-of-context hooks run on the installing message-loop thread.
         StartEventTimer();
     }
+    private void OnDisplaySettingsChanged(object sender,EventArgs e)
+    {
+        if(disposed)return;
+        InvalidateGeometry(true);restoreLayerPending=true;
+        layerUntil=DateTime.UtcNow.AddMilliseconds(1500);
+        StartEventTimer();
+    }
+    private void OnSessionSwitch(object sender,SessionSwitchEventArgs e)
+    {
+        if(disposed)return;
+        if(e.Reason==SessionSwitchReason.SessionLock){
+            sessionLocked=true;layerTimer.Stop();strip.Hide();return;
+        }
+        if(e.Reason==SessionSwitchReason.SessionUnlock){
+            sessionLocked=false;InvalidateGeometry(false);restoreLayerPending=true;
+            layerUntil=DateTime.UtcNow.AddMilliseconds(2000);StartEventTimer();
+        }
+    }
+    private void OnPowerModeChanged(object sender,PowerModeChangedEventArgs e)
+    {
+        if(disposed)return;
+        if(e.Mode==PowerModes.Suspend){layerTimer.Stop();strip.Hide();return;}
+        if(e.Mode==PowerModes.Resume){
+            InvalidateGeometry(false);restoreLayerPending=true;
+            layerUntil=DateTime.UtcNow.AddMilliseconds(2000);StartEventTimer();
+        }
+    }
+    internal void OnTaskbarCreated()
+    {
+        if(disposed)return;
+        InvalidateGeometry(true);restoreLayerPending=true;
+        layerUntil=DateTime.UtcNow.AddMilliseconds(1500);
+        StartEventTimer();
+    }
     internal static bool Fullscreen(Rectangle bar)
     {
         IntPtr front=DesktopFacts.GetForegroundWindow();string cls=DesktopFacts.Class(front);
-        if(front==IntPtr.Zero||cls=="Progman"||cls=="WorkerW"||cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd"||DesktopFacts.IsIconic(front)||DesktopFacts.Cloaked(front)||(DesktopFacts.GetWindowLong(front,-20)&0x20)!=0)return false;
+        if(front==IntPtr.Zero||cls=="Progman"||cls=="WorkerW"||cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd"||DesktopFacts.IsTransparentShellIslandClass(cls)||DesktopFacts.IsIconic(front)||DesktopFacts.Cloaked(front)||(DesktopFacts.GetWindowLong(front,-20)&0x20)!=0)return false;
         DesktopFacts.Rect r;if(!DesktopFacts.GetWindowRect(front,out r))return false;
         var screen=Screen.FromRectangle(bar);if(Screen.FromHandle(front).DeviceName!=screen.DeviceName)return false;
         return r.Left<=screen.Bounds.Left+2&&r.Top<=screen.Bounds.Top+2&&r.Right>=screen.Bounds.Right-2&&r.Bottom>=screen.Bounds.Bottom-2;
     }
     internal static bool TaskbarOccluded(IntPtr taskbar,Rectangle bar,Rectangle stripBounds,IntPtr ownStripHwnd,uint ownPid)
     {
-        if(Fullscreen(bar))return true;
         var screen=Screen.FromRectangle(bar).Bounds;
-        return DesktopFacts.IsTaskbarCoveredInZOrder(taskbar,screen,bar,stripBounds,ownStripHwnd,ownPid);
+        if(DesktopFacts.IsTaskbarCoveredInZOrder(taskbar,screen,bar,stripBounds,ownStripHwnd,ownPid))return true;
+        if(!Fullscreen(bar))return false;
+        IntPtr front=DesktopFacts.GetForegroundWindow();
+        // When Auto-Hide Taskbar is enabled, WorkingArea == Screen.Bounds so normal WS_MAXIMIZE windows
+        // cover Screen.Bounds; allow the strip when Shell_TrayWnd has slid up above the maximized window.
+        if(front!=IntPtr.Zero&&taskbar!=IntPtr.Zero&&(DesktopFacts.GetWindowLong(front,-16)&0x01000000)!=0&&DesktopFacts.IsAboveWindow(taskbar,front))
+            return false;
+        return true;
     }
 
     internal void Reconcile()
     {
         if(disposed)return;
         reconcileCount++;
+        if(sessionLocked){layerTimer.Stop();strip.Hide();return;}
         SyncForegroundHook();
         bool codexForeground;var codex=DesktopFacts.CodexWindows(out codexForeground);
         codexGui=codex;
@@ -212,14 +259,15 @@ internal sealed class DesktopMonitor : IDisposable
             reorderHook=explorer==0?IntPtr.Zero:DesktopFacts.SetWinEventHook(0x8004,0x8004,IntPtr.Zero,callback,explorer,0,2);
         }
         IntPtr ownStripHwnd=strip.IsHandleCreated?strip.Handle:IntPtr.Zero;
-        string reason=!ready?"taskbar-unavailable":barRect.Rectangle.Height>barRect.Rectangle.Width?"vertical-taskbar-unsupported":!Screen.FromRectangle(barRect.Rectangle).Bounds.Contains(barRect.Rectangle)?"taskbar-hidden":TaskbarOccluded(current,barRect.Rectangle,strip.Visible?strip.Bounds:Rectangle.Empty,ownStripHwnd,ownPid)?"fullscreen":null;
+        string reason=!ready?"taskbar-unavailable":barRect.Rectangle.Height>barRect.Rectangle.Width?"vertical-taskbar-unsupported":!DesktopFacts.ContainsWithTolerance(Screen.FromRectangle(barRect.Rectangle).Bounds,barRect.Rectangle,2)?"taskbar-hidden":TaskbarOccluded(current,barRect.Rectangle,strip.Visible?strip.Bounds:Rectangle.Empty,ownStripHwnd,ownPid)?"fullscreen":null;
         if(reason!=null){strip.Hide();Record(reason,codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,0);return;}
         var rightObstacles=DesktopFacts.TaskbarRightObstacles(current,barRect.Rectangle,ownStripHwnd);
         if(buttons!=null){
             if(measuredBar!=barRect.Rectangle)InvalidateGeometry(true);
             else if(measuredTray!=trayRect.Rectangle||lastRightObstacles==null||!lastRightObstacles.SequenceEqual(rightObstacles))InvalidateGeometry(false);
         }
-        if(!measuring&&(geometryDirty||buttons==null||(DateTime.UtcNow-measuredAt).TotalSeconds>=30)){Measure(current,barRect.Rectangle,trayRect.Rectangle,rightObstacles);}
+        bool autoHideWatch=strip.Visible&&DesktopFacts.IsTaskbarAutoHide(current)&&!barRect.Rectangle.Contains(System.Windows.Forms.Cursor.Position);
+        if(!measuring&&(geometryDirty||buttons==null||autoHideWatch||(DateTime.UtcNow-measuredAt).TotalSeconds>=30)){Measure(current,barRect.Rectangle,trayRect.Rectangle,rightObstacles);}
         if(buttons==null){strip.Hide();Record("measuring-space",codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,0);return;}
         int left,trayLeft;
         if(!TryFindTaskbarSpace(barRect.Rectangle,trayRect.Rectangle,buttons,rightObstacles,out left,out trayLeft)){
@@ -245,7 +293,7 @@ internal sealed class DesktopMonitor : IDisposable
     {
         occupiedRight=0;trayLeft=0;
         if(buttons==null||bar.IsEmpty)return false;
-        var visible=buttons.Where(b=>b.width>0&&b.height>0&&b.x<bar.Right&&b.x+b.width>bar.Left&&b.y<bar.Bottom&&b.y+b.height>bar.Top).ToArray();
+        var visible=buttons.Where(b=>b.width>0&&b.height>0&&b.x<bar.Right&&b.x+b.width>bar.Left&&Math.Min(b.y+b.height,bar.Bottom)-Math.Max(b.y,bar.Top)>=Math.Min(8.0,b.height*0.5)).ToArray();
         bool nativeTray=tray.Width>0&&tray.Left>bar.Left&&tray.Left<bar.Right&&tray.Bottom>bar.Top&&tray.Top<bar.Bottom;
         // Some Windows 11 taskbars expose the notification area only through UI Automation.
         int rightLimit=nativeTray?tray.Left:bar.Right;
@@ -320,5 +368,5 @@ internal sealed class DesktopMonitor : IDisposable
         geometryVersion++;geometryDirty=true;
         if(boundsChanged){buttons=null;transientEmptyProbes=0;strip.Hide();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;timer.Stop();timer.Dispose();eventTimer.Dispose();layerTimer.Dispose();if(frontLocationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(frontLocationHook);if(locationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(locationHook);if(reorderHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(reorderHook);foreach(var hook in hooks)if(hook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(hook);}
+    public void Dispose(){if(disposed)return;disposed=true;SystemEvents.DisplaySettingsChanged-=OnDisplaySettingsChanged;SystemEvents.SessionSwitch-=OnSessionSwitch;SystemEvents.PowerModeChanged-=OnPowerModeChanged;timer.Stop();timer.Dispose();eventTimer.Dispose();layerTimer.Dispose();if(frontLocationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(frontLocationHook);if(locationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(locationHook);if(reorderHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(reorderHook);foreach(var hook in hooks)if(hook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(hook);}
 }

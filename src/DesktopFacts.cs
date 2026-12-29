@@ -31,6 +31,9 @@ internal static class DesktopFacts
     [DllImport("user32.dll")] internal static extern IntPtr MonitorFromPoint(Point pt,uint flags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor,int dpiType,out uint dpiX,out uint dpiY);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern int GetClassName(IntPtr hwnd,StringBuilder text,int size);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int size);
+    [StructLayout(LayoutKind.Sequential)] private struct AppBarData { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public Rect rc; public IntPtr lParam; }
+    [DllImport("shell32.dll")] private static extern uint SHAppBarMessage(uint dwMessage,ref AppBarData pData);
     [DllImport("user32.dll")] internal static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,WinEvent callback,uint pid,uint thread,uint flags);
     [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
@@ -68,7 +71,33 @@ internal static class DesktopFacts
     private static readonly string WindowsAppsRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsApps");
 
     internal static string Class(IntPtr hwnd) { var s=new StringBuilder(256);GetClassName(hwnd,s,s.Capacity);return s.ToString(); }
+    internal static string Title(IntPtr hwnd) { var s=new StringBuilder(256);GetWindowText(hwnd,s,s.Capacity);return s.ToString(); }
     internal static bool Cloaked(IntPtr hwnd) { int value;return DwmGetWindowAttribute(hwnd,14,out value,4)==0 && value!=0; }
+    internal static bool IsTaskbarAutoHide(IntPtr taskbar)
+    {
+        var abd=new AppBarData { cbSize=Marshal.SizeOf(typeof(AppBarData)),hWnd=taskbar };
+        return (SHAppBarMessage(4,ref abd)&1)!=0;
+    }
+    internal static bool ContainsWithTolerance(Rectangle container,Rectangle inner,int tolerance)
+    {
+        return !container.IsEmpty&&!inner.IsEmpty&&
+            inner.Left>=container.Left-tolerance&&
+            inner.Top>=container.Top-tolerance&&
+            inner.Right<=container.Right+tolerance&&
+            inner.Bottom<=container.Bottom+tolerance;
+    }
+    internal static bool IsTransparentShellIslandClass(string windowClass)
+    {
+        return windowClass=="Windows.UI.Core.CoreWindow"||
+            windowClass=="XamlExplorerHostIslandWindow"||
+            windowClass=="Wnd_StartFeed"||
+            windowClass=="MultitaskingViewFrame"||
+            windowClass=="ForegroundStaging";
+    }
+    internal static bool IsQuotaStripTitle(string title)
+    {
+        return !string.IsNullOrEmpty(title)&&title.EndsWith(" 任务栏额度",StringComparison.Ordinal);
+    }
     internal static bool CoversRect(Rectangle windowRect,Rectangle targetRect,int tolerance)
     {
         return !targetRect.IsEmpty&&
@@ -82,10 +111,35 @@ internal static class DesktopFacts
         if(!visible||iconic||cloaked||windowBounds.Width<=0||windowBounds.Height<=0)return false;
         if((exStyle&0x20)!=0)return false; // WS_EX_TRANSPARENT click-through overlay
         if(windowClass=="Progman"||windowClass=="WorkerW"||windowClass=="Shell_TrayWnd"||windowClass=="Shell_SecondaryTrayWnd"||windowClass=="SysShadow"||windowClass=="tooltips_class32")return false;
+        if(IsTransparentShellIslandClass(windowClass))return false;
         if(CoversRect(windowBounds,screenBounds,2)||CoversRect(windowBounds,bar,2))return true;
         // Non-topmost window sitting above a demoted Shell_TrayWnd indicates fullscreen/game coverage.
         if((exStyle&0x8)==0&&windowBounds.IntersectsWith(stripBounds.IsEmpty?bar:stripBounds))return true;
         return false;
+    }
+    internal static IntPtr FindTaskbarAnchorInsertAfter(IntPtr stripHwnd,IntPtr taskbar,out bool alreadyAnchored)
+    {
+        alreadyAnchored=false;
+        if(stripHwnd==IntPtr.Zero||taskbar==IntPtr.Zero)return new IntPtr(-1);
+        IntPtr lowestVisibleAbove=IntPtr.Zero;
+        IntPtr cur=taskbar;
+        for(int i=0;i<512&&(cur=GetWindow(cur,3))!=IntPtr.Zero;i++){
+            if(cur==stripHwnd){
+                if(lowestVisibleAbove==IntPtr.Zero){alreadyAnchored=true;return IntPtr.Zero;}
+                return lowestVisibleAbove;
+            }
+            if(!IsWindowVisible(cur)||IsIconic(cur))continue;
+            int ex=GetWindowLong(cur,-20);
+            if((ex&0x20)!=0||(ex&0x8)==0)continue;
+            Rect raw;
+            if(!GetWindowRect(cur,out raw)||raw.Right<=raw.Left||raw.Bottom<=raw.Top)continue;
+            if(Cloaked(cur))continue;
+            string cls=Class(cur);
+            if(cls=="tooltips_class32"||cls=="SysShadow"||cls=="IME"||cls=="MSCTFIME UI")continue;
+            if(IsQuotaStripTitle(Title(cur)))continue;
+            if(lowestVisibleAbove==IntPtr.Zero)lowestVisibleAbove=cur;
+        }
+        return lowestVisibleAbove!=IntPtr.Zero?lowestVisibleAbove:new IntPtr(-1);
     }
     internal static bool IsAboveWindow(IntPtr target,IntPtr reference)
     {
@@ -233,6 +287,26 @@ internal static class DesktopFacts
         };
         scanParent(rebar,false);
         scanParent(taskbar,true);
+        // Detect top-level taskbar-docked widgets (e.g., TrafficMonitor or sibling quota brand).
+        uint ownPid=(uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        IntPtr cur=taskbar;
+        for(int i=0;i<512&&(cur=GetWindow(cur,3))!=IntPtr.Zero;i++){
+            if(cur==ownHwnd||!IsWindowVisible(cur)||IsIconic(cur))continue;
+            if(ownHwnd!=IntPtr.Zero){uint pid;GetWindowThreadProcessId(cur,out pid);if(pid==ownPid)continue;}
+            if((GetWindowLong(cur,-20)&0x20)!=0)continue;
+            Rect raw;
+            if(!GetWindowRect(cur,out raw))continue;
+            var r=raw.Rectangle;
+            if(r.Width<16||r.Width>bar.Width/3||r.Height<=0||r.Height>bar.Height+8||r.Top<bar.Top-4||r.Bottom>bar.Bottom+4||r.Left<rootMinLeft||r.Right>bar.Right+4)continue;
+            if(Cloaked(cur))continue;
+            string title=Title(cur);
+            if(IsQuotaStripTitle(title)){
+                // Deterministic side-by-side coexistence: CPAplusQuota keeps tray-adjacent slot; SwitchboxQuota yields left.
+                if(!Brand.CpaOnly)obstacles.Add(r);
+            }else{
+                obstacles.Add(r);
+            }
+        }
         return obstacles;
     }
 

@@ -94,6 +94,28 @@ internal static class TaskbarSpaceRegressionTest
             "Non-topmost window overlapping strip above demoted taskbar must occlude strip");
         Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0x8, "TopMostFlyout", new Rectangle(1450, 800, 200, 280)),
             "Topmost flyout overlapping strip without covering screen/bar must not hide strip");
+        // Win11 transparent shell islands spanning full screen must not hide strip; UWP fullscreen apps still must.
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "Windows.UI.Core.CoreWindow", screen),
+            "Win11 TextInputHost CoreWindow (Win+V/Win+.) must not occlude strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "Wnd_StartFeed", screen),
+            "Win11 Widgets Wnd_StartFeed (Win+W) must not occlude strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "XamlExplorerHostIslandWindow", screen),
+            "Win11 Alt+Tab XamlExplorerHostIslandWindow must not occlude strip");
+        Assert(DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "ApplicationFrameWindow", screen),
+            "UWP fullscreen ApplicationFrameWindow must occlude strip");
+
+        // Win11 XAML Auto-Hide slid-down buttons (only 2px peeking inside bar) must not count as visible space.
+        var slidButtons = new List<DesktopFacts.ButtonRect> {
+            new DesktopFacts.ButtonRect { id = "Appid:Codex", x = 120, y = 1078, width = 48, height = 40 }
+        };
+        Assert(!DesktopMonitor.TryFindTaskbarSpace(bar, tray, slidButtons, null, out occupied, out trayLeft),
+            "Auto-hide slid-down buttons with only 2px overlap must return false");
+
+        // Fractional-DPI 2px taskbar rounding overhang tolerated, collapsed auto-hide taskbar rejected.
+        Assert(DesktopFacts.ContainsWithTolerance(screen, new Rectangle(0, 1040, 1921, 41), 2),
+            "2px fractional-DPI taskbar rounding overhang must be tolerated");
+        Assert(!DesktopFacts.ContainsWithTolerance(screen, new Rectangle(0, 1078, 1920, 40), 2),
+            "Collapsed auto-hide taskbar hanging off bottom must not pass containment");
 
         // 7. Live offscreen Win32 HWND Z-order assertions
         RunOffscreenZOrderChecks();
@@ -169,9 +191,37 @@ internal static class TaskbarSpaceRegressionTest
             Assert(DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "Strip must sit above fakeTaskbar");
             Assert(DesktopFacts.IsAboveWindow(fakeFlyout.Handle, strip.Handle), "Topmost flyout must remain above strip");
 
-            // Simulate fullscreen game + Win key twice (without changing foreground window).
+            // Tuck-down & fixed-point convergence: strip starts ABOVE fakeFlyout -> EnsureAboveTaskbar tucks it below fakeFlyout and above fakeTaskbar.
+            DesktopFacts.SetWindowPos(strip.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            Assert(DesktopFacts.IsAboveWindow(strip.Handle, fakeFlyout.Handle), "Precondition: strip temporarily above fakeFlyout");
+            strip.EnsureAboveTaskbar(fakeTaskbar.Handle);
+            Assert(DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "Tucked strip must stay above fakeTaskbar");
+            Assert(DesktopFacts.IsAboveWindow(fakeFlyout.Handle, strip.Handle), "Tucked strip must yield below fakeFlyout");
+            bool anchored;
+            DesktopFacts.FindTaskbarAnchorInsertAfter(strip.Handle, fakeTaskbar.Handle, out anchored);
+            Assert(anchored, "FindTaskbarAnchorInsertAfter must reach fixed-point anchored=true immediately");
+
+            // Third-party taskbar-docked monitor widget (TrafficMonitor style) must be detected as a right obstacle.
             fakeFlyout.Hide();
             strip.Hide();
+            using (var fakeMonitor = new OffscreenProbeForm(new Rectangle(offBar.Left + 1480, offBar.Top, 90, 40), true, true)) {
+                fakeMonitor.Text = "TrafficMonitor";
+                fakeMonitor.Show();
+                DesktopFacts.SetWindowPos(fakeTaskbar.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+                DesktopFacts.SetWindowPos(fakeMonitor.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+                var obs = DesktopFacts.TaskbarRightObstacles(fakeTaskbar.Handle, offBar, IntPtr.Zero);
+                Assert(obs.Exists(o => o.Left == offBar.Left + 1480 && o.Width == 90),
+                    "Third-party TrafficMonitor-style widget above fakeTaskbar must be reported in TaskbarRightObstacles");
+                var offButtons = new List<DesktopFacts.ButtonRect> {
+                    new DesktopFacts.ButtonRect { id = "Appid:Codex", x = offBar.Left + 120, y = offBar.Top, width = 48, height = 40 }
+                };
+                int occ, tl;
+                Assert(DesktopMonitor.TryFindTaskbarSpace(offBar, new Rectangle(offBar.Left + 1620, offBar.Top, 300, 40), offButtons, obs, out occ, out tl)
+                    && tl <= offBar.Left + 1480,
+                    "TryFindTaskbarSpace must shift trayLeft left of TrafficMonitor widget");
+            }
+
+            // Simulate fullscreen game + Win key twice (without changing foreground window).
             fakeGame.Show();
             DesktopFacts.SetWindowPos(fakeGame.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
             Assert(DesktopFacts.IsTaskbarCoveredInZOrder(fakeTaskbar.Handle, offScreen, offBar, Rectangle.Empty, strip.Handle, 0),

@@ -44,6 +44,7 @@ internal sealed class QuotaForm : Form
     internal Func<string,bool> ReuseSub2Session;
     internal Func<string,string,string,string,CancellationToken,Task<string>> AuthenticateSub2;
     internal event EventHandler PopupCreated;
+    internal event Action TaskbarCreated;
     internal event Action<bool> PopupVisibilityChanged;
     internal event Action<bool> StartupRequested;
     internal event Action ProxySettingChanged;
@@ -190,6 +191,7 @@ internal sealed class QuotaForm : Form
             return;
         }
         if((uint)message.Msg==Program.ShowMessage){ShowPopup();return;}
+        if(Program.TaskbarCreatedMessage!=0&&(uint)message.Msg==Program.TaskbarCreatedMessage&&TaskbarCreated!=null)TaskbarCreated();
         base.WndProc(ref message);
     }
     protected override void OnFormClosed(FormClosedEventArgs e){SuspendPopup();base.OnFormClosed(e);}

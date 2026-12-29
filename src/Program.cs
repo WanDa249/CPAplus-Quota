@@ -60,6 +60,7 @@ internal static class Program
 #endif
     }
     internal static readonly uint ShowMessage = RegisterWindowMessage(Brand.Message("Show"));
+    internal static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
     internal static readonly uint ExitMessage = RegisterWindowMessage(Brand.Message("Exit"));
     internal static readonly uint CodexSetupMessage = RegisterWindowMessage(Brand.Message("Sub2CodexSetup.Bound"));
     internal static readonly uint ConfigureCodexAddressMessage = RegisterWindowMessage(Brand.Message("ConfigureCodexAddress"));
@@ -438,6 +439,7 @@ internal sealed class TrayContext : ApplicationContext
         menu = new TrayMenu();
         strip = new TaskbarStrip();
         desktop = new DesktopMonitor(strip);
+        form.TaskbarCreated += desktop.OnTaskbarCreated;
         desktop.TaskbarStatusChanged += form.SetTaskbarStatus;
         form.SetTaskbarStatus(desktop.TaskbarStatus);
         strip.AccountSelected += delegate(string alias){form.SetPrimaryAlias(alias);};
