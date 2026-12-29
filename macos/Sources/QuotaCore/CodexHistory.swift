@@ -1941,7 +1941,15 @@ public enum OfficialAccountStore {
         return values.isSymbolicLink == true
     }
 
+    private static func stripUTF8BOM(_ data: Data) -> Data {
+        if data.count >= 3, data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return Data(data.dropFirst(3))
+        }
+        return data
+    }
+
     public static func parseOfficialAuth(_ data: Data) -> ParsedAuth? {
+        let data = stripUTF8BOM(data)
         guard !data.isEmpty, data.count <= 1024 * 1024,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let mode = nonEmptyString(root, "auth_mode"), mode.lowercased() == "apikey" {
@@ -2002,6 +2010,7 @@ public enum OfficialAccountStore {
 
     @discardableResult
     private static func saveSnapshot(_ data: Data, personalHome: URL, markActive: Bool) -> String? {
+        let data = stripUTF8BOM(data)
         guard let parsed = parseOfficialAuth(data) else { return nil }
         let fm = FileManager.default
         let dir = directory(in: personalHome)

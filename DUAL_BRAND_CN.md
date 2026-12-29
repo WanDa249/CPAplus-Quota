@@ -4,8 +4,8 @@
 
 | 品牌 | Windows | macOS |
 |---|---|---|
-| CPAplus | CPAplusQuota.exe · 0.1.8-beta | CPAplusQuota.app · 0.1.10-beta |
-| Switchbox | SwitchboxQuota.exe · 0.1.54-beta | SwitchboxQuota.app · 0.1.18-beta |
+| CPAplus | CPAplusQuota.exe · 0.1.19-beta | CPAplusQuota.app · 0.1.15-beta |
+| Switchbox | SwitchboxQuota.exe · 0.1.63-beta | SwitchboxQuota.app · 0.1.27-beta |
 
 ## 构建与更新
 

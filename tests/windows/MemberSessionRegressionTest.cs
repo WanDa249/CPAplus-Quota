@@ -335,10 +335,35 @@ internal static class MemberSessionRegressionTest
                 "https://team.example.invalid",
                 () => fbRefresh,
                 v => { fbRefresh = v; });
-            using (fbApiRead) {
-                var q = await fbApiRead.ReadAsync(CancellationToken.None);
+            using (var fbApiReadScope = fbApiRead) {
+                var q = await fbApiReadScope.ReadAsync(CancellationToken.None);
                 Check(q != null && q.accounts.Count == 1 && getPrimary == 1 && getFallback == 1, "Switchbox GET team-budget falls back once to native handler");
             }
+
+            // UTF-8 BOM tolerance for official Codex auth.json (Notepad / PowerShell 5.1)
+            string bomHome = System.IO.Path.Combine(tempDir, "bom-codex-home");
+            System.IO.Directory.CreateDirectory(bomHome);
+            Func<string, string> b64u = s => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            string bomJwt = b64u("{\"alg\":\"none\",\"typ\":\"JWT\"}") + "." +
+                            b64u("{\"email\":\"bom@example.invalid\",\"https://api.openai.com/auth\":{\"chatgpt_plan_type\":\"plus\",\"chatgpt_account_id\":\"acct-bom\"}}") +
+                            ".sig";
+            string bomJson = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"" + bomJwt + "\",\"access_token\":\"fake-bom-at\"}}";
+            byte[] bomBytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes(bomJson)).ToArray();
+            string parsedSlotId, parsedLabel, parsedEmail, parsedPlan;
+            Check(CodexDefaultProfile.TryParseOfficialAuth(bomBytes, out parsedSlotId, out parsedLabel, out parsedEmail, out parsedPlan) &&
+                  parsedEmail == "bom@example.invalid" && parsedPlan == "plus",
+                  "TryParseOfficialAuth strips UTF-8 BOM cleanly");
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(bomHome, "auth.json"), bomBytes);
+            var bomSlots = CodexDefaultProfile.ListOfficialAccounts(bomHome);
+            Check(bomSlots.Count == 1 && bomSlots[0].Id == parsedSlotId, "ListOfficialAccounts archives BOM auth.json");
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(bomHome, null, parsedSlotId, false);
+            byte[] restoredBytes = System.IO.File.ReadAllBytes(System.IO.Path.Combine(bomHome, "auth.json"));
+            Check(restoredBytes.Length > 0 && restoredBytes[0] == (byte)'{', "Restored official auth.json has UTF-8 BOM stripped");
+            string backupBomPath = System.IO.Path.Combine(bomHome, "auth.official.backup.json");
+            System.IO.File.WriteAllBytes(backupBomPath, bomBytes);
+            CodexDefaultProfile.ApplyOfficialConfigAndAuth(bomHome);
+            byte[] restoredBackupBytes = System.IO.File.ReadAllBytes(System.IO.Path.Combine(bomHome, "auth.json"));
+            Check(restoredBackupBytes.Length > 0 && restoredBackupBytes[0] == (byte)'{', "Backup-restored official auth.json has UTF-8 BOM stripped");
         } finally {
             try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch (System.IO.IOException) { }
         }

@@ -247,9 +247,20 @@ internal static class CodexDefaultProfile
         return String.IsNullOrWhiteSpace(s) ? null : s.Trim();
     }
 
+    private static byte[] StripUtf8Bom(byte[] bytes)
+    {
+        if (bytes != null && bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+            byte[] stripped = new byte[bytes.Length - 3];
+            Buffer.BlockCopy(bytes, 3, stripped, 0, stripped.Length);
+            return stripped;
+        }
+        return bytes;
+    }
+
     internal static bool TryParseOfficialAuth(byte[] bytes, out string slotId, out string label, out string email, out string plan)
     {
         slotId = null; label = null; email = null; plan = null;
+        bytes = StripUtf8Bom(bytes);
         if (bytes == null || bytes.Length == 0 || bytes.Length > 1024 * 1024) return false;
         Dictionary<string, object> root;
         try {
@@ -321,6 +332,7 @@ internal static class CodexDefaultProfile
 
     private static string SaveOfficialAuthSnapshot(string home, byte[] bytes, bool markActive)
     {
+        bytes = StripUtf8Bom(bytes);
         string slotId, label, email, plan;
         if (!TryParseOfficialAuth(bytes, out slotId, out label, out email, out plan)) return null;
         string dir = OfficialAccountsDirectory(home);
@@ -536,7 +548,7 @@ internal static class CodexDefaultProfile
         }
 
         if (File.Exists(backupPath)) {
-            byte[] officialBytes = File.ReadAllBytes(backupPath);
+            byte[] officialBytes = StripUtf8Bom(File.ReadAllBytes(backupPath));
             WriteBytesAtomically(authPath, officialBytes);
             SaveOfficialAuthSnapshot(home, officialBytes, true);
             File.Delete(backupPath);
