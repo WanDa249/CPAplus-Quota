@@ -69,6 +69,48 @@ internal static class DesktopFacts
 
     internal static string Class(IntPtr hwnd) { var s=new StringBuilder(256);GetClassName(hwnd,s,s.Capacity);return s.ToString(); }
     internal static bool Cloaked(IntPtr hwnd) { int value;return DwmGetWindowAttribute(hwnd,14,out value,4)==0 && value!=0; }
+    internal static bool CoversRect(Rectangle windowRect,Rectangle targetRect,int tolerance)
+    {
+        return !targetRect.IsEmpty&&
+            windowRect.Left<=targetRect.Left+tolerance&&
+            windowRect.Top<=targetRect.Top+tolerance&&
+            windowRect.Right>=targetRect.Right-tolerance&&
+            windowRect.Bottom>=targetRect.Bottom-tolerance;
+    }
+    internal static bool IsOccludingWindowAboveTaskbar(Rectangle screenBounds,Rectangle bar,Rectangle stripBounds,bool visible,bool iconic,bool cloaked,int exStyle,string windowClass,Rectangle windowBounds)
+    {
+        if(!visible||iconic||cloaked||windowBounds.Width<=0||windowBounds.Height<=0)return false;
+        if((exStyle&0x20)!=0)return false; // WS_EX_TRANSPARENT click-through overlay
+        if(windowClass=="Progman"||windowClass=="WorkerW"||windowClass=="Shell_TrayWnd"||windowClass=="Shell_SecondaryTrayWnd"||windowClass=="SysShadow"||windowClass=="tooltips_class32")return false;
+        if(CoversRect(windowBounds,screenBounds,2)||CoversRect(windowBounds,bar,2))return true;
+        // Non-topmost window sitting above a demoted Shell_TrayWnd indicates fullscreen/game coverage.
+        if((exStyle&0x8)==0&&windowBounds.IntersectsWith(stripBounds.IsEmpty?bar:stripBounds))return true;
+        return false;
+    }
+    internal static bool IsAboveWindow(IntPtr target,IntPtr reference)
+    {
+        if(target==IntPtr.Zero||reference==IntPtr.Zero||target==reference)return false;
+        IntPtr cur=reference;
+        for(int i=0;i<512&&(cur=GetWindow(cur,3))!=IntPtr.Zero;i++)
+            if(cur==target)return true;
+        return false;
+    }
+    internal static bool IsTaskbarCoveredInZOrder(IntPtr taskbar,Rectangle screenBounds,Rectangle bar,Rectangle stripBounds,IntPtr ownStripHwnd,uint ownPid)
+    {
+        if(taskbar==IntPtr.Zero||bar.IsEmpty)return false;
+        IntPtr cur=taskbar;
+        for(int i=0;i<512&&(cur=GetWindow(cur,3))!=IntPtr.Zero;i++){
+            if(cur==ownStripHwnd||!IsWindowVisible(cur)||IsIconic(cur))continue;
+            if(ownPid!=0){uint pid;GetWindowThreadProcessId(cur,out pid);if(pid==ownPid)continue;}
+            int ex=GetWindowLong(cur,-20);
+            if((ex&0x20)!=0)continue;
+            Rect raw;
+            if(!GetWindowRect(cur,out raw))continue;
+            if(Cloaked(cur))continue;
+            if(IsOccludingWindowAboveTaskbar(screenBounds,bar,stripBounds,true,false,false,ex,Class(cur),raw.Rectangle))return true;
+        }
+        return false;
+    }
     internal static bool AppWindow(IntPtr hwnd)
     {
         int style=GetWindowLong(hwnd,-16),extended=GetWindowLong(hwnd,-20);

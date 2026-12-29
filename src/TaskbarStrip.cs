@@ -103,9 +103,32 @@ internal sealed class TaskbarStrip : Form
         if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(delegate {if(!IsDisposed){lastText=null;RepaintSurface();}}));
     }
     protected override bool ShowWithoutActivation {get{return true;}}
-    protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x80000|0x8000000|0x80;return p;}}
+    protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x80000|0x8000000|0x80|0x8;return p;}}
     protected override void WndProc(ref Message m){if(m.Msg==0x21){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
-    internal void RestoreLayer(){if(Visible)DesktopFacts.SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x1|0x2|0x10|0x200);}
+    internal void RestoreLayer(){EnsureAboveTaskbar(DesktopFacts.FindWindow("Shell_TrayWnd",null));}
+    internal void EnsureAboveTaskbar(IntPtr taskbar)
+    {
+        if(!Visible||!IsHandleCreated)return;
+        if(taskbar!=IntPtr.Zero&&DesktopFacts.IsAboveWindow(Handle,taskbar))return;
+        PlaceAboveTaskbar(taskbar,Rectangle.Empty,true);
+    }
+    private void PlaceAboveTaskbar(IntPtr taskbar,Rectangle bounds,bool zOnly)
+    {
+        uint flags=0x10|0x200|(zOnly?(uint)(0x1|0x2):0x40);
+        if((DesktopFacts.GetWindowLong(Handle,-20)&0x8)==0)
+            DesktopFacts.SetWindowPos(Handle,new IntPtr(-1),bounds.X,bounds.Y,bounds.Width,bounds.Height,flags);
+        IntPtr insertAfter=new IntPtr(-1);
+        if(taskbar!=IntPtr.Zero&&(DesktopFacts.GetWindowLong(taskbar,-20)&0x8)!=0){
+            IntPtr prev=DesktopFacts.GetWindow(taskbar,3);
+            if(prev==Handle){
+                if(!zOnly)DesktopFacts.SetWindowPos(Handle,IntPtr.Zero,bounds.X,bounds.Y,bounds.Width,bounds.Height,flags|0x4);
+                return;
+            }
+            if(prev!=IntPtr.Zero&&(DesktopFacts.GetWindowLong(prev,-20)&0x8)!=0)
+                insertAfter=prev;
+        }
+        DesktopFacts.SetWindowPos(Handle,insertAfter,bounds.X,bounds.Y,bounds.Width,bounds.Height,flags);
+    }
 
     internal void SetCodexRunMode(CodexRunMode mode)
     {
@@ -341,8 +364,12 @@ internal sealed class TaskbarStrip : Form
         bool unchanged=wasVisible&&bounds==lastBounds&&text==lastText&&showDot==lastShowDot&&Math.Abs(pillLevel-lastPillLevel)<0.001f&&light==lastLight;
         if(unchanged)return true;
         // Raise only our own independent window, without activation or ownership changes.
-        DesktopFacts.SetWindowPos(Handle,new IntPtr(-1),bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10|0x200|0x40);
         if(!Visible)Show();
+        IntPtr barHwnd=DesktopFacts.FindWindow("Shell_TrayWnd",null);
+        if(wasVisible&&(barHwnd==IntPtr.Zero||DesktopFacts.IsAboveWindow(Handle,barHwnd)))
+            DesktopFacts.SetWindowPos(Handle,IntPtr.Zero,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x4|0x10|0x200|0x40);
+        else
+            PlaceAboveTaskbar(barHwnd,bounds,false);
 
         var rtb=RenderStripBitmap(parts,colors,showDot,light,scale,bounds.Width,bounds.Height,pillLevel);
         int stride=bounds.Width*4;

@@ -14,8 +14,8 @@ internal sealed class DesktopMonitor : IDisposable
 {
     private readonly TaskbarStrip strip;
     private readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=1000};
-    private readonly System.Windows.Forms.Timer eventTimer=new System.Windows.Forms.Timer {Interval=100};
-    private readonly System.Windows.Forms.Timer layerTimer=new System.Windows.Forms.Timer {Interval=33};
+    private readonly System.Windows.Forms.Timer eventTimer=new System.Windows.Forms.Timer {Interval=35};
+    private readonly System.Windows.Forms.Timer layerTimer=new System.Windows.Forms.Timer {Interval=45};
     private DateTime layerUntil;
     private bool restoreLayerPending;
     private readonly uint ownPid=(uint)Process.GetCurrentProcess().Id;
@@ -24,6 +24,10 @@ internal sealed class DesktopMonitor : IDisposable
     private IntPtr taskbar;
     private IntPtr locationHook;
     private IntPtr reorderHook;
+    private IntPtr frontLocationHook;
+    private IntPtr trackedFrontHwnd;
+    private uint trackedFrontThread;
+    private int transientEmptyProbes;
     private List<DesktopFacts.ButtonRect> buttons;
     private List<Rectangle> lastRightObstacles;
     private Rectangle measuredBar,measuredTray;
@@ -69,66 +73,123 @@ internal sealed class DesktopMonitor : IDisposable
     internal event Action<string> TaskbarStatusChanged;
     internal static string EvidenceDirectory;
 
+    private void StartEventTimer()
+    {
+        if(!disposed&&!eventTimer.Enabled)eventTimer.Start();
+    }
+    private void SyncForegroundHook()
+    {
+        IntPtr front=DesktopFacts.GetForegroundWindow();
+        uint pid=0;
+        uint thread=front==IntPtr.Zero?0:DesktopFacts.GetWindowThreadProcessId(front,out pid);
+        if(pid==ownPid){thread=0;front=IntPtr.Zero;}
+        if(front==trackedFrontHwnd&&thread==trackedFrontThread)return;
+        if(frontLocationHook!=IntPtr.Zero){DesktopFacts.UnhookWinEvent(frontLocationHook);frontLocationHook=IntPtr.Zero;}
+        trackedFrontHwnd=front;trackedFrontThread=thread;
+        if(thread!=0&&pid!=0)
+            frontLocationHook=DesktopFacts.SetWinEventHook(0x800B,0x800B,IntPtr.Zero,callback,pid,thread,2);
+    }
     internal DesktopMonitor(TaskbarStrip window)
     {
         strip=window;callback=OnWindowEvent;
         hooks.Add(DesktopFacts.SetWinEventHook(3,3,IntPtr.Zero,callback,0,0,2));
         hooks.Add(DesktopFacts.SetWinEventHook(0x16,0x17,IntPtr.Zero,callback,0,0,2));
         hooks.Add(DesktopFacts.SetWinEventHook(0x8000,0x8003,IntPtr.Zero,callback,0,0,2));
+        hooks.Add(DesktopFacts.SetWinEventHook(0x8017,0x8018,IntPtr.Zero,callback,0,0,2));
         eventTimer.Tick+=delegate {
             eventTimer.Stop();Reconcile();
-            if(restoreLayerPending&&strip.Visible){
-                strip.RestoreLayer();layerUntil=DateTime.UtcNow.AddMilliseconds(600);layerTimer.Start();
+            if(restoreLayerPending){
+                if(strip.Visible&&taskbar!=IntPtr.Zero)strip.EnsureAboveTaskbar(taskbar);
+                layerUntil=DateTime.UtcNow.AddMilliseconds(650);
+                if(!layerTimer.Enabled)layerTimer.Start();
             }
             restoreLayerPending=false;
         };
-        layerTimer.Tick+=delegate {if(DateTime.UtcNow>=layerUntil){layerTimer.Stop();return;}strip.RestoreLayer();};
+        layerTimer.Tick+=delegate {
+            if(disposed||DateTime.UtcNow>=layerUntil){layerTimer.Stop();return;}
+            if(taskbar==IntPtr.Zero||!DesktopFacts.IsWindowVisible(taskbar)||DesktopFacts.Cloaked(taskbar)){
+                layerTimer.Stop();Reconcile();return;
+            }
+            DesktopFacts.Rect br;
+            if(!DesktopFacts.GetWindowRect(taskbar,out br))return;
+            IntPtr sh=strip.IsHandleCreated?strip.Handle:IntPtr.Zero;
+            if(TaskbarOccluded(taskbar,br.Rectangle,strip.Visible?strip.Bounds:Rectangle.Empty,sh,ownPid)){
+                if(strip.Visible){strip.Hide();Reconcile();}
+                return;
+            }
+            if(!strip.Visible){Reconcile();return;}
+            strip.EnsureAboveTaskbar(taskbar);
+        };
         timer.Tick+=delegate { Reconcile(); };timer.Start();Reconcile();
     }
     private void OnWindowEvent(IntPtr hook,uint type,IntPtr hwnd,int obj,int child,uint thread,uint time)
     {
         if(disposed)return;
+        if(hook==frontLocationHook){
+            if(obj!=0||child!=0||hwnd!=trackedFrontHwnd)return;
+            restoreLayerPending=true;StartEventTimer();return;
+        }
         if(hook==reorderHook){
             if(DesktopFacts.GetAncestor(hwnd,2)!=taskbar)return;
-            reorderEvents++;InvalidateGeometry(true);eventTimer.Start();return;
+            reorderEvents++;InvalidateGeometry(false);StartEventTimer();return;
         }
         if(hook==locationHook){
             // Ignore File Explorer folder window drags/resizes; only react to taskbar & its children.
             if(hwnd!=taskbar&&DesktopFacts.GetAncestor(hwnd,2)!=taskbar)return;
-            InvalidateGeometry(true);eventTimer.Start();return;
+            if(hwnd==taskbar){
+                DesktopFacts.Rect r;
+                bool barChanged=!measuredBar.IsEmpty&&(!DesktopFacts.GetWindowRect(taskbar,out r)||r.Rectangle!=measuredBar);
+                InvalidateGeometry(barChanged);
+            }else{
+                InvalidateGeometry(false);
+            }
+            StartEventTimer();return;
         }
         if(obj!=0||child!=0)return;
         windowEvents++;
         uint pid;DesktopFacts.GetWindowThreadProcessId(hwnd,out pid);
         if(type!=3&&pid==ownPid)return;
-        if(type==3||type==0x16||type==0x17){
-            // Focus changes also fire when a dropdown opens. Scan after the input event.
+        if(type==3||type==0x16||type==0x17||type==0x8017||type==0x8018){
+            // Focus and cloak changes also fire for fullscreen, Start Menu, and dropdowns.
             restoreLayerPending=true;
-            eventTimer.Start();
+            if(type==0x8017||type==0x8018)InvalidateGeometry(false);
+            StartEventTimer();
             return;
         }
-        if(type!=3) {
-            bool taskWindow=DesktopFacts.IsWindowVisible(hwnd)&&DesktopFacts.AppWindow(hwnd);
-            if(hwnd!=taskbar&&!taskWindow)return;
-            bool existingCodex=codexGui!=null&&codexGui.Any(w=>w.hwnd==hwnd.ToInt64());
-            InvalidateGeometry(!existingCodex);
+        if(hwnd==taskbar){
+            InvalidateGeometry(true);restoreLayerPending=true;StartEventTimer();return;
+        }
+        if(type==0x8002||type==0x8000){
+            if(!DesktopFacts.IsWindowVisible(hwnd)||DesktopFacts.GetAncestor(hwnd,2)!=hwnd)return;
+            restoreLayerPending=true;
+            if(DesktopFacts.AppWindow(hwnd))InvalidateGeometry(false);
+        }else{
+            restoreLayerPending=true;
+            InvalidateGeometry(false);
         }
         // Out-of-context hooks run on the installing message-loop thread.
-        eventTimer.Start();
+        StartEventTimer();
     }
     internal static bool Fullscreen(Rectangle bar)
     {
         IntPtr front=DesktopFacts.GetForegroundWindow();string cls=DesktopFacts.Class(front);
-        if(front==IntPtr.Zero||cls=="Progman"||cls=="WorkerW"||cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd"||DesktopFacts.IsIconic(front)||DesktopFacts.Cloaked(front))return false;
+        if(front==IntPtr.Zero||cls=="Progman"||cls=="WorkerW"||cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd"||DesktopFacts.IsIconic(front)||DesktopFacts.Cloaked(front)||(DesktopFacts.GetWindowLong(front,-20)&0x20)!=0)return false;
         DesktopFacts.Rect r;if(!DesktopFacts.GetWindowRect(front,out r))return false;
         var screen=Screen.FromRectangle(bar);if(Screen.FromHandle(front).DeviceName!=screen.DeviceName)return false;
         return r.Left<=screen.Bounds.Left+2&&r.Top<=screen.Bounds.Top+2&&r.Right>=screen.Bounds.Right-2&&r.Bottom>=screen.Bounds.Bottom-2;
+    }
+    internal static bool TaskbarOccluded(IntPtr taskbar,Rectangle bar,Rectangle stripBounds,IntPtr ownStripHwnd,uint ownPid)
+    {
+        if(Fullscreen(bar))return true;
+        var screen=Screen.FromRectangle(bar).Bounds;
+        return DesktopFacts.IsTaskbarCoveredInZOrder(taskbar,screen,bar,stripBounds,ownStripHwnd,ownPid);
     }
 
     internal void Reconcile()
     {
         if(disposed)return;
         reconcileCount++;
+        SyncForegroundHook();
         bool codexForeground;var codex=DesktopFacts.CodexWindows(out codexForeground);
         codexGui=codex;
         bool running=codex.Count>0;
@@ -141,7 +202,7 @@ internal sealed class DesktopMonitor : IDisposable
         IntPtr current=DesktopFacts.FindWindow("Shell_TrayWnd",null);
         DesktopFacts.Rect barRect=default(DesktopFacts.Rect),trayRect=default(DesktopFacts.Rect);
         IntPtr tray=DesktopFacts.FindWindowEx(current,IntPtr.Zero,"TrayNotifyWnd",null);
-        bool ready=current!=IntPtr.Zero&&DesktopFacts.IsWindowVisible(current)&&DesktopFacts.GetWindowRect(current,out barRect);
+        bool ready=current!=IntPtr.Zero&&DesktopFacts.IsWindowVisible(current)&&!DesktopFacts.Cloaked(current)&&DesktopFacts.GetWindowRect(current,out barRect);
         if(tray!=IntPtr.Zero)DesktopFacts.GetWindowRect(tray,out trayRect);
         if(current!=taskbar){
             if(locationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(locationHook);
@@ -150,11 +211,14 @@ internal sealed class DesktopMonitor : IDisposable
             locationHook=explorer==0?IntPtr.Zero:DesktopFacts.SetWinEventHook(0x800B,0x800B,IntPtr.Zero,callback,explorer,0,2);
             reorderHook=explorer==0?IntPtr.Zero:DesktopFacts.SetWinEventHook(0x8004,0x8004,IntPtr.Zero,callback,explorer,0,2);
         }
-        string reason=!ready?"taskbar-unavailable":barRect.Rectangle.Height>barRect.Rectangle.Width?"vertical-taskbar-unsupported":!Screen.FromRectangle(barRect.Rectangle).Bounds.Contains(barRect.Rectangle)?"taskbar-hidden":Fullscreen(barRect.Rectangle)?"fullscreen":null;
+        IntPtr ownStripHwnd=strip.IsHandleCreated?strip.Handle:IntPtr.Zero;
+        string reason=!ready?"taskbar-unavailable":barRect.Rectangle.Height>barRect.Rectangle.Width?"vertical-taskbar-unsupported":!Screen.FromRectangle(barRect.Rectangle).Bounds.Contains(barRect.Rectangle)?"taskbar-hidden":TaskbarOccluded(current,barRect.Rectangle,strip.Visible?strip.Bounds:Rectangle.Empty,ownStripHwnd,ownPid)?"fullscreen":null;
         if(reason!=null){strip.Hide();Record(reason,codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,0);return;}
-        var rightObstacles=DesktopFacts.TaskbarRightObstacles(current,barRect.Rectangle,strip.IsHandleCreated?strip.Handle:IntPtr.Zero);
-        if(buttons!=null&&(measuredBar!=barRect.Rectangle||measuredTray!=trayRect.Rectangle||
-            lastRightObstacles==null||!lastRightObstacles.SequenceEqual(rightObstacles)))InvalidateGeometry(true);
+        var rightObstacles=DesktopFacts.TaskbarRightObstacles(current,barRect.Rectangle,ownStripHwnd);
+        if(buttons!=null){
+            if(measuredBar!=barRect.Rectangle)InvalidateGeometry(true);
+            else if(measuredTray!=trayRect.Rectangle||lastRightObstacles==null||!lastRightObstacles.SequenceEqual(rightObstacles))InvalidateGeometry(false);
+        }
         if(!measuring&&(geometryDirty||buttons==null||(DateTime.UtcNow-measuredAt).TotalSeconds>=30)){Measure(current,barRect.Rectangle,trayRect.Rectangle,rightObstacles);}
         if(buttons==null){strip.Hide();Record("measuring-space",codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,0);return;}
         int left,trayLeft;
@@ -163,6 +227,7 @@ internal sealed class DesktopMonitor : IDisposable
             strip.Hide();Record("space-unknown",codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,0);return;
         }
         bool shown=strip.Present(barRect.Rectangle,left,trayLeft,(int)DesktopFacts.GetDpiForWindow(current));
+        if(shown&&strip.Visible)strip.EnsureAboveTaskbar(current);
         Record(shown?"shown":"no-space",codex.Count,codexForeground,barRect.Rectangle,trayRect.Rectangle,left);
     }
 
@@ -211,8 +276,12 @@ internal sealed class DesktopMonitor : IDisposable
         catch(System.Runtime.InteropServices.COMException){}
         catch(InvalidOperationException){}
         finally{probeMs=watch.Elapsed.TotalMilliseconds;measuring=false;}
-        if(disposed||taskbar!=bar||version!=geometryVersion)return;
-        if(found==null){InvalidateGeometry(true);return;}
+        if(disposed||taskbar!=bar)return;
+        if(version!=geometryVersion){if(geometryDirty)Reconcile();return;}
+        if(found==null||(found.Count==0&&buttons!=null&&strip.Visible&&br==measuredBar&&transientEmptyProbes<2)){
+            transientEmptyProbes++;geometryDirty=true;StartEventTimer();return;
+        }
+        transientEmptyProbes=0;
         buttons=found;lastRightObstacles=obstacles;
         geometryDirty=false;measuredBar=br;measuredTray=tr;measuredAt=DateTime.UtcNow;
         Reconcile();
@@ -249,12 +318,7 @@ internal sealed class DesktopMonitor : IDisposable
     private void InvalidateGeometry(bool boundsChanged=false)
     {
         geometryVersion++;geometryDirty=true;
-        // Preserve a validated corridor through focus/minimize events. Four button widths
-        // provide room while the background probe completes; a tight corridor fails closed.
-        int occupied,trayLeft;
-        bool known=TryFindTaskbarSpace(measuredBar,measuredTray,buttons,lastRightObstacles,out occupied,out trayLeft);
-        int dpi=taskbar==IntPtr.Zero?96:(int)DesktopFacts.GetDpiForWindow(taskbar);
-        if(boundsChanged||!known||strip.Left-occupied<256*dpi/96.0){buttons=null;strip.Hide();}
+        if(boundsChanged){buttons=null;transientEmptyProbes=0;strip.Hide();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;timer.Stop();timer.Dispose();eventTimer.Dispose();layerTimer.Dispose();if(locationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(locationHook);if(reorderHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(reorderHook);foreach(var hook in hooks)if(hook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(hook);}
+    public void Dispose(){if(disposed)return;disposed=true;timer.Stop();timer.Dispose();eventTimer.Dispose();layerTimer.Dispose();if(frontLocationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(frontLocationHook);if(locationHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(locationHook);if(reorderHook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(reorderHook);foreach(var hook in hooks)if(hook!=IntPtr.Zero)DesktopFacts.UnhookWinEvent(hook);}
 }

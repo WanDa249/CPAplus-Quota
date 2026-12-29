@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Windows.Forms;
 
 internal static class TaskbarSpaceRegressionTest
 {
@@ -9,6 +10,7 @@ internal static class TaskbarSpaceRegressionTest
         if (!condition) throw new Exception("ASSERT FAILED: " + message);
     }
 
+    [STAThread]
     public static int Main()
     {
         var bar = new Rectangle(0, 1040, 1920, 40);
@@ -72,7 +74,121 @@ internal static class TaskbarSpaceRegressionTest
             && trayLeft==tray.Left,"A non-overlapping window on another row must not consume taskbar space");
         Assert(DesktopMonitor.TryFindTaskbarSpace(bar,tray,buttons,new[]{new Rectangle(1500,1040,240,40)},out occupied,out trayLeft)
             && trayLeft==1500,"A real obstacle extending into the tray must still bound the strip");
-        Console.WriteLine("PASS_TASKBAR_SPACE_REGRESSION_TESTS (11/11)");
+
+        // 6. Occlusion matrix assertions (IsOccludingWindowAboveTaskbar)
+        var screen = new Rectangle(0, 0, 1920, 1080);
+        var stripRect = new Rectangle(1500, 1040, 100, 40);
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "Chrome_WidgetWin_1", new Rectangle(0, 0, 1920, 1040)),
+            "Maximized browser above bar must not occlude strip");
+        Assert(DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "Chrome_WidgetWin_1", new Rectangle(0, 0, 1920, 1080)),
+            "Fullscreen browser/game above taskbar must occlude strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0x8, "Windows.UI.Core.CoreWindow", new Rectangle(600, 300, 720, 720)),
+            "Topmost Start Menu not covering screen/bar must not hide strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "UnityWndClass", new Rectangle(-1920, 0, 1920, 1080)),
+            "Secondary monitor fullscreen window must not occlude primary taskbar");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0x20, "OverlayClass", new Rectangle(0, 0, 1920, 1080)),
+            "Click-through WS_EX_TRANSPARENT fullscreen overlay must not occlude strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, true, 0, "UnityWndClass", new Rectangle(0, 0, 1920, 1080)),
+            "Cloaked fullscreen window must not occlude strip");
+        Assert(DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0, "UnityWndClass", new Rectangle(1400, 1000, 300, 80)),
+            "Non-topmost window overlapping strip above demoted taskbar must occlude strip");
+        Assert(!DesktopFacts.IsOccludingWindowAboveTaskbar(screen, bar, stripRect, true, false, false, 0x8, "TopMostFlyout", new Rectangle(1450, 800, 200, 280)),
+            "Topmost flyout overlapping strip without covering screen/bar must not hide strip");
+
+        // 7. Live offscreen Win32 HWND Z-order assertions
+        RunOffscreenZOrderChecks();
+
+        Console.WriteLine("PASS_TASKBAR_SPACE_REGRESSION_TESTS (all checks)");
         return 0;
+    }
+
+    private sealed class OffscreenProbeForm : Form
+    {
+        private readonly bool topmost;
+        private readonly bool toolWindow;
+        public OffscreenProbeForm(Rectangle bounds, bool topmost, bool toolWindow)
+        {
+            this.topmost = topmost;
+            this.toolWindow = toolWindow;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = bounds;
+            CreateHandle();
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get {
+                var p = base.CreateParams;
+                p.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+                if (toolWindow) p.ExStyle |= 0x80; // WS_EX_TOOLWINDOW
+                if (topmost) p.ExStyle |= 0x8; // WS_EX_TOPMOST
+                return p;
+            }
+        }
+    }
+
+    private static void RunOffscreenZOrderChecks()
+    {
+        var offScreen = new Rectangle(-32000, -32000, 1920, 1080);
+        var offBar = new Rectangle(-32000, -32000 + 1040, 1920, 40);
+        var offFlyoutRect = new Rectangle(-32000 + 1400, -32000 + 800, 200, 280);
+        var noActivateShow = (uint)(0x1 | 0x2 | 0x10 | 0x40 | 0x200);
+        OffscreenProbeForm fakeTaskbar = null, fakeFlyout = null, fakeGame = null;
+        TaskbarStrip strip = null;
+        try {
+            fakeTaskbar = new OffscreenProbeForm(offBar, true, true);
+            fakeFlyout = new OffscreenProbeForm(offFlyoutRect, true, true);
+            fakeGame = new OffscreenProbeForm(offScreen, false, true);
+            strip = new TaskbarStrip();
+            var account = new QuotaAccount {
+                alias = "zorder-test",
+                supported = true,
+                available = true,
+                availabilityKnown = true,
+                weekly = new QuotaWindow { remainingPercent = 85 }
+            };
+            var result = new QuotaResult { accounts = new List<QuotaAccount> { account } };
+            strip.UpdateData(result, null);
+            Assert(strip.Present(offBar, -32000 + 200, -32000 + 1600, 96), "Offscreen strip must present cleanly");
+            fakeTaskbar.Show();
+            fakeFlyout.Show();
+
+            // Simulate Explorer raising Shell_TrayWnd above strip without focus change (Web GPT exit fullscreen).
+            DesktopFacts.SetWindowPos(fakeTaskbar.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            Assert(!DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "Precondition: fakeTaskbar raised above strip");
+            strip.EnsureAboveTaskbar(fakeTaskbar.Handle);
+            Assert(DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "EnsureAboveTaskbar must raise strip back above fakeTaskbar");
+
+            // Simulate topmost flyout above taskbar while strip was buried beneath taskbar.
+            DesktopFacts.SetWindowPos(fakeFlyout.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            DesktopFacts.SetWindowPos(fakeTaskbar.Handle, fakeFlyout.Handle, 0, 0, 0, 0, noActivateShow);
+            Assert(!DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "Precondition: fakeTaskbar above strip below fakeFlyout");
+            strip.EnsureAboveTaskbar(fakeTaskbar.Handle);
+            Assert(DesktopFacts.IsAboveWindow(strip.Handle, fakeTaskbar.Handle), "Strip must sit above fakeTaskbar");
+            Assert(DesktopFacts.IsAboveWindow(fakeFlyout.Handle, strip.Handle), "Topmost flyout must remain above strip");
+
+            // Simulate fullscreen game + Win key twice (without changing foreground window).
+            fakeFlyout.Hide();
+            strip.Hide();
+            fakeGame.Show();
+            DesktopFacts.SetWindowPos(fakeGame.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            Assert(DesktopFacts.IsTaskbarCoveredInZOrder(fakeTaskbar.Handle, offScreen, offBar, Rectangle.Empty, strip.Handle, 0),
+                "Fullscreen game raised above fakeTaskbar must report covered");
+            // 1st Win key: taskbar raised above game.
+            DesktopFacts.SetWindowPos(fakeTaskbar.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            Assert(!DesktopFacts.IsTaskbarCoveredInZOrder(fakeTaskbar.Handle, offScreen, offBar, Rectangle.Empty, strip.Handle, 0),
+                "Taskbar raised above game (1st Win key) must not report covered");
+            // 2nd Win key: game returns above taskbar without changing foreground window.
+            DesktopFacts.SetWindowPos(fakeGame.Handle, new IntPtr(-1), 0, 0, 0, 0, noActivateShow);
+            Assert(DesktopFacts.IsTaskbarCoveredInZOrder(fakeTaskbar.Handle, offScreen, offBar, Rectangle.Empty, strip.Handle, 0),
+                "Game back above taskbar (2nd Win key) must report covered even without foreground change");
+        } finally {
+            if (strip != null) strip.Dispose();
+            if (fakeGame != null) fakeGame.Dispose();
+            if (fakeFlyout != null) fakeFlyout.Dispose();
+            if (fakeTaskbar != null) fakeTaskbar.Dispose();
+        }
     }
 }

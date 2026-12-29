@@ -15,7 +15,7 @@ foreach ($test in 'CpaRoutesTest','CpaNetworkTest','CpaCatalogTest','ModelCatalo
     $output = Join-Path $out "$test.exe"
     $testSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "$test.cs")).FullName
     $defines = @()
-    if ($test -in 'CpaCatalogTest','CpaRoutesTest') {
+    if ($test -in 'CpaCatalogTest','CpaRoutesTest','TaskbarSpaceRegressionTest') {
         # The updater's User-Agent reads UiFonts.AppVersion. Use a fresh font cache, never the installed app's.
         $env:QUOTA_FIXTURE_ID = [guid]::NewGuid().ToString('N')
         $defines = @('/define:CPA_BRAND','/define:QUOTA_FIXTURE')
